@@ -38,6 +38,7 @@ import androidx.media3.common.Tracks;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.extractor.metadata.flac.PictureFrame;
+import androidx.media3.exoplayer.source.ShuffleOrder;
 import androidx.media3.extractor.metadata.id3.ApicFrame;
 
 import org.drinkless.tdlib.TdApi;
@@ -52,6 +53,7 @@ import org.thunderdog.challegram.service.AudioService;
 import org.thunderdog.challegram.telegram.Tdlib;
 import org.thunderdog.challegram.telegram.TdlibManager;
 import org.thunderdog.challegram.tool.UI;
+import org.thunderdog.challegram.unsorted.AppContext;
 import org.thunderdog.challegram.unsorted.Settings;
 
 import java.util.ArrayList;
@@ -173,7 +175,7 @@ public class AudioController extends BasePlaybackController implements TGAudio.P
       }
       if (mode == PLAYBACK_MODE_EXOPLAYER_LIST) {
         serviceLaunchCancellationSignal = new CancellationSignal();
-        UI.startService(new Intent(UI.getAppContext(), AudioService.class), needForeground, false, serviceLaunchCancellationSignal);
+        UI.startService(new Intent(AppContext.get(), AudioService.class), needForeground, false, serviceLaunchCancellationSignal);
       }
     }
   }
@@ -385,7 +387,7 @@ public class AudioController extends BasePlaybackController implements TGAudio.P
       exoPlayer = null;
     }
 
-    ExoPlayer exoPlayer = this.exoPlayer = U.newExoPlayer(UI.getAppContext(), true);
+    ExoPlayer exoPlayer = this.exoPlayer = U.newExoPlayer(AppContext.get(), true);
     exoPlayer.addListener(this);
     setExoPlayerParameters();
     setExoPlayerSpeed();
@@ -514,6 +516,43 @@ public class AudioController extends BasePlaybackController implements TGAudio.P
       exoPlayer.setPlayWhenReady(true);
     }*/
   }
+
+  @UiThread
+  @Override
+  public void onTrackListItemChanged (
+    Tdlib tdlib,
+    TdApi.Message track,
+    int position,
+    boolean fileChanged
+  ) {
+    if (playbackMode != PLAYBACK_MODE_EXOPLAYER_LIST || exoPlayer == null || !fileChanged) {
+      return;
+    }
+    boolean isCurrent = position == playIndex;
+    if (isCurrent) {
+      clearApic();
+    }
+    int index = inReverseMode() ? exoPlayer.getMediaItemCount() - position - 1 : position;
+    // The new item takes the place of the old one also in the order of shuffle
+    Timeline timeline = exoPlayer.getCurrentTimeline();
+    int[] shuffledIndices = new int[timeline.getWindowCount()];
+    int windowIndex = timeline.getFirstWindowIndex(true);
+    for (int i = 0; i < shuffledIndices.length; i++) {
+      shuffledIndices[i] = windowIndex;
+      windowIndex = timeline.getNextWindowIndex(windowIndex, Player.REPEAT_MODE_OFF, true);
+    }
+    replacingItem = true;
+    exoPlayer.addMediaSource(index + 1, U.newAudioMediaSource(tdlib.id(), track));
+    if (isCurrent) {
+      exoPlayer.seekToDefaultPosition(index + 1);
+    }
+    exoPlayer.removeMediaItem(index);
+    long seed = SystemClock.uptimeMillis();
+    exoPlayer.setShuffleOrder(new ShuffleOrder.DefaultShuffleOrder(shuffledIndices, seed));
+    replacingItem = false;
+  }
+
+  private boolean replacingItem;
 
   private boolean ignoreNext;
 
@@ -865,7 +904,7 @@ public class AudioController extends BasePlaybackController implements TGAudio.P
 
   @Override
   public void onPositionDiscontinuity (@NonNull Player.PositionInfo oldPosition, @NonNull Player.PositionInfo newPosition, int reason) {
-    if (playbackMode != PLAYBACK_MODE_EXOPLAYER_LIST) {
+    if (playbackMode != PLAYBACK_MODE_EXOPLAYER_LIST || replacingItem) {
       return;
     }
     Log.d(Log.TAG_PLAYER, "[state] onPositionDiscontinuity mode:%d, reason:%d", playbackMode, reason);

@@ -27,6 +27,7 @@ import android.os.Build;
 import android.text.Editable;
 import android.text.Layout;
 import android.text.TextUtils;
+import android.util.SparseBooleanArray;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.LayoutInflater;
@@ -62,6 +63,7 @@ import org.thunderdog.challegram.util.TextSelection;
 import org.thunderdog.challegram.util.WebViewHolder;
 import org.thunderdog.challegram.util.text.Text;
 import org.thunderdog.challegram.widget.AttachDelegate;
+import org.thunderdog.challegram.widget.DateTimeView;
 import org.thunderdog.challegram.widget.NoScrollTextView;
 
 import java.lang.reflect.Field;
@@ -71,6 +73,7 @@ import me.vkryl.android.AnimatorUtils;
 import me.vkryl.android.widget.FrameLayoutFix;
 import me.vkryl.core.BitwiseUtils;
 import me.vkryl.core.lambda.Destroyable;
+import me.vkryl.core.lambda.RunnableData;
 
 public class Views {
   public static void setClickable (View view) {
@@ -779,23 +782,46 @@ public class Views {
       return;
     }
     LinearLayoutManager manager = (LinearLayoutManager) recyclerView.getLayoutManager();
-    int first = manager.findFirstVisibleItemPosition();
-    int last = manager.findLastVisibleItemPosition();
-
-    if (first != RecyclerView.NO_POSITION && last != RecyclerView.NO_POSITION) {
-      for (int i = first; i <= last; i++) {
-        View view = manager.findViewByPosition(i);
-        if (view instanceof WebViewHolder) {
-          ((WebViewHolder) view).destroyWebView();
-        }
-        if (view instanceof Destroyable) {
-          ((Destroyable) view).performDestroy();
-        } else if (view instanceof RecyclerView) {
-          destroyRecyclerView((RecyclerView) view);
+    for (int i = 0; i < recyclerView.getChildCount(); i++) {
+      destroyItemView(recyclerView.getChildAt(i));
+    }
+    // A cache of 0 recycles the cached and prefetched rows into the listener
+    RecyclerView.RecyclerListener listener = holder -> destroyItemView(holder.itemView);
+    boolean prefetchEnabled = manager.isItemPrefetchEnabled();
+    recyclerView.addRecyclerListener(listener);
+    manager.setItemPrefetchEnabled(false);
+    recyclerView.setItemViewCacheSize(0);
+    recyclerView.removeRecyclerListener(listener);
+    manager.setItemPrefetchEnabled(prefetchEnabled);
+    recyclerView.setItemViewCacheSize(DEFAULT_ITEM_VIEW_CACHE_SIZE);
+    RecyclerView.Adapter<?> adapter = recyclerView.getAdapter();
+    if (adapter != null) {
+      RecyclerView.RecycledViewPool pool = recyclerView.getRecycledViewPool();
+      SparseBooleanArray viewTypes = new SparseBooleanArray();
+      for (int i = 0; i < adapter.getItemCount(); i++) {
+        viewTypes.put(adapter.getItemViewType(i), true);
+      }
+      for (int i = 0; i < viewTypes.size(); i++) {
+        RecyclerView.ViewHolder holder;
+        while ((holder = pool.getRecycledView(viewTypes.keyAt(i))) != null) {
+          destroyItemView(holder.itemView);
         }
       }
     }
     recyclerView.removeAllViewsInLayout();
+  }
+
+  private static final int DEFAULT_ITEM_VIEW_CACHE_SIZE = 2;
+
+  private static void destroyItemView (View view) {
+    if (view instanceof WebViewHolder) {
+      ((WebViewHolder) view).destroyWebView();
+    }
+    if (view instanceof Destroyable) {
+      ((Destroyable) view).performDestroy();
+    } else if (view instanceof RecyclerView) {
+      destroyRecyclerView((RecyclerView) view);
+    }
   }
 
   public static boolean setGravity (View view, int gravity) {
@@ -1119,6 +1145,47 @@ public class Views {
       return gravity < 0 ? Gravity.NO_GRAVITY : gravity;
     }
     return Gravity.NO_GRAVITY;
+  }
+
+  public static void updateRows (
+    RecyclerView recyclerView,
+    int start,
+    int end,
+    RunnableData<View> updateVisibleRow
+  ) {
+    // A change of what the rows from start to end show, without the change animations that
+    // notifyItemRangeChanged runs over rows on the screen: those are updated in their views, the
+    // others are bound again when they come back
+    RecyclerView.Adapter<?> adapter = recyclerView.getAdapter();
+    LinearLayoutManager manager = (LinearLayoutManager) recyclerView.getLayoutManager();
+    if (adapter == null || manager == null || start >= end) {
+      return;
+    }
+    final int first = manager.findFirstVisibleItemPosition();
+    final int last = manager.findLastVisibleItemPosition();
+    if (first == RecyclerView.NO_POSITION || last < start || first >= end) {
+      adapter.notifyItemRangeChanged(start, end - start);
+      return;
+    }
+    for (int i = Math.max(first, start); i <= Math.min(last, end - 1); i++) {
+      View view = manager.findViewByPosition(i);
+      if (view != null) {
+        updateVisibleRow.runWithData(view);
+        view.invalidate();
+      }
+    }
+    if (first > start) {
+      adapter.notifyItemRangeChanged(start, first - start);
+    }
+    if (last + 1 < end) {
+      adapter.notifyItemRangeChanged(last + 1, end - last - 1);
+    }
+  }
+
+  public static void updateRowTimes (View row) {
+    if (row instanceof DateTimeView) {
+      ((DateTimeView) row).onDateOrTimeChanged();
+    }
   }
 
   public static boolean isFocusedViewVisible (RecyclerView recyclerView, View view) {

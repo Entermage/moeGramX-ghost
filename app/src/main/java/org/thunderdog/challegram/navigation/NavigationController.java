@@ -21,6 +21,7 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.os.Build;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -54,6 +55,7 @@ import java.util.ArrayList;
 
 import me.vkryl.android.AnimatorUtils;
 import me.vkryl.android.widget.FrameLayoutFix;
+import me.vkryl.annotation.MadeByLLM;
 import me.vkryl.core.MathUtils;
 import me.vkryl.core.lambda.Future;
 
@@ -251,7 +253,7 @@ public class NavigationController implements Future<View>, ThemeChangeListener, 
       contentWrapper.addView(controller.getValue());
     }
     controller.attachNavigationController(this);
-    syncKeyboardState(controller);
+    syncKeyboardState(controller); // @MadeByLLM("opus-5.5")
     controller.onPrepareToShow();
     controller.onAttachStateChanged(this, true);
     checkDisallowScreenshots();
@@ -269,12 +271,13 @@ public class NavigationController implements Future<View>, ThemeChangeListener, 
       contentWrapper.addView(controller.getValue(), index);
     }
     controller.attachNavigationController(this);
-    syncKeyboardState(controller);
+    syncKeyboardState(controller); // @MadeByLLM("opus-5.5")
     controller.onPrepareToShow();
     controller.onAttachStateChanged(this, true);
     checkDisallowScreenshots();
   }
 
+  @MadeByLLM(value = "opus-5.5", id = "stale-keyboard-state-fix")
   private void syncKeyboardState (ViewController<?> controller) {
     if (controller.getKeyboardState() && !UI.getContext(context).isKeyboardVisible()) {
       controller.onKeyboardStateChanged(false);
@@ -405,6 +408,7 @@ public class NavigationController implements Future<View>, ThemeChangeListener, 
     contentWrapper.setId(R.id.nav_wrapper);
 
     headerView = new HeaderView(context);
+    headerView.getBackButton().allowAccountAvatar();
     headerView.initWithController(this);
     headerView.setId(R.id.nav_header);
 
@@ -715,7 +719,7 @@ public class NavigationController implements Future<View>, ThemeChangeListener, 
 
     boolean forceRtl = false;
 
-    if (predictiveGestureMode != PredictiveGesture.NONE) {
+    if (predictiveGestureMode != PredictiveGesture.NONE && direction != TRANSLATION_VERTICAL) {
       if (Settings.instance().needReduceMotion()) {
         direction = TRANSLATION_FADE;
       } else if (direction == TRANSLATION_HORIZONTAL && predictiveGestureMode == PredictiveGesture.BACK_FROM_RIGHT_EDGE) {
@@ -754,8 +758,15 @@ public class NavigationController implements Future<View>, ThemeChangeListener, 
     translationMode = direction;
     translatingForward = forward;
 
-    currentWidth = rootView.getMeasuredWidth();
-    currentHeight = rootView.getMeasuredHeight();
+    if (rootView.getMeasuredHeight() != 0) {
+      currentWidth = rootView.getMeasuredWidth();
+      currentHeight = rootView.getMeasuredHeight();
+    } else {
+      // No layout yet, e.g. under the passcode since the start of the activity
+      DisplayMetrics metrics = context.getResources().getDisplayMetrics();
+      currentWidth = metrics.widthPixels;
+      currentHeight = metrics.heightPixels;
+    }
     currentPrevWidth = -(currentWidth / Size.NAVIGATION_PREVIEW_TRANSLATE_FACTOR);
 
     if (forward) {

@@ -2499,6 +2499,8 @@ public class ChatsController extends TelegramViewController<ChatsController.Argu
       items.add(new ListItem(ListItem.TYPE_SHADOW_TOP));
       items.add(new ListItem(ListItem.TYPE_BUTTON, R.id.btn_editFolder, 0, R.string.EditFolder));
       items.add(new ListItem(ListItem.TYPE_SHADOW_BOTTOM));
+    } else if (tdlib.isBotAccount()) {
+      items.add(new ListItem(ListItem.TYPE_ICONIZED_EMPTY, 0, R.drawable.baseline_forum_96, R.string.BotNoChats));
     } else if (archiveList != null && archiveList.totalCount() > 0) {
       items.add(new ListItem(ListItem.TYPE_ICONIZED_EMPTY, R.id.changePhoneText, R.drawable.baseline_archive_96, Lang.getMarkdownString(this, R.string.OpenArchiveHint), false));
       items.add(new ListItem(ListItem.TYPE_SHADOW_TOP));
@@ -2742,6 +2744,9 @@ public class ChatsController extends TelegramViewController<ChatsController.Argu
       for (TGChat chat : chats) {
         chat.performDestroy();
       }
+    }
+    if (chatsView != null) {
+      chatsView.setAdapter(null);
     }
     Settings.instance().removeChatListModeListener(this);
     tdlib.settings().removeUserPreferenceChangeListener(this);
@@ -2996,6 +3001,11 @@ public class ChatsController extends TelegramViewController<ChatsController.Argu
     if (!isDestroyed() && chatsView != null) {
       chatsView.updateRelativeDate();
     }
+  }
+
+  @Override
+  public void onTimeFormatChanged () {
+    onDateChanged();
   }
 
   @Override

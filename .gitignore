@@ -26,4 +26,6 @@ signing.properties
 *.p12
 *.pfx
 
+/tests
+
 libc++_shared.so

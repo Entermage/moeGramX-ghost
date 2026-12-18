@@ -77,6 +77,7 @@ import org.thunderdog.challegram.filegen.PhotoGenerationInfo;
 import org.thunderdog.challegram.filegen.VideoGenerationInfo;
 import org.thunderdog.challegram.loader.ImageReader;
 import org.thunderdog.challegram.navigation.BackHeaderButton;
+import org.thunderdog.challegram.navigation.HeaderButton;
 import org.thunderdog.challegram.navigation.HeaderView;
 import org.thunderdog.challegram.navigation.Menu;
 import org.thunderdog.challegram.navigation.MenuMoreWrap;
@@ -99,6 +100,8 @@ import org.thunderdog.challegram.telegram.ChatFilter;
 import org.thunderdog.challegram.telegram.ChatFolderStyle;
 import org.thunderdog.challegram.telegram.ChatFoldersListener;
 import org.thunderdog.challegram.telegram.CounterChangeListener;
+import org.thunderdog.challegram.telegram.DateChangeListener;
+import org.thunderdog.challegram.telegram.DownloadsListUpdateListener;
 import org.thunderdog.challegram.telegram.GlobalCountersListener;
 import org.thunderdog.challegram.telegram.Tdlib;
 import org.thunderdog.challegram.telegram.TdlibCounter;
@@ -166,9 +169,10 @@ import tgx.td.ChatPosition;
 import tgx.td.Td;
 import tgx.td.TdConstants;
 import moe.kirao.mgx.MoexConfig;
+import moe.kirao.mgx.ui.DownloadsController;
 import moe.kirao.mgx.utils.RecentChannelsTracker;
 
-public class MainController extends ViewPagerController<Void> implements Menu, MoreDelegate, OverlayButtonWrap.Callback, TdlibOptionListener, AppUpdater.Listener, ChatFoldersListener, GlobalCountersListener, Settings.ChatFolderSettingsListener, MoexConfig.SettingsChangeListener {
+public class MainController extends ViewPagerController<Void> implements Menu, MoreDelegate, OverlayButtonWrap.Callback, TdlibOptionListener, AppUpdater.Listener, ChatFoldersListener, GlobalCountersListener, Settings.ChatFolderSettingsListener, MoexConfig.SettingsChangeListener, DateChangeListener, DownloadsListUpdateListener {
   private static final long MAIN_PAGER_ITEM_ID = Long.MIN_VALUE;
   private static final long ARCHIVE_PAGER_ITEM_ID = Long.MIN_VALUE + 1;
   private static final long INVALID_PAGER_ITEM_ID = Long.MAX_VALUE;
@@ -284,7 +288,9 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
 
     tdlib.wallpaper().ensureWallpaperAvailability();
     tdlib.listeners().addOptionsListener(this);
+    tdlib.context().dateManager().addListener(this);
     tdlib.listeners().subscribeToChatFoldersUpdates(this);
+    tdlib.listeners().subscribeToDownloadsListUpdates(this);
     tdlib.context().global().addCountersListener(this);
     Settings.instance().addChatFolderSettingsListener(this);
     MoexConfig.instance().addSettingsListener(this);
@@ -417,7 +423,7 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
           toggleHeaderView.setColorSet(new ToggleHeaderView2.ColorSet() {
             @Override
             public int titleColor () {
-              return getHeaderTextColor();
+              return getHeaderIconColor();
             }
 
             @SuppressLint("WrongConstant")
@@ -1024,6 +1030,7 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
     }
     if (headerView != null) {
       headerView.updateLockButton(getMenuId());
+      headerView.updateCustomButtons(this, getMenuId());
     }
     checkTabs();
     checkMenu();
@@ -1074,6 +1081,10 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
       recyclerView.setPadding(Screen.dp(12), 0, Screen.dp(12), 0);
       int menuWidth = Screen.dp(44f);
       if (Passcode.instance().isEnabled()) {
+        menuWidth += Screen.dp(48f);
+      }
+      TdApi.UpdateFileDownloads downloads = tdlib.fileDownloads();
+      if (downloads != null && downloads.totalSize > 0) {
         menuWidth += Screen.dp(48f);
       }
       if (Lang.rtl()) {
@@ -1149,10 +1160,12 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
     super.destroy();
     detachRecentChannelsHaptic();
     tdlib.listeners().removeOptionListener(this);
+    tdlib.context().dateManager().removeListener(this);
     context().appUpdater().removeListener(this);
     tdlib.context().global().removeCountersListener(this);
     Settings.instance().removeChatFolderSettingsListener(this);
     tdlib.listeners().unsubscribeFromChatFoldersUpdates(this);
+    tdlib.listeners().unsubscribeFromDownloadsListUpdates(this);
     MoexConfig.instance().removeSettingsListener(this);
     if (chatListUnreadCountListener != null) {
       tdlib.listeners().removeTotalChatCounterListener(chatListUnreadCountListener);
@@ -1352,7 +1365,7 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
   }
 
   private void addStartupMarker () {
-    if (Config.ENABLE_BASELINE_PROFILE_HOOKS) {
+    if (Config.ENABLE_TEST_HOOKS) {
       tdlib.awaitConnection(() -> runOnUiThreadOptional(() -> {
         ViewGroup group = (ViewGroup) getWrapUnchecked();
         if (group.findViewById(R.id.startup_marker) == null) {
@@ -1363,7 +1376,7 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
   }
 
   private void showAnnoyingAlertsForCompliance () {
-    if (Config.ENABLE_BASELINE_PROFILE_HOOKS) {
+    if (Config.ENABLE_TEST_HOOKS) {
       addStartupMarker();
     }
     if (checkSyncAlert()) {
@@ -1383,12 +1396,18 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
       }
     }, null, 1000L));
     attachRecentChannelsHaptic();
-    updateBirthdayReminder(true);
   }
 
   @Override
   public void onContactCloseBirthdayUsersChanged (TdApi.CloseBirthdayUser[] birthdayUsers) {
     runOnUiThreadOptional(() -> updateBirthdayReminder(isFocused()));
+  }
+
+  @Override
+  public void onDateChanged () {
+    if (!isDestroyed()) {
+      updateBirthdayReminder(isFocused());
+    }
   }
 
   private void updateBirthdayReminder (boolean show) {
@@ -2039,6 +2058,7 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
   @Override
   public void fillMenuItems (int id, HeaderView header, LinearLayout menu) {
     if (id == R.id.menu_main) {
+      updateDownloadsButton(header.addButton(menu, R.id.menu_btn_downloads, R.drawable.baseline_file_download_24, getHeaderIconColorId(), this, Screen.dp(49f)));
       header.addLockButton(menu);
       header.addSearchButton(menu, this);
     } else if (id == R.id.menu_clear) {
@@ -2065,9 +2085,40 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
       }*/
     } else if (id == R.id.menu_btn_clear) {
       clearSearchInput();
+    } else if (id == R.id.menu_btn_downloads) {
+      navigateTo(new DownloadsController(context, tdlib));
     } else {
       super.onMenuItemPressed(id, view);
     }
+  }
+
+  @Override
+  protected void updateCustomMenu (int menuId, LinearLayout menu) {
+    if (menuId == R.id.menu_main) {
+      View button = menu.findViewById(R.id.menu_btn_downloads);
+      if (button != null) {
+        updateDownloadsButton((HeaderButton) button);
+      }
+    }
+  }
+
+  private void updateDownloadsButton (HeaderButton button) {
+    TdApi.UpdateFileDownloads downloads = tdlib.fileDownloads();
+    boolean isVisible = downloads != null && downloads.totalSize > 0;
+    button.setVisibility(isVisible ? View.VISIBLE : View.GONE);
+    float progress = isVisible ? MathUtils.clamp((float) ((double) downloads.downloadedSize / (double) downloads.totalSize)) : 0f;
+    button.setShowProgress(isVisible && progress < 1f, progress);
+    button.setCurrentProgress(progress);
+  }
+
+  @Override
+  public void updateFileDownloads (long totalSize, int totalCount, long downloadedSize) {
+    runOnUiThreadOptional(() -> {
+      if (headerView != null) {
+        headerView.updateCustomButtons(this, getMenuId());
+      }
+      checkHeaderMargins();
+    });
   }
 
   @Override
@@ -2210,9 +2261,13 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
       if (U.isInternalUri(uri)) {
         throw new IllegalArgumentException("Tried to share internal file");
       }
-      ExternalShareUtils.resolveSharedFilePath(uri, policy);
+      Uri card = Uri.parse(uri.toString());
+      if (U.isInternalUri(card)) {
+        throw new IllegalArgumentException("Tried to share internal file: " + uri);
+      }
+      ExternalShareUtils.resolveSharedFilePath(card, policy);
       ContentResolver cr = UI.getContext().getContentResolver();
-      try (InputStream stream = cr.openInputStream(uri)) {
+      try (InputStream stream = cr.openInputStream(card)) {
         if (stream == null) {
           throw new IllegalArgumentException("stream == null (vcard)");
         }
@@ -2364,8 +2419,8 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
     // Content providers remain the authority for bytes and names; local paths must stay outside app data.
     String filePath = ExternalShareUtils.resolveSharedFilePath(uri, policy);
 
-    if (StringUtils.isEmpty(filePath)) {
-      throw new IllegalArgumentException("filePath cannot be resolved for type " + mimeType + ", uri: " + uri);
+    if (filePath == null) {
+      throw new IllegalArgumentException("Tried to share internal file: " + uri);
     }
 
     if (U.isInternalUri(Uri.parse(filePath))) {
@@ -2417,8 +2472,12 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
         int width = rotation == 90 || rotation == 270 ? opts.outHeight / inSampleSize : opts.outWidth / inSampleSize;
         int height = rotation == 90 || rotation == 270 ? opts.outWidth / inSampleSize : opts.outHeight / inSampleSize;
 
-        TdApi.InputFileGenerated inputFile = PhotoGenerationInfo.newFile(filePath, rotation);
-        out.add(new TdApi.InputMessagePhoto(new TdApi.InputPhoto(inputFile, null, null, null, width, height), messageCaption, false, null, false));
+        if (TD.hasValidPhotoDimensions(width, height)) {
+          TdApi.InputFileGenerated inputFile = PhotoGenerationInfo.newFile(filePath, rotation);
+          out.add(new TdApi.InputMessagePhoto(new TdApi.InputPhoto(inputFile, null, null, null, width, height), messageCaption, false, null, false));
+        } else {
+          out.add(new TdApi.InputMessageDocument(new TdApi.InputDocument(TD.createInputFile(filePath), null, false), messageCaption));
+        }
         return messageCaption != null;
       }
 
@@ -2971,7 +3030,7 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
       if (bottomBar == null) {
         ViewGroup parent = (ViewGroup) headerCellView.getParent();
         if (parent != null) {
-          if (headerView != null && isFocused() && !inTransformMode()) {
+          if (headerView != null && navigationController != null && navigationController.getCurrentStackItem() == this && !navigationController.isAnimating() && !inTransformMode()) {
             headerView.setTitle(this);
             View titleView = headerView.findViewById(getId());
             if (titleView != null) {
@@ -3031,7 +3090,7 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
         headerCell.getTopView().setTextFromToColorId(ColorId.headerTabInactiveText, ColorId.headerTabActiveText);
         ViewUtils.setBackground(headerCellView, null);
         Views.setTopMargin(headerCellView, 0);
-        if (headerView != null && isFocused() && !inTransformMode()) {
+        if (headerView != null && navigationController != null && navigationController.getCurrentStackItem() == this && !navigationController.isAnimating() && !inTransformMode()) {
           headerView.setTitle(this);
         }
       }

@@ -1,9 +1,13 @@
 package moe.kirao.mgx.utils;
 
 import android.annotation.TargetApi;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -11,6 +15,7 @@ import android.net.NetworkInfo;
 import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Parcelable;
 import android.util.Base64;
 import android.widget.Toast;
 
@@ -29,6 +34,7 @@ import org.thunderdog.challegram.core.Background;
 import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.data.TD;
 import org.thunderdog.challegram.tool.UI;
+import org.thunderdog.challegram.unsorted.AppContext;
 import org.thunderdog.challegram.util.Permissions;
 
 import java.io.ByteArrayOutputStream;
@@ -58,9 +64,9 @@ public class SystemUtils {
 
   public static void copyFileToClipboard (TdApi.File file, @StringRes int toast) {
     try {
-      ClipboardManager clipboard = (ClipboardManager) UI.getAppContext().getSystemService(Context.CLIPBOARD_SERVICE);
+      ClipboardManager clipboard = (ClipboardManager) AppContext.get().getSystemService(Context.CLIPBOARD_SERVICE);
       if (clipboard != null) {
-        ClipData clip = ClipData.newUri(UI.getAppContext().getContentResolver(), "image", getUri(file.local.path));
+        ClipData clip = ClipData.newUri(AppContext.get().getContentResolver(), "image", getUri(file.local.path));
         clipboard.setPrimaryClip(clip);
         if (shouldShowClipboardToast()) {
           UI.showToast(toast, Toast.LENGTH_SHORT);
@@ -140,7 +146,39 @@ public class SystemUtils {
   }
 
   public static Uri getUri (String path) {
-    return FileProvider.getUriForFile(UI.getAppContext(), Config.FILE_PROVIDER_AUTHORITY, new File(path));
+    return FileProvider.getUriForFile(AppContext.get(), Config.FILE_PROVIDER_AUTHORITY, new File(path));
+  }
+
+  public static boolean openInOtherApp (Uri uri) {
+    BaseActivity context = UI.getUiContext();
+    if (context == null) {
+      return false;
+    }
+    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+    List<String> packageNames = new ArrayList<>();
+    List<Intent> targetIntents = new ArrayList<>();
+    for (ResolveInfo info : context.getPackageManager().queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)) {
+      String packageName = info.activityInfo.packageName;
+      if (!packageName.equals(context.getPackageName()) && !packageNames.contains(packageName)) {
+        packageNames.add(packageName);
+        targetIntents.add(new Intent(intent).setPackage(packageName));
+      }
+    }
+    if (targetIntents.isEmpty()) {
+      return false;
+    }
+    Intent targetIntent = targetIntents.remove(0);
+    if (!targetIntents.isEmpty()) {
+      targetIntent = Intent.createChooser(targetIntent, Lang.getString(R.string.OpenInExternalApp));
+      targetIntent.putExtra(Intent.EXTRA_INITIAL_INTENTS, targetIntents.toArray(new Parcelable[0]));
+    }
+    try {
+      context.startActivity(targetIntent);
+      return true;
+    } catch (ActivityNotFoundException e) {
+      Log.w("Cannot open uri: %s", e, uri);
+      return false;
+    }
   }
 
   @Nullable
@@ -200,7 +238,7 @@ public class SystemUtils {
 
   public static boolean isVpnActive () {
     try {
-      ConnectivityManager cm = (ConnectivityManager) UI.getAppContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+      ConnectivityManager cm = (ConnectivityManager) AppContext.get().getSystemService(Context.CONNECTIVITY_SERVICE);
       if (cm == null) {
         return false;
       }
@@ -218,7 +256,7 @@ public class SystemUtils {
 
   public static void registerVpnStateListener (Runnable onChanged) {
     try {
-      ConnectivityManager cm = (ConnectivityManager) UI.getAppContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+      ConnectivityManager cm = (ConnectivityManager) AppContext.get().getSystemService(Context.CONNECTIVITY_SERVICE);
       if (cm == null) {
         return;
       }

@@ -88,6 +88,7 @@ import me.vkryl.core.MathUtils;
 import me.vkryl.core.StringUtils;
 import me.vkryl.core.collection.IntList;
 import me.vkryl.core.lambda.RunnableBool;
+import moe.kirao.mgx.utils.PasskeyUtils;
 import tgx.td.Td;
 
 public class PhoneController extends EditBaseController<Void> implements SettingsAdapter.TextChangeListener, MaterialEditTextGroup.FocusListener, MaterialEditTextGroup.TextChangeListener, View.OnClickListener, Menu {
@@ -128,20 +129,27 @@ public class PhoneController extends EditBaseController<Void> implements Setting
 
   @Override
   protected int getMenuId () {
-    return mode == MODE_LOGIN && !isAccountAdd ? R.id.menu_login : 0;
+    return mode == MODE_LOGIN ? R.id.menu_login : 0;
   }
 
   @Override
   public void fillMenuItems (int id, HeaderView header, LinearLayout menu) {
     if (id == R.id.menu_login) {
-      header.addButton(menu, R.id.btn_proxy, R.drawable.baseline_security_24, ColorId.headerIcon, this, Screen.dp(48f));
-      header.addButton(menu, R.id.btn_languageSettings, R.drawable.baseline_language_24, ColorId.headerIcon, this, Screen.dp(48f));
+      header.addButton(menu, R.id.btn_botTokenLogin, R.drawable.deproko_baseline_bots_24, ColorId.headerIcon, this, Screen.dp(48f)).setContentDescription(Lang.getString(R.string.BotTokenLogin));
+      if (!isAccountAdd) {
+        header.addButton(menu, R.id.btn_proxy, R.drawable.baseline_security_24, ColorId.headerIcon, this, Screen.dp(48f));
+        header.addButton(menu, R.id.btn_languageSettings, R.drawable.baseline_language_24, ColorId.headerIcon, this, Screen.dp(48f));
+      }
     }
   }
 
   @Override
   public void onMenuItemPressed (int id, View view) {
-    if (id == R.id.btn_proxy) {
+    if (id == R.id.btn_botTokenLogin) {
+      PasswordController c = new PasswordController(context, tdlib);
+      c.setArguments(new PasswordController.Args(PasswordController.MODE_BOT_LOGIN, (TdApi.PasswordState) null));
+      navigateTo(c);
+    } else if (id == R.id.btn_proxy) {
       tdlib.ui().openProxySettings(this, true);
     } else if (id == R.id.btn_languageSettings) {
       navigateTo(new SettingsLanguageController(context, tdlib));
@@ -1073,7 +1081,33 @@ public class PhoneController extends EditBaseController<Void> implements Setting
   }
 
   private void showError (@Nullable CharSequence res) {
-    updateHint(res != null, res != null ? res : mode == MODE_ADD_CONTACT ? null : Lang.getString(mode == MODE_CHANGE_NUMBER ? R.string.ChangePhoneHelp : R.string.login_SmsHint), res != null);
+    updateHint(res != null, res != null ? res : mode == MODE_ADD_CONTACT ? null : passkeyHint != null ? passkeyHint : Lang.getString(mode == MODE_CHANGE_NUMBER ? R.string.ChangePhoneHelp : R.string.login_SmsHint), res != null);
+  }
+
+  // Passkey
+
+  private CharSequence passkeyHint;
+  private Runnable cancelRequestingPasskey;
+
+  private void requestPasskey (boolean clicked) {
+    if (cancelRequestingPasskey != null || !PasskeyUtils.isSupported(context)) {
+      return;
+    }
+    cancelRequestingPasskey = PasskeyUtils.login(this, !clicked, this::finishRequestingPasskey);
+  }
+
+  private void finishRequestingPasskey () {
+    cancelRequestingPasskey = null;
+    if (passkeyHint != null) {
+      return;
+    }
+    passkeyHint = Strings.buildMarkdown(this, Lang.getString(R.string.login_PasskeyHint, "tg://passkey"), (view, span, clickedText) -> {
+      requestPasskey(true);
+      return true;
+    });
+    if (hintItem.getTextColorId(ColorId.background_textLight) != ColorId.textNegative) {
+      showError(null);
+    }
   }
 
   // Logic stuff
@@ -1422,6 +1456,10 @@ public class PhoneController extends EditBaseController<Void> implements Setting
   public void destroy () {
     super.destroy();
     TGLegacyManager.instance().removeEmojiListener(adapter);
+    if (cancelRequestingPasskey != null) {
+      cancelRequestingPasskey.run();
+      cancelRequestingPasskey = null;
+    }
   }
 
   @Override
@@ -1444,9 +1482,10 @@ public class PhoneController extends EditBaseController<Void> implements Setting
         if (UI.inTestMode()) {
           makeTestRequest();
         }
-        if (Config.ENABLE_BASELINE_PROFILE_HOOKS) {
+        if (Config.ENABLE_TEST_HOOKS) {
           tdlib.awaitConnection(() -> runOnUiThreadOptional(this::addStartupMarker));
         }
+        requestPasskey(false);
         break;
       }
     }

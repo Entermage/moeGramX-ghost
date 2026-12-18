@@ -38,6 +38,10 @@ private const val MAX_FAILURES = 3
 private const val RETRY_DELAY_MS = 30_000L
 private const val IDLE_THREAD_MS = 1_000L
 
+fun interface VideoDecoderSupport {
+  fun claimsSize(mimeType: String, width: Int, height: Int, inHardware: Boolean): Boolean
+}
+
 private val videoDecoders = VideoDecoderCache(
   queryDecoders = {
     try {

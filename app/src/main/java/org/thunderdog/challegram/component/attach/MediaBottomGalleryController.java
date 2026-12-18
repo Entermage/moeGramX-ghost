@@ -511,7 +511,15 @@ public class MediaBottomGalleryController extends MediaBottomBaseController<Medi
         if (view1.getId() == R.id.btn_sendAsFile) {
           // Restrictions are shown at the send button, the item goes with its menu
           mediaLayout.pickDateOrProceed((sendOptions, disableMarkdown) ->
-            mediaLayout.sendPhotosOrVideos(view, adapter.getSelectedPhotosAndVideosAsList(true), showingFoundImages, sendOptions, disableMarkdown, true, false)
+            mediaLayout.sendPhotosOrVideos(
+              view,
+              adapter.getSelectedPhotosAndVideosAsList(true),
+              showingFoundImages,
+              sendOptions,
+              disableMarkdown,
+              true,
+              false
+            )
           );
         }
         return true;

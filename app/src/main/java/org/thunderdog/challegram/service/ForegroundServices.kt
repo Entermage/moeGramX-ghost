@@ -1,9 +1,11 @@
 package org.thunderdog.challegram.service
 
 import android.content.Context
+import android.content.Intent
 import androidx.annotation.DrawableRes
 import me.vkryl.core.lambda.RunnableBool
-import org.thunderdog.challegram.sync.SyncTask
+import moe.kirao.mgx.KeepAliveHelper
+import org.thunderdog.challegram.telegram.TdlibNotificationManager
 
 inline fun <reified T : BaseForegroundService> start(
   context: Context,
@@ -27,10 +29,13 @@ T::class.java, context, pushId, accountId
 )
 
 class FetchNotificationService : BaseForegroundService() {
-  override fun getTaskTimeoutMillis() = 60_000L
+  override fun newRestartIntent(): Intent? = KeepAliveHelper.newRestartIntent(this)
 
-  override fun onTaskTimeout(pushId: Long, accountId: Int) {
-    SyncTask.schedule(pushId, accountId)
+  override fun getForegroundNotificationId(): Int = TdlibNotificationManager.ID_FOREGROUND_FETCH_TASK
+
+  override fun onDestroy() {
+    super.onDestroy()
+    KeepAliveHelper.onServiceDestroyed()
   }
 
   companion object {
