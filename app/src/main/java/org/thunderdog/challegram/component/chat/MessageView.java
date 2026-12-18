@@ -952,6 +952,7 @@ public class MessageView extends SparseDrawableView implements Destroyable, Draw
           }
         }
       }
+      boolean addedSaveGif = false;
       if (!downloadedFiles.isEmpty()) {
         tag = downloadedFiles;
 
@@ -964,6 +965,7 @@ public class MessageView extends SparseDrawableView implements Destroyable, Draw
             strings.append(Lang.plural(R.string.SaveXGifs, downloadedFiles.size()));
           }
           icons.append(R.drawable.deproko_baseline_gif_24);
+          addedSaveGif = true;
         }
         switch (baseDownloadedFile.getFileType().getConstructor()) {
           case TdApi.FileTypeAnimation.CONSTRUCTOR:
@@ -1030,6 +1032,14 @@ public class MessageView extends SparseDrawableView implements Destroyable, Draw
             }
             break;
           }
+        }
+      }
+      if (!addedSaveGif && msg.canBeSaved() && allMessages.length == 1 && singleMessage.content.getConstructor() == TdApi.MessageAnimation.CONSTRUCTOR) {
+        TdApi.Animation animation = ((TdApi.MessageAnimation) singleMessage.content).animation;
+        if (animation != null && animation.animation != null && animation.animation.id != 0) {
+          ids.append(R.id.btn_saveGif);
+          strings.append(R.string.SaveGif);
+          icons.append(R.drawable.deproko_baseline_gif_24);
         }
       }
       if (allMessages.length == 1 && Td.isAudio(singleMessage.content)) {

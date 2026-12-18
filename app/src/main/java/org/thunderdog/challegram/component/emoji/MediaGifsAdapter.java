@@ -56,13 +56,13 @@ public class MediaGifsAdapter extends RecyclerView.Adapter<MediaGifsAdapter.GifH
     this.callback = callback;
   }
 
-  public void setGIFs (ArrayList<TGGif> gifs) {
+  public boolean setGIFs (ArrayList<TGGif> gifs) {
     int oldGifsCount = this.gifs != null ? this.gifs.size() : 0;
     int newGifsCount = gifs != null ? gifs.size() : 0;
 
     if (oldGifsCount == newGifsCount) {
       if (newGifsCount == 0) {
-        return;
+        return false;
       }
       int index = 0;
       boolean hasDiff = false;
@@ -74,7 +74,7 @@ public class MediaGifsAdapter extends RecyclerView.Adapter<MediaGifsAdapter.GifH
         index++;
       }
       if (!hasDiff) {
-        return;
+        return false;
       }
     }
 
@@ -89,6 +89,7 @@ public class MediaGifsAdapter extends RecyclerView.Adapter<MediaGifsAdapter.GifH
       // notifyItemRangeInserted(needHeader ? 1 : 0, count);
     }
     notifyDataSetChanged();// FIXME
+    return true;
   }
 
   public void removeSavedGif (int gifId) {

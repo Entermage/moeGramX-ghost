@@ -17,7 +17,9 @@ package org.thunderdog.challegram.v;
 import android.content.Context;
 import android.util.SparseIntArray;
 
+import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import org.thunderdog.challegram.tool.Screen;
 
@@ -206,6 +208,43 @@ public class NewFlowLayoutManager extends GridLayoutManager {
 
   protected Size getSizeForItem(int i) {
     return new Size(100, 100);
+  }
+
+  public void invalidateLayout() {
+    calculatedWidth = 0;
+    itemSpans.clear();
+    itemsToRow.clear();
+    rows = null;
+  }
+
+  @Override
+  public void onItemsChanged(@NonNull RecyclerView recyclerView) {
+    super.onItemsChanged(recyclerView);
+    invalidateLayout();
+  }
+
+  @Override
+  public void onItemsAdded(@NonNull RecyclerView recyclerView, int positionStart, int itemCount) {
+    super.onItemsAdded(recyclerView, positionStart, itemCount);
+    invalidateLayout();
+  }
+
+  @Override
+  public void onItemsRemoved(@NonNull RecyclerView recyclerView, int positionStart, int itemCount) {
+    super.onItemsRemoved(recyclerView, positionStart, itemCount);
+    invalidateLayout();
+  }
+
+  @Override
+  public void onItemsUpdated(@NonNull RecyclerView recyclerView, int positionStart, int itemCount) {
+    super.onItemsUpdated(recyclerView, positionStart, itemCount);
+    invalidateLayout();
+  }
+
+  @Override
+  public void onItemsMoved(@NonNull RecyclerView recyclerView, int from, int to, int itemCount) {
+    super.onItemsMoved(recyclerView, from, to, itemCount);
+    invalidateLayout();
   }
 
   private void checkLayout() {

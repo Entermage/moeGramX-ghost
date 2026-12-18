@@ -204,6 +204,12 @@ TDLib 把置顶消息当作提及处理，并按发送者的静音状态决定�
 
 反色图案按官方客户端的方式绘制：先铺黑底，再以 |强度| 为透明度画渐变或纯色，并用图案本身的 alpha 作遮罩，结果是黑底上的彩色线稿。`TGBackground.drawInvertedPattern` 实现这一流程，聊天背景（`WallpaperView`）、壁纸缩略图（`WallpaperAdapter`）和链接预览里的壁纸（`WallpaperComponent`）共用它。反色图案的叠加色按黑色背景计算。默认壁纸 ID 仍沿用原 TGX 的映射，没有改动。
 
+### 已保存 GIF 的添加与列表刷新
+
+聊天菜单和媒体查看器的 `Save GIF` 都调用 `AddSavedAnimation`，TDLib 改完本地列表后发出 `UpdateSavedAnimations`。`EmojiMediaListController` 在创建时就订阅这项更新，收到后总是重新请求 `GetSavedAnimations`，不要求 GIF 页已经创建；加载途中到达的更新在本次加载结束后补一次请求，请求失败也会复位加载状态。此前媒体键盘已打开但没进过 GIF 页时，新保存的 GIF 不会出现在当前键盘里；已保存列表原本为空时，点 GIF 图标只会进入在线搜索。
+
+`NewFlowLayoutManager` 按条目宽高比缓存每格的跨度，列表数据变化（包括条目数不变的重排）时清掉缓存并重新分行。`TdlibUi.saveGifs` 只在确有保存成功时提示，数量取实际成功数。聊天菜单对尚未下载到本地的 GIF 消息也显示 `Save GIF`，TDLib 只需要服务器端文件；媒体查看器不对本地相册和以文件形式发送的 GIF 显示这一项，因为 TDLib 只接受已发送的 MPEG4 动画。`tests/test_save_gif.py` 提取这些生产方法做方法级回归，并以旧逻辑作负面对照；未下载 GIF 的入口、列表从空到有和保存失败提示没有单独的 Android 验证。
+
 ### 推送通知向完整消息通知的交接
 
 FCM 到达后，TDLib 可以先用部分消息数据发布临时 `NewPushMessage` 通知，再通过 MTProto 同步完整消息。`MessagesManager::add_new_message_notification` 对成功创建的正式通知，把同组临时通知的清理交给 `NotificationManager::add_notification`；无效、已读、静音等不创建通知的路径仍会清理临时通知。

@@ -87,7 +87,7 @@ public class TdlibListeners {
     this.chatFolderListeners = new ReferenceIntMap<>(true);
     this.settingsListeners = new ReferenceList<>(true);
     this.stickersListeners = new ReferenceList<>(true);
-    this.animationsListeners = new ReferenceList<>();
+    this.animationsListeners = new ReferenceList<>(true);
     this.connectionListeners = new ReferenceList<>(true);
     this.authorizationListeners = new ReferenceList<>(true);
     this.componentDelegates = new ReferenceList<>(true);
@@ -199,7 +199,7 @@ public class TdlibListeners {
       if (globalListener instanceof StickersListener) {
         stickersListeners.remove((StickersListener) globalListener);
       }
-      if (globalListener instanceof StickersListener) {
+      if (globalListener instanceof AnimationsListener) {
         animationsListeners.remove((AnimationsListener) globalListener);
       }
       if (globalListener instanceof ConnectionListener) {

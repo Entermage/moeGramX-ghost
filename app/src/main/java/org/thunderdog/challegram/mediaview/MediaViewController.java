@@ -1687,7 +1687,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
       strings.append(R.string.Share);
     }
 
-    if (item.isGifType() && item.canBeSaved()) {
+    if (mode != MODE_GALLERY && item.isGifType() && item.getSourceDocument() == null && item.getTargetFile() != null && item.canBeSaved()) {
       ids.append(R.id.btn_saveGif);
       strings.append(R.string.SaveGif);
     }

@@ -8025,6 +8025,9 @@ public class TdlibUi extends Handler {
   }
 
   public void saveGifs (List<TD.DownloadedFile> downloadedFiles) {
+    if (downloadedFiles == null || downloadedFiles.isEmpty()) {
+      return;
+    }
     AtomicInteger remaining = new AtomicInteger(downloadedFiles.size());
     AtomicInteger successful = new AtomicInteger(0);
     for (TD.DownloadedFile downloadedFile : downloadedFiles) {
@@ -8038,10 +8041,11 @@ public class TdlibUi extends Handler {
             break;
         }
         if (remaining.decrementAndGet() == 0) {
-          if (successful.get() == 1) {
+          int savedCount = successful.get();
+          if (savedCount == 1) {
             UI.showToast(R.string.GifSaved, Toast.LENGTH_SHORT);
-          } else {
-            UI.showToast(Lang.pluralBold(R.string.XGifSaved, downloadedFiles.size()), Toast.LENGTH_SHORT);
+          } else if (savedCount > 1) {
+            UI.showToast(Lang.pluralBold(R.string.XGifSaved, savedCount), Toast.LENGTH_SHORT);
           }
         }
       });

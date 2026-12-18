@@ -6205,12 +6205,20 @@ public class MessagesController extends ViewController<MessagesController.Argume
         stopTranslateMessages(selectedMessage);
         return true;
       } else if (id == R.id.btn_saveGif) {
-        if (selectedMessageTag != null) {
-          if (!selectedMessage.canBeSaved()) {
-            context().tooltipManager().builder(itemView).show(tdlib, R.string.ChannelNoSave).hideDelayed();
-            return false;
+        if (!selectedMessage.canBeSaved()) {
+          context().tooltipManager().builder(itemView).show(tdlib, R.string.ChannelNoSave).hideDelayed();
+          return false;
+        }
+        if (selectedMessageTag instanceof List) {
+          tdlib.ui().saveGifs((List<TD.DownloadedFile>) selectedMessageTag);
+        } else {
+          TdApi.Message message = selectedMessage.getMessage();
+          if (message != null && message.content != null && message.content.getConstructor() == TdApi.MessageAnimation.CONSTRUCTOR) {
+            TdApi.Animation animation = ((TdApi.MessageAnimation) message.content).animation;
+            if (animation != null && animation.animation != null && animation.animation.id != 0) {
+              tdlib.ui().saveGif(animation.animation.id);
+            }
           }
-          tdlib.ui().saveGifs(((List<TD.DownloadedFile>) selectedMessageTag));
         }
         return true;
       } else if (id == R.id.btn_saveFile) {
