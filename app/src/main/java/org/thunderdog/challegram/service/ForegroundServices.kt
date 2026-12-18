@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.annotation.DrawableRes
 import me.vkryl.core.lambda.RunnableBool
 import moe.kirao.mgx.KeepAliveHelper
+import org.thunderdog.challegram.sync.SyncTask
 import org.thunderdog.challegram.telegram.TdlibNotificationManager
 
 inline fun <reified T : BaseForegroundService> start(
@@ -32,6 +33,14 @@ class FetchNotificationService : BaseForegroundService() {
   override fun newRestartIntent(): Intent? = KeepAliveHelper.newRestartIntent(this)
 
   override fun getForegroundNotificationId(): Int = TdlibNotificationManager.ID_FOREGROUND_FETCH_TASK
+
+  // A push whose messages can't be fetched (doze, no network) would otherwise keep "Retrieving messages"
+  // and the process up until TDLib answers. Keep-alive tasks are persistent and never time out.
+  override fun getTaskTimeoutMillis() = 60_000L
+
+  override fun onTaskTimeout(pushId: Long, accountId: Int) {
+    SyncTask.schedule(pushId, accountId)
+  }
 
   override fun onDestroy() {
     super.onDestroy()

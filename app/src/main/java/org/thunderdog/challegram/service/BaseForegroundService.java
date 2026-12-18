@@ -19,7 +19,9 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
@@ -61,6 +63,7 @@ public abstract class BaseForegroundService extends Service {
   private static final String ACTION_STOP  = "stop";
 
   private final List<TaskInfo> tasks = new ArrayList<>();
+  private final Handler taskHandler = new Handler(Looper.getMainLooper());
   private CharSequence activeTitle;
   private CharSequence activeText;
   private String activeChannelId;
@@ -109,6 +112,62 @@ public abstract class BaseForegroundService extends Service {
     return TdlibNotificationManager.ID_FOREGROUND_PENDING_TASK;
   }
 
+  /**
+   * @return how long a task that isn't persistent may keep the foreground notification, or 0 for no limit
+   */
+  protected long getTaskTimeoutMillis () {
+    return 0;
+  }
+
+  /** Called after a task that isn't persistent ran out of {@link #getTaskTimeoutMillis()} and was ended. */
+  protected void onTaskTimeout (long pushId, int accountId) { }
+
+  private void scheduleTaskTimeout (TaskInfo info) {
+    long timeoutMillis = getTaskTimeoutMillis();
+    // Persistent tasks (keep-alive) hold the service on purpose, only one-off tasks get a deadline
+    if (timeoutMillis <= 0 || info.persistent || info.timeout != null)
+      return;
+    Runnable timeout = new Runnable() {
+      @Override
+      public void run () {
+        synchronized (BaseForegroundService.class) {
+          if (info.timeout != this)
+            return;
+          info.timeout = null;
+          int index = indexOfTask(info.pushId, info.accountId);
+          if (index == -1 || tasks.get(index) != info)
+            return;
+          TDLib.Tag.notifications(info.pushId, info.accountId, "%s: Task deadline reached after %dms. Ending foreground task.", BaseForegroundService.this.getClass().getSimpleName(), timeoutMillis);
+          handleStop(new Intent().putExtra(EXTRA_PUSH_ID, info.pushId).putExtra(EXTRA_ACCOUNT_ID, info.accountId));
+          try {
+            onTaskTimeout(info.pushId, info.accountId);
+          } catch (Throwable t) {
+            TDLib.Tag.notifications(info.pushId, info.accountId, "%s: Failed to schedule task retry:\n%s", BaseForegroundService.this.getClass().getSimpleName(), Log.toString(t));
+          }
+        }
+      }
+    };
+    info.timeout = timeout;
+    taskHandler.postDelayed(timeout, timeoutMillis);
+  }
+
+  private void cancelTaskTimeout (@Nullable TaskInfo info) {
+    if (info != null && info.timeout != null) {
+      taskHandler.removeCallbacks(info.timeout);
+      info.timeout = null;
+    }
+  }
+
+  @Override
+  public void onDestroy () {
+    synchronized (BaseForegroundService.class) {
+      for (TaskInfo task : tasks) {
+        cancelTaskTimeout(task);
+      }
+    }
+    super.onDestroy();
+  }
+
   private boolean hasPersistentTask () {
     for (TaskInfo task : tasks) {
       if (task.persistent) {
@@ -132,6 +191,9 @@ public abstract class BaseForegroundService extends Service {
     TDLib.Tag.notifications("%s.onTimeout(%d, %d) received for service, %d tasks ended",
       getClass().getSimpleName(), startId, fgsType, tasks.size());
     synchronized (BaseForegroundService.class) {
+      for (TaskInfo task : tasks) {
+        cancelTaskTimeout(task);
+      }
       tasks.clear();
       finishService();
     }
@@ -145,6 +207,7 @@ public abstract class BaseForegroundService extends Service {
     public final int accountId;
     public final boolean persistent;
     public final String contentAction;
+    public Runnable timeout;
 
     public TaskInfo (CharSequence title, CharSequence text, String channelId, int iconRes, long pushId, int accountId, boolean persistent, String contentAction) {
       this.title = title;
@@ -184,6 +247,7 @@ public abstract class BaseForegroundService extends Service {
       TDLib.Tag.notifications(pushId, accountId, "Task of this push already runs");
     } else {
       this.tasks.add(info);
+      scheduleTaskTimeout(info);
     }
 
     TDLib.Tag.notifications(pushId, accountId, "%s.handleStart() Title: %s  ChannelId: %s  Text: %s", getClass().getSimpleName(), title, channelId, text);
@@ -201,7 +265,9 @@ public abstract class BaseForegroundService extends Service {
       return true;
     } catch (Throwable t) {
       TDLib.Tag.notifications(pushId, accountId, "failed %s.handleStart() Title: %s  ChannelId: %s  Text: %s Error:\n%s", getClass().getSimpleName(), title, channelId, text, Log.toString(t));
-      tasks.remove(info);
+      if (tasks.remove(info)) {
+        cancelTaskTimeout(info);
+      }
       if (tasks.isEmpty()) {
         TDLib.Tag.notifications(pushId, accountId, "%s: Ending foreground service because of failure.", getClass().getSimpleName());
         finishService();
@@ -235,6 +301,7 @@ public abstract class BaseForegroundService extends Service {
       task = null;
     } else {
       task = tasks.remove(index);
+      cancelTaskTimeout(task);
     }
 
     CharSequence title, text;

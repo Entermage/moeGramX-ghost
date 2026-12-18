@@ -50,21 +50,25 @@ abstract class AppConfigurationSource : ValueSource<ApplicationConfig, AppConfig
     }
 
     val sampleApiId = defaults.getIntOrThrow("telegram.api_id")
+    val sampleApiHash = defaults.getOrThrow("telegram.api_hash")
     val apiId = properties.getProperty("telegram.api_id").takeIf { !it.isNullOrEmpty() }?.toInt() ?: sampleApiId
     val apiHash = getOrDefault(properties, "telegram.api_hash", defaults)
 
-    if (apiId == sampleApiId) {
-      Logging.getLogger(AppConfigurationSource::class.java).apply {
-        warn("""
-          Telegram API credentials are missing.
-          
-          Set them in your local.properties file:
-          telegram.api_id=YOUR_API_ID_HERE
-          telegram.api_hash=YOUR_API_HASH_HERE
-          
-          Obtain them at https://core.telegram.org/api/obtaining_api_id
-        """.trimIndent())
+    if (apiId == sampleApiId || apiHash == sampleApiHash) {
+      val message = """
+        Telegram API credentials are missing.
+        
+        Set them in your local.properties file:
+        telegram.api_id=YOUR_API_ID_HERE
+        telegram.api_hash=YOUR_API_HASH_HERE
+        
+        Obtain them at https://core.telegram.org/api/obtaining_api_id
+      """.trimIndent()
+      if (!keystoreFilePath.isNullOrEmpty()) {
+        // moeGramX Ghost: a signed build must not quietly ship the sample credentials of local.properties.sample
+        fatal("$message\n\nSigned builds need the real credentials. For an unsigned test build set app.disable_signing=true.")
       }
+      Logging.getLogger(AppConfigurationSource::class.java).warn(message)
     }
 
     val sdkDir = properties.getOrThrow("sdk.dir").also {

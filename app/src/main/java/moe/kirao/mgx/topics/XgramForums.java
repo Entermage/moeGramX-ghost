@@ -648,6 +648,15 @@ public final class XgramForums {
     return supergroup != null && supergroup.hasForumTabs;
   }
 
+  /** TDLib 1.8.71 layout: topics in a sidebar. This app has no sidebar view and shows such groups as a list. */
+  public static boolean groupHasForumSidebar (Tdlib tdlib, @Nullable TdApi.Chat chat) {
+    if (chat == null || !tdlib.isForum(chat.id)) {
+      return false;
+    }
+    TdApi.Supergroup supergroup = tdlib.chatToSupergroup(chat.id);
+    return supergroup != null && supergroup.hasForumSidebar && !supergroup.hasForumTabs;
+  }
+
   // The user's own topics layout (group profile → Topics), for members who can't change the group's
 
   public static String topicsViewLabel (Tdlib tdlib, TdApi.Chat chat) {
@@ -801,26 +810,50 @@ public final class XgramForums {
     if (!tdlib.isForum(chat.id)) {
       return Lang.getString(R.string.XgramTopicsOff);
     }
-    return Lang.getString(groupHasForumTabs(tdlib, chat) ? R.string.XgramTopicsTabs : R.string.XgramTopicsList);
+    if (groupHasForumTabs(tdlib, chat)) {
+      return Lang.getString(R.string.XgramTopicsTabs);
+    }
+    return Lang.getString(groupHasForumSidebar(tdlib, chat) ? R.string.XgramTopicsSidebar : R.string.XgramTopicsList);
   }
 
-  /** Off, tabs or list. Basic groups are upgraded to supergroups first, as topics need one. */
+  static final int TOPICS_MODE_OFF = 0, TOPICS_MODE_TABS = 1, TOPICS_MODE_LIST = 2, TOPICS_MODE_SIDEBAR = 3;
+
+  static int currentTopicsMode (Tdlib tdlib, TdApi.Chat chat) {
+    if (!tdlib.isForum(chat.id)) {
+      return TOPICS_MODE_OFF;
+    }
+    if (groupHasForumTabs(tdlib, chat)) {
+      return TOPICS_MODE_TABS;
+    }
+    return groupHasForumSidebar(tdlib, chat) ? TOPICS_MODE_SIDEBAR : TOPICS_MODE_LIST;
+  }
+
+  /** The request for a mode: has_forum_sidebar must be false with tabs, and both are ignored when topics are off. */
+  static TdApi.ToggleSupergroupIsForum toggleForumRequest (long supergroupId, int mode) {
+    return new TdApi.ToggleSupergroupIsForum(supergroupId, mode != TOPICS_MODE_OFF, mode == TOPICS_MODE_TABS, mode == TOPICS_MODE_SIDEBAR);
+  }
+
+  /** Off, tabs, list or sidebar. Basic groups are upgraded to supergroups first, as topics need one. */
   public static void promptTopicsMode (ViewController<?> context, TdApi.Chat chat, Runnable onChanged) {
     Tdlib tdlib = context.tdlib();
-    int current = !tdlib.isForum(chat.id) ? 0 : groupHasForumTabs(tdlib, chat) ? 1 : 2;
-    int[] ids = {R.id.btn_xgramTopicsOff, R.id.btn_xgramTopicsTabs, R.id.btn_xgramTopicsList};
-    String[] titles = {Lang.getString(R.string.XgramTopicsOff), Lang.getString(R.string.XgramTopicsTabs), Lang.getString(R.string.XgramTopicsList)};
+    int current = currentTopicsMode(tdlib, chat);
+    int[] ids = {R.id.btn_xgramTopicsOff, R.id.btn_xgramTopicsTabs, R.id.btn_xgramTopicsList, R.id.btn_xgramTopicsSidebar};
+    String[] titles = {Lang.getString(R.string.XgramTopicsOff), Lang.getString(R.string.XgramTopicsTabs), Lang.getString(R.string.XgramTopicsList), Lang.getString(R.string.XgramTopicsSidebar)};
 
-    int[] colors = {ViewController.OptionColor.NORMAL, ViewController.OptionColor.NORMAL, ViewController.OptionColor.NORMAL};
-    int[] icons = new int[3];
+    int[] colors = {ViewController.OptionColor.NORMAL, ViewController.OptionColor.NORMAL, ViewController.OptionColor.NORMAL, ViewController.OptionColor.NORMAL};
+    int[] icons = new int[ids.length];
     icons[current] = R.drawable.baseline_check_24;
     context.showOptions(Lang.getString(R.string.XgramTopicsDesc), ids, titles, colors, icons, (itemView, id) -> {
-      int mode = id == R.id.btn_xgramTopicsTabs ? 1 : id == R.id.btn_xgramTopicsList ? 2 : 0;
+      int mode =
+        id == R.id.btn_xgramTopicsTabs ? TOPICS_MODE_TABS :
+        id == R.id.btn_xgramTopicsList ? TOPICS_MODE_LIST :
+        id == R.id.btn_xgramTopicsSidebar ? TOPICS_MODE_SIDEBAR :
+        TOPICS_MODE_OFF;
       if (mode == current) {
         return true;
       }
-      boolean isForum = mode != 0, hasTabs = mode == 1;
-      RunnableLong apply = supergroupChatId -> tdlib.send(new TdApi.ToggleSupergroupIsForum(tgx.td.ChatId.toSupergroupId(supergroupChatId), isForum, hasTabs, false), (ok, error) -> tdlib.ui().post(() -> {
+      boolean isForum = mode != TOPICS_MODE_OFF;
+      RunnableLong apply = supergroupChatId -> tdlib.send(toggleForumRequest(tgx.td.ChatId.toSupergroupId(supergroupChatId), mode), (ok, error) -> tdlib.ui().post(() -> {
         if (error != null) {
           UI.showError(error);
         } else {
@@ -843,32 +876,6 @@ public final class XgramForums {
       }
       return true;
     });
-  }
-
-  /** XGram M3E: the topics mode chosen in the radio sheet, applied as the options above do (a basic group upgrades). */
-  private static void applyTopicsMode (Tdlib tdlib, TdApi.Chat chat, int mode, Runnable onChanged) {
-    boolean isForum = mode != 0, hasTabs = mode == 1;
-    RunnableLong apply = supergroupChatId -> tdlib.send(new TdApi.ToggleSupergroupIsForum(tgx.td.ChatId.toSupergroupId(supergroupChatId), isForum, hasTabs, false), (ok, error) -> tdlib.ui().post(() -> {
-      if (error != null) {
-        UI.showError(error);
-      } else {
-        onChanged.run();
-      }
-    }));
-    if (tgx.td.ChatId.isBasicGroup(chat.id)) {
-      if (!isForum) {
-        return;
-      }
-      tdlib.upgradeToSupergroup(chat.id, (fromChatId, toChatId, error) -> {
-        if (error != null) {
-          tdlib.ui().post(() -> UI.showError(error));
-        } else {
-          apply.runWithLong(toChatId);
-        }
-      });
-    } else {
-      apply.runWithLong(chat.id);
-    }
   }
 
   public static boolean isTopicMuted (Tdlib tdlib, long chatId, TdApi.ForumTopic topic) {

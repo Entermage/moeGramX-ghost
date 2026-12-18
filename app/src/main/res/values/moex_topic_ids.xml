@@ -22,6 +22,7 @@
   <item type="id" name="btn_xgramTopicsList" />
   <item type="id" name="btn_xgramTopicsMode" />
   <item type="id" name="btn_xgramTopicsOff" />
+  <item type="id" name="btn_xgramTopicsSidebar" />
   <item type="id" name="btn_xgramTopicsTabs" />
   <item name="btn_xgramTopicsViewGroup" type="id" />
   <item name="btn_xgramTopicsViewList" type="id" />

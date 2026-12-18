@@ -4,8 +4,8 @@ import java.util.concurrent.atomic.*;
 
 // The production service class and push-start method are inserted unchanged.
 // Android lifecycle, time and WorkManager are controlled doubles.
-// Since the 1838 merge BaseForegroundService/PushProcessor are upstream's: the fork's own 60 s task
-// deadline, per-service callback keys and direct stop path were dropped, so their cases were retired.
+// Since the 1838 merge BaseForegroundService/PushProcessor are upstream's: the fork's per-service callback
+// keys and direct stop path were dropped. The 60 s deadline was brought back for one-off tasks only.
 public final class ForegroundServiceHarness {
   @interface NonNull { }
   @interface Nullable { }
@@ -135,6 +135,8 @@ public final class ForegroundServiceHarness {
 
   static class FetchNotificationService extends BaseForegroundService {
     @Override protected int getForegroundNotificationId() { return TdlibNotificationManager.ID_FOREGROUND_FETCH_TASK; }
+    @Override protected long getTaskTimeoutMillis() { return /* FETCH_TIMEOUT */; }
+    @Override protected void onTaskTimeout(long pushId, int accountId) { /* FETCH_ON_TIMEOUT */ }
     static boolean startForegroundTask(Context context, CharSequence title, CharSequence text, String channel,
       int icon, long pushId, int accountId, RunnableBool after) {
       return startTask(FetchNotificationService.class, context, title, text, channel, icon, pushId, accountId, after);
@@ -208,6 +210,12 @@ public final class ForegroundServiceHarness {
     check(BaseForegroundService.stopTask(FetchNotificationService.class, c, push, account), "stop rejected");
     flush();
   }
+  static void startPersistent(Context c, long push, int account) {
+    Intent intent = BaseForegroundService.newStartIntent(FetchNotificationService.class, c, "Keep alive", null,
+      "other", 1, push, account, true, null, null);
+    check(BaseForegroundService.startForegroundService(c, intent, push, account), "persistent start rejected");
+    flush();
+  }
   static BaseForegroundService service(Context c) { return c.services.get(FetchNotificationService.class); }
   static int taskCount(Context c) { return service(c) == null ? 0 : service(c).tasks.size(); }
   public static void main(String[] args) {
@@ -273,6 +281,34 @@ public final class ForegroundServiceHarness {
         check(calls.get() == 10 && taskCount(c) == 1, "rejected start leaked callback");
         break;
       }
+      case "deadline":
+        start(c, 11, 0); advance(59_999);
+        check(taskCount(c) == 1, "task ended early");
+        advance(1); flush();
+        check(taskCount(c) == 0 && service(c) == null, "deadline did not end the task and the service");
+        check(WorkManager.instance.jobs.containsKey("sync:0"), "deadline did not schedule the account retry");
+        start(c, 12, 0); stop(c, 11, 0);
+        check(taskCount(c) == 1, "stale completion removed a newer task");
+        break;
+      case "staggered-deadlines":
+        start(c, 11, 0); advance(30_000); start(c, 12, 1); advance(30_000); flush();
+        check(taskCount(c) == 1 && service(c).tasks.get(0).accountId == 1, "deadline removed a newer task");
+        advance(30_000); flush(); check(taskCount(c) == 0, "second deadline did not stop task");
+        break;
+      case "cancel-deadline":
+        start(c, 11, 0); stop(c, 11, 0);
+        check(events.isEmpty(), "completed task left its deadline queued");
+        advance(60_000); flush();
+        check(WorkManager.instance.jobs.isEmpty(), "completed task still scheduled timeout retry");
+        break;
+      case "persistent-no-deadline":
+        startPersistent(c, -1, TdlibAccount.NO_ID); start(c, 11, 0);
+        advance(60_000); flush();
+        check(taskCount(c) == 1 && service(c).tasks.get(0).persistent, "deadline did not end only the one-off task");
+        advance(10 * 60_000); flush();
+        check(taskCount(c) == 1, "deadline ended the persistent keep-alive task");
+        check(!WorkManager.instance.jobs.containsKey("sync:all"), "persistent task scheduled a retry");
+        break;
       case "sync-names":
         SyncTask.schedule(11, 0); SyncTask.schedule(12, 1);
         check(WorkManager.instance.jobs.keySet().equals(Set.of("sync:0", "sync:1")), "account retries replaced each other");

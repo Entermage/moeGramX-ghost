@@ -35,9 +35,10 @@
   <string name="XgramTopicNoMessages">No messages yet</string>
   <string name="XgramTopicNotificationsOn">On</string>
   <string name="XgramTopics">Topics</string>
-  <string name="XgramTopicsDesc">Split the group into topics. Tabs show them above or beside the messages, List shows them as a list of chats.</string>
+  <string name="XgramTopicsDesc">Split the group into topics. Tabs show them above or beside the messages, List shows them as a list of chats, Sidebar shows them in a side panel in apps that support it (this app shows them as a list).</string>
   <string name="XgramTopicsList">List</string>
   <string name="XgramTopicsOff">Off</string>
+  <string name="XgramTopicsSidebar">Sidebar</string>
   <string name="XgramTopicsTabs">Tabs</string>
   <string name="XgramTopicsViewDesc">How this group\'s topics show for you: Tabs above or beside the messages, or List as a list of chats. Only you see this; the group stays the same for everyone else.</string>
 <string name="XgramTopicsViewGroup">Group\'s choice (%1$s)</string>

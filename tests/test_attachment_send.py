@@ -1,6 +1,6 @@
 """Run MessagesController's real attachment-send flow with a controllable file worker.
 
-Since the 1838 merge this is upstream's flow: send() with clearSentFiles, restoreRefusedFiles and
+Since the 1838 merge this is upstream's flow (plus the reply restored with refused files): send() with clearSentFiles, restoreRefusedFiles and
 the isTimeout slow-read path (the fork's sendingArguments / slowFileAccessRunnable / keepReply
 backport was replaced). send, clearSentFiles, restoreRefusedFiles, closeSentReply and getFileName
 are extracted unchanged; Android views, file reading and the TDLib transport are scripted. This
@@ -73,7 +73,7 @@ public class AttachmentHarness {
     boolean isDisplayingItems(){return !items.isEmpty();}
     ArrayList<InlineResult<?>> getCurrentItems(){return new ArrayList<>(items);}
   }
-  static class ReplyInfo {}
+  static class ReplyInfo { Object message=new Object(), quote; int checklistTaskId; String pollOptionId; }
   static class Arguments {}
   static class Manager { List<TdApi.Message> pending; void setSentMessages(List<TdApi.Message> m){pending=m;} }
   static class R { static class string { static int SlowFileAccess=1; } }
@@ -107,6 +107,7 @@ public class AttachmentHarness {
   Arguments arguments=new Arguments(); long chatId=1; boolean destroyed,isSendingText,slow,audioBlocked,networkOk=true,partial;
   int submitted; boolean scheduled; RunnableData<List<TdApi.Function<?>>> pendingFiles;
   boolean isEditingMessage(){return false;} void saveMessage(boolean markdown){}
+  void showReply(Object msg,Object quote,int task,String poll,boolean byUser,boolean keyboard){ReplyInfo r=new ReplyInfo();r.message=msg;r.quote=quote;reply=r;}
   boolean hasAttachedFiles(){return true;} void sendText(boolean markdown,TdApi.MessageSendOptions options){}
   ReplyInfo getCurrentReplyId(){return reply;} ReplyInfo obtainReplyTo(){ReplyInfo r=reply;reply=null;return r;}
   void obtainLinkPreviewOptions(boolean reset){}
@@ -140,11 +141,18 @@ public class AttachmentHarness {
       case "slow-mode": h.slow=true;h.send(o,true);h.intact();check(!h.isSendingText&&h.submitted==0&&h.pendingFiles==null,"slow mode locked/prepared");break;
       case "late-restriction": {
         // A slow read clears the input; files refused later come back with the typed text.
-        InlineResult<?> file=h.attachedFiles.items.get(0);
+        InlineResult<?> file=h.attachedFiles.items.get(0); Object replied=h.reply.message;
         h.send(o,true);check(h.isSendingText&&!UI.timers.isEmpty(),"preparation not pending");
-        UI.tick();check(h.inputView.draft.isEmpty()&&h.attachedFiles.items.isEmpty()&&!h.isSendingText,"slow read did not clear the input");
+        UI.tick();check(h.inputView.draft.isEmpty()&&h.attachedFiles.items.isEmpty()&&!h.isSendingText&&h.reply==null,"slow read did not clear the input");
         h.pendingFiles.runWithData(null);
         check(h.attachedFiles.items.equals(List.of(file))&&h.inputView.draft.equals("caption")&&h.submitted==0,"refused files/text not restored");
+        check(h.reply!=null&&h.reply.message==replied,"refused files came back without their reply");
+        break;
+      }
+      case "refused-new-reply": {
+        // A reply chosen after the slow read cleared the input is kept over the refused one.
+        h.send(o,true);UI.tick();ReplyInfo chosen=new ReplyInfo();h.reply=chosen;h.pendingFiles.runWithData(null);
+        check(h.reply==chosen,"restoring refused files replaced the reply chosen meanwhile");
         break;
       }
       case "refused-elsewhere": {
@@ -182,7 +190,7 @@ public class AttachmentHarness {
 }
 '''
 
-CASES = ['slow-mode', 'late-restriction', 'refused-elsewhere', 'empty', 'mixed-restriction', 'network-error',
+CASES = ['slow-mode', 'late-restriction', 'refused-new-reply', 'refused-elsewhere', 'empty', 'mixed-restriction', 'network-error',
          'scheduled', 'retry', 'typed-meanwhile', 'reply-meanwhile', 'stale', 'destroyed', 'partial']
 
 
@@ -204,9 +212,21 @@ class AttachmentSendTest(unittest.TestCase):
 
     def test_negative_refused_files_not_restored(self):
         source = (ROOT / SOURCE).read_text()
-        old = '              restoreRefusedFiles(openedChat, selectedItems, typedText);\n'
+        old = '              restoreRefusedFiles(openedChat, replyTo, selectedItems, typedText);\n'
         self.assertEqual(source.count(old), 1)
         self.run_source(source.replace(old, ''), ['late-restriction'], expected=1)
+
+    def test_negative_refused_files_lose_reply(self):
+        source = (ROOT / SOURCE).read_text()
+        old = '      showReply(replyTo.message, replyTo.quote, replyTo.checklistTaskId, replyTo.pollOptionId, false, false);\n'
+        self.assertEqual(source.count(old), 1)
+        self.run_source(source.replace(old, ''), ['late-restriction'], expected=1)
+
+    def test_negative_refused_files_replace_new_reply(self):
+        source = (ROOT / SOURCE).read_text()
+        old = 'if (replyTo != null && reply == null && !isEditingMessage()) {'
+        self.assertEqual(source.count(old), 1)
+        self.run_source(source.replace(old, 'if (replyTo != null && !isEditingMessage()) {'), ['refused-new-reply'], expected=1)
 
     def test_negative_refused_preparation_keeps_send_locked(self):
         source = (ROOT / SOURCE).read_text()

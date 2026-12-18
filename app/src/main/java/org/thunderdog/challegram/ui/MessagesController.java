@@ -2460,7 +2460,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
           // to it while the chat is open as it was
           if (functions == null) {
             if (isTimeout[0]) {
-              restoreRefusedFiles(openedChat, selectedItems, typedText);
+              restoreRefusedFiles(openedChat, replyTo, selectedItems, typedText);
             } else {
               clearSentFiles(false, replyTo, selectedItems, typedText);
             }
@@ -10672,6 +10672,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   private void restoreRefusedFiles (
     @Nullable Arguments openedChat,
+    @Nullable ReplyInfo replyTo,
     List<InlineResult<?>> files,
     @Nullable TdApi.FormattedText typedText
   ) {
@@ -10687,13 +10688,13 @@ public class MessagesController extends ViewController<MessagesController.Argume
     if (!isFocused()) {
       // Their list lies above every screen of the navigation, so they come back once the chat is
       // on top again
-      addOneShotFocusListener(() -> restoreRefusedFiles(openedChat, files, typedText));
+      addOneShotFocusListener(() -> restoreRefusedFiles(openedChat, replyTo, files, typedText));
       return;
     }
     RecordAudioVideoController recorder = context().getRecordAudioVideoController();
     if (recorder.isOpen()) {
       // Nor over the recorder of voice and round video messages, which leaves the chat focused
-      recorder.runOnceClosed(() -> restoreRefusedFiles(openedChat, files, typedText));
+      recorder.runOnceClosed(() -> restoreRefusedFiles(openedChat, replyTo, files, typedText));
       return;
     }
     ArrayList<InlineResult<?>> items = new ArrayList<>();
@@ -10719,6 +10720,11 @@ public class MessagesController extends ViewController<MessagesController.Argume
     boolean isPlainInput = !needHideAttachedFiles();
     if (isPlainInput && !Td.isEmpty(typedText) && inputView.getText().length() == 0) {
       inputView.setInput(TD.toCharSequence(typedText), true, false);
+    }
+    // The slow-read timer closed the reply with the input: bring it back with the files, unless
+    // another reply or an edit was started meanwhile
+    if (replyTo != null && reply == null && !isEditingMessage()) {
+      showReply(replyTo.message, replyTo.quote, replyTo.checklistTaskId, replyTo.pollOptionId, false, false);
     }
   }
 
