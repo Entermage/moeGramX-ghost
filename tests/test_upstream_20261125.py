@@ -66,6 +66,7 @@ def image_cache_source() -> str:
     recycle_fn = prod_block("loader/ImageCache.java", "private void recycleUnreferenced (String key, Bitmap bitmap)")
     put_fn = prod_block("loader/ImageCache.java", "public void putBitmap (ImageFile file, Bitmap bitmap)")
     get_fn = prod_block("loader/ImageCache.java", "public Bitmap getBitmap (ImageFile file)")
+    forget_fn = prod_block("loader/ImageCache.java", "private void forgetInstanceKey (String key)")
     return PRELUDE + """
 static class Build {
   static class VERSION { static int SDK_INT = 35; }
@@ -81,8 +82,10 @@ static class Bitmap {
   int getByteCount() { return allocBytes; }
 }
 static class ImageFile {
-  final String k; int rot;
+  final String k; int rot; int account = -1;
   ImageFile(String k) { this.k = k; }
+  boolean isKeyOfInstance() { return account >= 0; }
+  int accountId() { return account; }
   int getRotation() { return rot; }
   void setRotation(int r) { rot = r; }
   @Override public String toString() { return k; }
@@ -148,20 +151,29 @@ final Map<String, Integer> counters = new HashMap<>();
 final Map<String, Integer> rotations = new HashMap<>();
 final Map<String, WeakReference<Bitmap>> references = new HashMap<>();
 final BitmapLruCache memcache = new BitmapLruCache(1000);
-""" + "\n".join([cached_cls, lru_cls, recycle_fn, put_fn, get_fn]) + """
+static class SparseArray<T> {
+  final TreeMap<Integer, T> m = new TreeMap<>();
+  T get(int k) { return m.get(k); } void put(int k, T v) { m.put(k, v); } int size() { return m.size(); }
+  T valueAt(int i) { return new ArrayList<>(m.values()).get(i); }
+}
+final SparseArray<HashSet<String>> instanceKeys = new SparseArray<>();
+""" + "\n".join([cached_cls, lru_cls, recycle_fn, put_fn, get_fn, forget_fn]) + """
 public static void main(String[] args) {
   Harness h = new Harness();
   ImageFile f1 = new ImageFile("k1");
   ImageFile f2 = new ImageFile("k2");
+  f1.account = 3; f1.setRotation(90);
   Bitmap b1 = new Bitmap(600);
   h.putBitmap(f1, b1);
   check(h.getBitmap(f1) == b1 && h.memcache.size() == 600, "cached initial size");
+  check(h.instanceKeys.get(3).contains("k1"), "account-keyed image remembered for its instance");
 
   b1.recycle();
   Bitmap b2 = new Bitmap(700);
   UI.uiThread = false;
   h.putBitmap(f2, b2);
   check(h.memcache.size() == 700, "size remains consistent after evicting recycled bitmap");
+  check(!h.instanceKeys.get(3).contains("k1") && !h.rotations.containsKey("k1"), "evicted instance key forgotten with its rotation");
 
   Bitmap b3 = new Bitmap(700);
   h.putBitmap(f1, b3);
@@ -170,6 +182,8 @@ public static void main(String[] args) {
   UI.flush();
   check(!b2.isRecycled(), "re-cached bitmap must not be recycled by delayed UI post");
   check(b3.isRecycled(), "truly evicted unreferenced bitmap recycled on UI thread");
+
+  check(CachedBitmap.getSize(null) == 1, "missing bitmap has a fixed cache size");
 }
 """
 
@@ -180,7 +194,7 @@ def notification_intent_source(style_override: str = None) -> str:
     has_guard = summary_expr in style_text
     tnu_act = prod_block("telegram/TdlibNotificationUtils.java", "static PendingIntent newActivityIntent (")
     tnu_bc = prod_block("telegram/TdlibNotificationUtils.java", "static PendingIntent newBroadcastIntent (")
-    tnu_i3 = prod_block("telegram/TdlibNotificationUtils.java", "static PendingIntent newIntent (int notificationId, int accountId, long forLocalChatId, long specificMessageId, int xgramForumTopicId)")
+    tnu_i3 = prod_block("telegram/TdlibNotificationUtils.java", "static PendingIntent newIntent (\n    int notificationId,\n    int accountId,\n    long forLocalChatId,\n    long specificMessageId,\n    int xgramForumTopicId")
     tnu_core = prod_block("telegram/TdlibNotificationUtils.java", "static Intent newCoreIntent (")
     int_chat = prod_block("tool/Intents.java", "public static Intent valueOfLocalChatId (")
     int_main = prod_block("tool/Intents.java", "public static Intent valueOfMain (")
@@ -194,6 +208,7 @@ static class UI {{
   static Context getContext() {{ return new Context(); }}
   static Context getAppContext() {{ return new Context(); }}
 }}
+static class AppContext {{ static Context get() {{ return new Context(); }} }}
 static class Log {{ static void e(String m, Throwable t) {{}} }}
 static class moe {{ static class kirao {{ static class mgx {{ static class topics {{
   static class XgramForums {{ static final String EXTRA_NOTIFICATION_TOPIC_ID = "xgram_notification_topic_id"; }}
@@ -298,18 +313,20 @@ public static void main(String[] args) {{
 
 
 def gif_bridge_source() -> str:
+    # Upstream 1838 GifBridge/GifFile: one onUpdateFile entry, keyed by remote unique id when known and by
+    # account + file id otherwise; records of other accounts sharing a key are skipped.
     gf_key = prod_block("loader/gif/GifFile.java", "public String getFileKey ()")
     gf_tokey = prod_block("loader/gif/GifFile.java", "static String toFileKey (")
     gf_acc = prod_block("loader/gif/GifFile.java", "static int accountId (")
-    gb_prog1 = prod_block("loader/gif/GifBridge.java", "public boolean onProgress (Tdlib tdlib, TdApi.File file, float progress)")
-    gb_prog2 = prod_block("loader/gif/GifBridge.java", "public boolean onProgress (Tdlib tdlib, int fileId, float progress)")
-    gb_load = prod_block("loader/gif/GifBridge.java", "public boolean onLoad (Tdlib tdlib, TdApi.File file)")
+    gb_update = prod_block("loader/gif/GifBridge.java", "public void onUpdateFile (Tdlib tdlib, TdApi.UpdateFile update)")
     return PRELUDE + """
-static class TdlibAccount { static final int NO_ID = -1; }
+static class TdlibAccount { static final int NO_ID = -1; boolean isDebug() { return false; } }
+static class StringUtils { static boolean isEmpty(String s) { return s == null || s.isEmpty(); } }
 static class Tdlib {
   final int accId;
   Tdlib(int accId) { this.accId = accId; }
   int accountId() { return accId; }
+  TdlibAccount account() { return new TdlibAccount(); }
 }
 static class TdApi {
   static class RemoteFile { String uniqueId = ""; }
@@ -319,20 +336,11 @@ static class TdApi {
     RemoteFile remote = new RemoteFile();
     File(int id, String uniqueId, String path) { this.id = id; this.remote.uniqueId = uniqueId; this.path = path; }
   }
-}
-static class Td {
-  static void copyTo(TdApi.File src, TdApi.File dst) {
-    dst.path = src.path;
-    dst.remote.uniqueId = src.remote.uniqueId;
-  }
-}
-static class Log {
-  static final int TAG_GIF_LOADER = 1;
-  static boolean isEnabled(int t) { return false; }
-  static void d(int t, String f, Object... a) {}
-  static void i(int t, String f, Object... a) {}
+  static class UpdateFile { final File file; UpdateFile(File f) { file = f; } }
 }
 static class GifFile {
+  private static final String KEY_PREFIX_DEBUG = "debug_";
+  private static final String KEY_PREFIX_UNIQUE_ID = "unique_";
   final Tdlib tdlib;
   final TdApi.File file;
   private String fileKey;
@@ -341,50 +349,42 @@ static class GifFile {
   TdApi.File getFile() { return file; }
 """ + "\n".join([gf_key, gf_tokey, gf_acc]) + """
 }
-static class GifWatcherReference {
-  float lastProgress = -1f;
-  void gifProgress(GifFile f, float p) { lastProgress = p; }
-}
-static class GifActor {
-  float cached = -1f;
-  int loads;
-  void cacheProgress(float p) { cached = p; }
-}
+static class GifActor { final List<String> updates = new ArrayList<>(); }
 static class GifRecord {
   final GifFile file;
   final GifActor actor = new GifActor();
-  final List<GifWatcherReference> watchers = List.of(new GifWatcherReference());
   GifRecord(GifFile f) { this.file = f; }
   GifFile getFile() { return file; }
   GifActor getActor() { return actor; }
-  List<GifWatcherReference> getWatchers() { return watchers; }
 }
 static class GifThread {
-  void onLoad(GifActor actor, TdApi.File file) { actor.loads++; }
+  void onUpdateFile(GifActor actor, TdApi.File file) { actor.updates.add(file.path); }
 }
 final Object records = new Object();
 final HashMap<String, ArrayList<GifRecord>> fileKeyToRecordList = new HashMap<>();
 final GifThread thread = new GifThread();
-""" + "\n".join([gb_prog1, gb_prog2, gb_load]) + """
+void add(GifRecord r) { fileKeyToRecordList.computeIfAbsent(r.getFile().getFileKey(), k -> new ArrayList<>()).add(r); }
+""" + gb_update + """
 public static void main(String[] args) {
   Harness bridge = new Harness();
   Tdlib acc0 = new Tdlib(0);
   Tdlib acc1 = new Tdlib(1);
 
-  GifFile f0 = new GifFile(acc0, new TdApi.File(42, "", ""));
-  GifFile f1 = new GifFile(acc1, new TdApi.File(42, "AQAD_acc1", ""));
-  GifRecord r0 = new GifRecord(f0);
-  GifRecord r1 = new GifRecord(f1);
-  bridge.fileKeyToRecordList.computeIfAbsent(f0.getFileKey(), k -> new ArrayList<>()).add(r0);
-  bridge.fileKeyToRecordList.computeIfAbsent(f1.getFileKey(), k -> new ArrayList<>()).add(r1);
+  // Same file id in two accounts without a remote id: separate keys.
+  GifRecord local0 = new GifRecord(new GifFile(acc0, new TdApi.File(42, "", "")));
+  GifRecord local1 = new GifRecord(new GifFile(acc1, new TdApi.File(42, "", "")));
+  bridge.add(local0); bridge.add(local1);
+  check(!local0.getFile().getFileKey().equals(local1.getFile().getFileKey()), "file id keys are account-scoped");
+  bridge.onUpdateFile(acc1, new TdApi.UpdateFile(new TdApi.File(42, "", "/acc1.mp4")));
+  check(local1.actor.updates.equals(List.of("/acc1.mp4")) && local0.actor.updates.isEmpty(), "acc0 isolated from acc1 update by file id");
 
-  check(bridge.onProgress(acc1, 42, 0.5f), "acc1 progress found");
-  check(r1.actor.cached == 0.5f && r0.actor.cached == -1f, "acc0 isolated from acc1 progress");
-
-  TdApi.File completed0 = new TdApi.File(42, "AQAD_uploaded_acc0", "/loaded/acc0.mp4");
-  check(bridge.onLoad(acc0, completed0), "acc0 upload onLoad still matches key after uniqueId populated");
-  check(r0.actor.loads == 1 && "/loaded/acc0.mp4".equals(f0.getFile().path), "acc0 record updated");
-  check(r1.actor.loads == 0 && "".equals(f1.getFile().path), "acc1 untouched by acc0 onLoad");
+  // The same remote file in two accounts shares the key; each update reaches only its own account.
+  GifRecord shared0 = new GifRecord(new GifFile(acc0, new TdApi.File(7, "AQAD_shared", "")));
+  GifRecord shared1 = new GifRecord(new GifFile(acc1, new TdApi.File(9, "AQAD_shared", "")));
+  bridge.add(shared0); bridge.add(shared1);
+  check(shared0.getFile().getFileKey().equals(shared1.getFile().getFileKey()), "remote unique id key is shared");
+  bridge.onUpdateFile(acc0, new TdApi.UpdateFile(new TdApi.File(7, "AQAD_shared", "/acc0.mp4")));
+  check(shared0.actor.updates.equals(List.of("/acc0.mp4")) && shared1.actor.updates.isEmpty(), "acc1 untouched by acc0 update of a shared remote file");
 }
 """
 
@@ -446,6 +446,10 @@ def input_and_datetime_source() -> str:
     style_filter_fn = prod_block("component/chat/InputView.java", "private InputFilter newStyleFilter ()")
     csf_should = prod_block("util/CharacterStyleFilter.java", "protected boolean shouldRemoveSpan (")
     csf_conv = prod_block("util/CharacterStyleFilter.java", "private static boolean canConvertToTelegramEntity (")
+    csf_style = prod_block("util/CharacterStyleFilter.java", "private static boolean isStyleSpan (")
+    csf_service = prod_block("util/CharacterStyleFilter.java", "protected boolean isServiceSpan (")
+    # Upstream 1838: a date span converts through its calendar URL (isDateTimeUrl), not by its class.
+    dt_url = prod_block("data/TD.java", "private static boolean isDateTimeUrl (").replace("TimeUnit.", "java.util.concurrent.TimeUnit.")
     dt_cls = prod_block("data/TD.java", "private static final class DateTimeSpan extends URLSpan {")
     dt_is = prod_block("data/TD.java", "public static boolean isDateTimeSpan (")
     td_clone = prod_block("data/TD.java", "public static Object cloneSpan (Object span)")
@@ -456,6 +460,7 @@ interface InputFilter {}
 interface NoCopySpan {}
 interface SpanChangeListener { void onSpansChanged(Harness v); }
 static class CharacterStyle {}
+static class ParagraphStyle {}
 static class SuggestionSpan extends CharacterStyle {}
 static class EmojiSpan extends CharacterStyle {
   boolean isCustomEmoji() { return false; }
@@ -535,22 +540,24 @@ static class TD {
   private static boolean canConvertToEntityType(TypefaceSpan s) { return true; }
   private static TdApi.TextEntityType[] toEntityType(TypefaceSpan s) { return new TdApi.TextEntityType[]{new TdApi.TextEntityTypeCode()}; }
   static Object newDateTimeSpan(TdApi.TextEntityTypeDateTime dt) { return new DateTimeSpan(dt); }
-""" + "\n".join([dt_cls, dt_is, td_clone, td_can, td_ent]) + """
+  private static final String DATE_TIME_URL_PREFIX = "content://com.android.calendar/time/";
+  private static final long MAX_DATE_TIME_MILLIS = java.util.concurrent.TimeUnit.SECONDS.toMillis(Integer.MAX_VALUE + 1L);
+  // Only reached for plain URL spans here; the calendar URI parser needs android.net.Uri.
+  private static TdApi.TextEntityTypeDateTime toDateTime(String url) { return null; }
+""" + "\n".join([dt_cls, dt_is, dt_url, td_clone, td_can, td_ent]) + """
 }
 static class CharacterStyleFilter implements InputFilter {
   private final boolean allowTelegramEntities;
   CharacterStyleFilter(boolean allow) { allowTelegramEntities = allow; }
-  protected boolean isServiceSpan(Spanned spanned, CharacterStyle span) {
-    return span instanceof SuggestionSpan || span instanceof NoCopySpan || span instanceof EmojiSpan ||
-      BitwiseUtils.hasFlag(spanned.getSpanFlags(span), Spanned.SPAN_COMPOSING);
-  }
-""" + "\n".join([csf_should, csf_conv]) + """
+""" + "\n".join([csf_style, csf_service, csf_should, csf_conv]) + """
 }
 boolean isSettingText, settingByUserAction, throwOnSetText;
 SpanChangeListener spanChangeListener;
 void setText(CharSequence t) { if (throwOnSetText) throw new RuntimeException("boom"); }
 void restoreSpans(Spanned s) {}
 void setSelection(int pos) {}
+void updateCodeBlocks(boolean b) {}
+int getLength() { return 0; }
 """ + "\n".join([set_input_fn, style_filter_fn]) + """
 public static void main(String[] args) {
   Harness iv = new Harness();
@@ -617,7 +624,10 @@ static class Build {
   static class VERSION_CODES { static final int KITKAT = 19, N = 24; }
 }
 // Mirrors ICU4J UTS #46 / NFKC_Casefold (NFKC + Default_Ignorable removal + lowercase)
-static class android { static class icu { static class text { static class Normalizer2 {
+static class android {
+// Upstream 1838 tryResolveFilePath names android.provider.DocumentsContract in full.
+static class provider { static class DocumentsContract extends Harness.DocumentsContract {} }
+static class icu { static class text { static class Normalizer2 {
   static Normalizer2 getNFKCCasefoldInstance() { return new Normalizer2(); }
   String normalize(String s) {
     String nfkc = Normalizer.normalize(s, Normalizer.Form.NFKC);
@@ -682,7 +692,9 @@ static class Context {
 static class UI {
   static Context ctx = new Context();
   static Context getContext() { return ctx; }
-  static Context getAppContext() { return ctx; }
+}
+static class AppContext {
+  static Context get() { return UI.ctx; }
 }
 static class DocumentsContract {
   static boolean isDocumentUri(Context c, Uri u) {
@@ -798,6 +810,10 @@ def video_player_source() -> str:
     vpv_surf = prod_block("mediaview/VideoPlayerView.java", "public void onSurfaceSizeChanged (int width, int height)")
     vpv_next = prod_block("mediaview/VideoPlayerView.java", "private boolean playByNextDecoder (PlaybackException error)")
     vpv_repl = prod_block("mediaview/VideoPlayerView.java", "private boolean replaceFailedOriginal (@Nullable PlaybackException error)")
+    # Upstream 1838 splits the replacement into playAlternativesOfOriginal -> restartVideo.
+    vpv_failed = prod_block("mediaview/VideoPlayerView.java", "private static @Nullable MediaCodecInfo getFailedDecoder (")
+    vpv_alt = prod_block("mediaview/VideoPlayerView.java", "private void playAlternativesOfOriginal (")
+    vpv_restart = prod_block("mediaview/VideoPlayerView.java", "private void restartVideo ()")
     return PRELUDE + """
 static class Log {
   static final int TAG_VIDEO = 1;
@@ -814,6 +830,7 @@ static class PlaybackException extends Exception {
   final int errorCode;
   PlaybackException(int code, Throwable cause) { super(cause); this.errorCode = code; }
 }
+static class ExoPlaybackException extends PlaybackException { ExoPlaybackException(int c, Throwable t) { super(c, t); } }
 static class RenderView { boolean available; boolean isAvailable() { return available; } }
 static class ExoPlayer {
   int prepares; long pos = 4321L; long seeked = -1L;
@@ -824,7 +841,7 @@ static class ExoPlayer {
 static class DecoderSelector {
   final List<String> all = new ArrayList<>(List.of("hw.avc", "sw.avc"));
   final Set<String> leftOut = new HashSet<>();
-  boolean leaveOut(MediaCodecInfo d) {
+  boolean leaveOut(MediaCodecInfo d, PlaybackException error) {
     int idx = all.indexOf(d.name);
     boolean hasNext = idx >= 0 && all.subList(idx + 1, all.size()).stream().anyMatch(n -> !leftOut.contains(n));
     return hasNext && leftOut.add(d.name);
@@ -849,6 +866,10 @@ static class MediaItem {}
 static final OriginalFailures originalFailures = new OriginalFailures();
 static boolean allowReplace = true;
 static boolean canReplaceOriginal(MediaItem m, HlsVideo h) { return allowReplace; }
+HlsVideo downloadedAlternatives;
+int decoderResets;
+HlsVideo findReplacementOfOriginal(MediaItem m, HlsVideo h) { return canReplaceOriginal(m, h) ? h : null; }
+void resetVideoDecoder() { decoderResets++; }
 
 final RenderView renderView = new RenderView();
 final DecoderSelector decoderSelector = new DecoderSelector();
@@ -866,7 +887,7 @@ void setVideo(MediaItem item, boolean failed) {
   hasOriginalFailed = failed;
   player = new ExoPlayer();
 }
-""" + "\n".join([vpv_prep, vpv_surf.replace("@Override\n  ", ""), vpv_next, vpv_repl]) + """
+""" + "\n".join([vpv_prep, vpv_surf.replace("@Override\n  ", ""), vpv_next, vpv_repl, vpv_failed, vpv_alt, vpv_restart]) + """
 public static void main(String[] args) {
   // 1. prepareWithSurface waits until non-zero onSurfaceSizeChanged when TextureView is not yet available
   Harness v = new Harness();
@@ -882,7 +903,7 @@ public static void main(String[] args) {
   v.renderView.available = true;
   PlaybackException hwErr = new PlaybackException(PlaybackException.ERROR_CODE_DECODING_FAILED,
     new MediaCodecDecoderException(new MediaCodecInfo("hw.avc")));
-  check(v.playByNextDecoder(hwErr) && v.player.prepares == 2, "switches from hw.avc to sw.avc and re-prepares");
+  check(v.playByNextDecoder(hwErr) && v.player.prepares == 2 && v.decoderResets == 1, "switches from hw.avc to sw.avc and re-prepares");
   PlaybackException swErr = new PlaybackException(PlaybackException.ERROR_CODE_DECODING_FAILED,
     new MediaCodecDecoderException(new MediaCodecInfo("sw.avc")));
   check(!v.playByNextDecoder(swErr) && v.player.prepares == 2, "refuses to leave out last remaining decoder");
@@ -898,46 +919,19 @@ public static void main(String[] args) {
 
 
 def service_sort_pause_and_ghost_source() -> str:
-    bfs_start = prod_block("service/BaseForegroundService.java", "public static <T extends BaseForegroundService> boolean startTask (")
-    bfs_chain = prod_block("service/BaseForegroundService.java", "private static boolean addOrChainCallback (")
-    tm_sort = prod_block("telegram/TdlibManager.java", "private static <T> void insertionSort (")
+    # BaseForegroundService start coalescing/callback chaining (addOrChainCallback) was the fork's and
+    # went away with the upstream 1838 service; tests/test_foreground_notifications.py covers upstream's.
+    # The account insertion sort moved to vkryl's Kotlin ArrayUtils in upstream 1838; see
+    # test_account_sort_uses_non_throwing_insertion_sort.
     tdlib_pause = prod_block("telegram/Tdlib.java", "private boolean shouldPause ()")
-    tdlib_send_opt = prod_block("telegram/Tdlib.java", "void sendOptional (")
+    tdlib_send_opt = prod_block("telegram/Tdlib.java", "public boolean sendOptional (")
     tdlib_sched_res = prod_block("telegram/Tdlib.java", "private void scheduleConnectionResolver ()")
     tdlib_ghost_reset = prod_block("telegram/Tdlib.java", "private void resetGhostReadOperations ()")
     tdlib_ghost_enq = prod_block("telegram/Tdlib.java", "private void enqueueGhostReadOperation (")
     tdlib_ghost_fin = prod_block("telegram/Tdlib.java", "private void finishGhostReadOperation ()")
     return PRELUDE + """
-interface RunnableBool { void runWithBool(boolean ok); }
 interface ClientActor { void act(Client c); }
-static class StringUtils { static boolean isEmpty(CharSequence s) { return s == null || s.length() == 0; } }
-static class U { static String getOtherNotificationChannel() { return "other"; } }
-static class Context {}
-static abstract class BaseForegroundService {}
-static class TestService extends BaseForegroundService {}
-static class Intent {
-  String action;
-  final Map<String, Object> extras = new HashMap<>();
-  Intent(Context c, Class<?> cls) {}
-  void setAction(String a) { action = a; }
-  void putExtra(String k, Object v) { extras.put(k, v); }
-}
-static class TDLib { static class Tag { static void notifications(long p, int a, String m, Object... o) {} } }
-static final String ACTION_START = "START", EXTRA_TITLE = "ti", EXTRA_TEXT = "t", EXTRA_CHANNEL_ID = "ch",
-  EXTRA_ICON_RES = "ic", EXTRA_PUSH_ID = "p", EXTRA_ACCOUNT_ID = "a", EXTRA_CALLBACK_ID = "c";
-static final Map<String, RunnableBool> callbacks = new HashMap<>();
-static int startDispatches;
-static boolean allowDispatch = true;
-static String keyOf(Class<?> cls, int acc, long push) { return cls.getSimpleName() + ":" + acc + ":" + push; }
-static boolean startForegroundService(Context c, Intent i, long p, int a) {
-  startDispatches++;
-  return allowDispatch;
-}
-static void invokeCallback(String k, boolean ok) {
-  RunnableBool cb = callbacks.remove(k);
-  if (cb != null) cb.runWithBool(ok);
-}
-""" + "\n".join([bfs_start, bfs_chain, tm_sort]) + """
+""" + """
 @interface Status { int UNKNOWN = 0, UNAUTHORIZED = 1, READY = 2; }
 static class TdApi {
   static class Object {}
@@ -977,6 +971,9 @@ static class AccountStub {
 }
 static final double CONNECTION_TIMEOUT_DIRECT = 5.0, CONNECTION_TIMEOUT_DIRECT_CENSORED = 8.0, CONNECTION_TIMEOUT_PROXY = 10.0;
 boolean instancePaused, keepAliveFlag;
+// Upstream 1838 shouldPause: an authorized account whose network is withheld pauses once pushes are done.
+boolean isNetworkWithheld, haveDelayedNotifications, hasUnprocessedPushes;
+boolean isAuthorized() { return authStatus == Status.READY; }
 int authStatus = Status.READY, refCount, effectiveProxyId = Settings.PROXY_ID_NONE, resolvedIssues;
 final Options options = new Options();
 TdApi.AuthorizationState authorizationState = new TdApi.AuthorizationStateReady();
@@ -991,9 +988,10 @@ int authorizationStatus() { return authStatus; }
 boolean checkKeepAlive() { return keepAliveFlag; }
 AccountStub account() { return acc; }
 int getReferenceCount() { return refCount; }
-void performOptional(ClientActor actor, Runnable ifPaused) {
-  if (activeClient != null) actor.act(activeClient);
-  else if (ifPaused != null) ifPaused.run();
+boolean performOptional(ClientActor actor, Runnable ifPaused) {
+  if (activeClient != null) { actor.act(activeClient); return true; }
+  if (ifPaused != null) ifPaused.run();
+  return false;
 }
 void cancelConnectionResolver() {
   if (connectionResolver != null) { connectionResolver.cancel(); connectionResolver = null; }
@@ -1001,24 +999,6 @@ void cancelConnectionResolver() {
 void resolveConnectionIssues(boolean force) { resolvedIssues++; }
 """ + "\n".join([tdlib_pause, tdlib_send_opt, tdlib_sched_res, tdlib_ghost_reset, tdlib_ghost_enq, tdlib_ghost_fin]) + """
 public static void main(String[] args) {
-  // 1. Duplicate pending BaseForegroundService.startTask coalesces dispatches and chains callbacks
-  List<String> order = new ArrayList<>();
-  boolean d1 = startTask(TestService.class, new Context(), "sync", null, "ch", 0, 77L, 1, ok -> order.add("first:" + ok));
-  boolean d2 = startTask(TestService.class, new Context(), "sync", null, "ch", 0, 77L, 1, ok -> order.add("second:" + ok));
-  check(d1 && d2 && startDispatches == 1, "duplicate pending startTask dispatches service only once");
-  invokeCallback(keyOf(TestService.class, 1, 77L), true);
-  check(order.equals(List.of("first:true", "second:true")), "both chained callbacks invoked in order");
-
-  // 2. insertionSort handles mutating/non-transitive comparators
-  List<Integer> nums = new ArrayList<>(List.of(5, 1, 4, 2, 8, 0, 2));
-  insertionSort(nums, Integer::compare);
-  check(nums.equals(List.of(0, 1, 2, 2, 4, 5, 8)), "insertionSort sorts accurately");
-  int[] tick = {0};
-  List<Integer> mutating = new ArrayList<>();
-  for (int i = 0; i < 40; i++) mutating.add(40 - i);
-  insertionSort(mutating, (a, b) -> (++tick[0] % 5 == 0) ? 1 : Integer.compare(a, b));
-  check(mutating.size() == 40, "insertionSort survives mutating comparator without throwing");
-
   // 3. Tdlib.shouldPause + sendOptional / scheduleConnectionResolver while paused vs active
   Harness td = new Harness();
   check(td.shouldPause(), "idle authorized background account should pause");
@@ -1064,8 +1044,17 @@ class Upstream20261125RegressionTest(unittest.TestCase):
 
     def test_negative_image_cache_missing_recache_check_recycles_live_bitmap(self):
         broken = image_cache_source().replace("&& (current == null || current.bitmap != bitmap)", "")
+        self.assertNotEqual(broken, image_cache_source())
         r = run_java(broken)
         self.assertNotEqual(r.returncode, 0)
+        self.assertIn("re-cached bitmap must not be recycled", r.stderr)
+
+    def test_negative_image_cache_size_without_null_guard(self):
+        broken = image_cache_source().replace("if (bitmap == null || bitmap.isRecycled()) {", "if (bitmap.isRecycled()) {")
+        self.assertNotEqual(broken, image_cache_source())
+        r = run_java(broken)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("NullPointerException", r.stderr)
 
     def test_notification_summary_main_intent_topic_extra_and_limit_catch(self):
         r = run_java(notification_intent_source())
@@ -1080,20 +1069,22 @@ class Upstream20261125RegressionTest(unittest.TestCase):
 
     def test_negative_notification_zero_request_code_collides_across_notifications(self):
         broken = notification_intent_source().replace(
-            "return newActivityIntent(notificationId, intent, Intents.mutabilityFlags(true));",
-            "return newActivityIntent(0, intent, Intents.mutabilityFlags(true));",
+            "return newActivityIntent(\n      notificationId,\n      intent,",
+            "return newActivityIntent(\n      0,\n      intent,",
         )
+        self.assertNotEqual(broken, notification_intent_source())
         r = run_java(broken)
         self.assertNotEqual(r.returncode, 0)
 
+    # Upload key invariance (account + file id key kept after the remote id arrives) was the fork's
+    # GifBridge.onLoad/onProgress; upstream 1838 keys by remote unique id and was taken wholesale.
     def test_gif_bridge_account_isolation_and_upload_key_invariance(self):
         r = run_java(gif_bridge_source())
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_negative_gif_bridge_file_id_only_leaks_across_accounts(self):
-        broken = gif_bridge_source().replace('return accountId(tdlib) + "_" + fileId;', "return String.valueOf(fileId);").replace(
-            "if (GifFile.accountId(record.getFile().tdlib()) != GifFile.accountId(tdlib)) {\n            continue;\n          }", ""
-        )
+        broken = gif_bridge_source().replace("if (GifFile.accountId(record.getFile().tdlib()) == GifFile.accountId(tdlib)) {", "if (true) {")
+        self.assertNotEqual(broken, gif_bridge_source())
         r = run_java(broken)
         self.assertNotEqual(r.returncode, 0)
 
@@ -1119,7 +1110,8 @@ class Upstream20261125RegressionTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
 
     def test_negative_datetime_span_without_can_convert_loses_entity(self):
-        broken = input_and_datetime_source().replace("if (span instanceof DateTimeSpan)\n      return true;", "")
+        broken = input_and_datetime_source().replace("return isDateTimeUrl(url) || Strings.isValidLink(url);", "return Strings.isValidLink(url);")
+        self.assertNotEqual(broken, input_and_datetime_source())
         r = run_java(broken)
         self.assertNotEqual(r.returncode, 0)
 
@@ -1147,6 +1139,16 @@ class Upstream20261125RegressionTest(unittest.TestCase):
     def test_foreground_service_sort_pause_and_ghost_queue_reset(self):
         r = run_java(service_sort_pause_and_ghost_source())
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_account_sort_uses_non_throwing_insertion_sort(self):
+        manager = (BASE / "telegram/TdlibManager.java").read_text(encoding="utf-8")
+        self.assertEqual(manager.count("ArrayUtils.insertionSort("), 2)
+        self.assertNotIn("Collections.sort(accounts", manager)
+        arrays = (BASE.parents[6] / "vkryl/core/src/main/java/me/vkryl/core/Arrays.kt").read_text(encoding="utf-8")
+        body = arrays[arrays.index("fun <T> MutableList<T>.insertionSort("):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("while (j >= 0 && comparator.compare(this[j], item) > 0)", body)
+        self.assertNotIn("sort(", body.split("\n", 1)[1])
 
     def test_negative_missing_ghost_queue_reset_strands_resumed_client(self):
         broken = service_sort_pause_and_ghost_source().replace("ghostReadOperationActive = false;", "")

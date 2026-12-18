@@ -28,6 +28,7 @@ class CiConfigurationTest(unittest.TestCase):
             "TELEGRAM_API_HASH": "test-api-hash",
             "GOOGLE_MAPS_API_KEY": "test-maps-key",
             "ANDROID_SDK_ROOT": "/tmp/test-sdk",
+            "RUST_DIR": "/tmp/test-rustup",
         }
 
     def test_release_configuration_and_cleanup(self):
@@ -43,6 +44,7 @@ class CiConfigurationTest(unittest.TestCase):
         self.assertIn("app.sources_url=" + ci.property_value("https://github.com/Entermage/moeGramX-ghost") + "\n", local)
         self.assertNotIn("test-password", local)
         self.assertIn("google.maps_api_key=test-maps-key\n", local)
+        self.assertIn("rust.dir=/tmp/test-rustup\n", local)
         ci.cleanup(self.root, self.temp)
         ci.cleanup(self.root, self.temp)
         self.assertFalse(signing.exists())

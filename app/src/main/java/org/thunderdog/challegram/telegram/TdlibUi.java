@@ -4889,6 +4889,25 @@ public class TdlibUi extends Handler {
     return source instanceof ViewController<?> ? (ViewController<?>) source : source.context().navigation().getCurrentStackItem();
   }
 
+  public static StringBuilder newProxyDescription (String server, String port) {
+    StringBuilder desc = new StringBuilder("<b>");
+    desc.append(Lang.getString(R.string.UseProxyServer));
+    desc.append(":</b> ");
+    desc.append(TextUtils.htmlEncode(server));
+    desc.append("<br/><b>");
+    desc.append(Lang.getString(R.string.UseProxyPort));
+    desc.append(":</b> ");
+    desc.append(port);
+    return desc;
+  }
+
+  private static void addProxyField (StringBuilder desc, String name, String value) {
+    desc.append("<br/><b>");
+    desc.append(name);
+    desc.append(":</b> ");
+    desc.append(value);
+  }
+
   public void showUrlOptions (TdlibDelegate context, String url, Future<UrlOpenParameters> openParametersFuture) {
     ViewController<?> c = resolvePopupSource(context);
     if (c == null)

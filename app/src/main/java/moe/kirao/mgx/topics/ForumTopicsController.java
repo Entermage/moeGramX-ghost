@@ -176,7 +176,7 @@ public final class ForumTopicsController extends RecyclerViewController<ForumTop
       return;
     }
     final long generation = searchGeneration;
-    ForumRequests.send(tdlib, this, new TdApi.GetForumTopics(chat.id, query, 0, 0, 0, 100), (topics, error) -> runOnUiThreadOptional(() -> {
+    ForumRequests.send(tdlib, this, new TdApi.GetForumTopics(chat.id, query, 0, false, false, 0, 0, 0, 100), (topics, error) -> runOnUiThreadOptional(() -> {
       if (isDestroyed() || !isFocused() || generation != searchGeneration || !query.equals(searchQuery) || !inSearchMode()) {
         return;
       }

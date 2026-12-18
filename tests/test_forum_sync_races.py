@@ -38,7 +38,7 @@ public class SyncHarness {
   check(got[0].lastReadInboxMessageId==100 && got[0].lastReadOutboxMessageId==80 && got[0].unreadCount==0,"read progress never regresses");
   check(original.info.name.equals("old") && original.unreadCount==8 && !original.isPinned,"shared response is not mutated");
   Tdlib page=new Tdlib();TdApi.ForumTopics[] out=new TdApi.ForumTopics[1];
-  ForumRequests.send(page,new Object(),new TdApi.GetForumTopics(-200,"",0,0,0,50),(r,e)->out[0]=r);
+  ForumRequests.send(page,new Object(),new TdApi.GetForumTopics(-200,"",0,false,false,0,0,0,50),(r,e)->out[0]=r);
   TdApi.ForumTopic a=topic(-200,7),b=topic(-200,8);TdApi.ForumTopics raw=new TdApi.ForumTopics(20,new TdApi.ForumTopic[]{a,b},10,1000,8);
   ForumRequests.onTopicInfo(page,new TdApi.ForumTopicInfo(-200,7,"first"));ForumRequests.onTopicInfo(page,new TdApi.ForumTopicInfo(-200,7,"latest"));
   ForumRequests.onTopicInfo(page,new TdApi.ForumTopicInfo(-201,8,"wrong chat"));ForumRequests.onTopicInfo(t,new TdApi.ForumTopicInfo(-200,8,"wrong account"));finish(page,0,raw);
@@ -56,7 +56,7 @@ public class SyncHarness {
   ForumRequests.onTopicInfo(expired,new TdApi.ForumTopicInfo(-100,7,"after timeout"));finish(expired,0,topic(-100,7));
   check(callbacks[0]==1 && ForumRequests.snapshot(expired)[0]==0,"late callback only releases gate");
   Tdlib overflow=new Tdlib();int[] code={0};
-  ForumRequests.send(overflow,new Object(),new TdApi.GetForumTopics(-300,"",0,0,0,50),(r,e)->{code[0]=e==null?0:e.code;check(r==null,"overflow cannot publish stale page");});
+  ForumRequests.send(overflow,new Object(),new TdApi.GetForumTopics(-300,"",0,false,false,0,0,0,50),(r,e)->{code[0]=e==null?0:e.code;check(r==null,"overflow cannot publish stale page");});
   for(int i=0;i<257;i++)ForumRequests.onTopicInfo(overflow,new TdApi.ForumTopicInfo(-300,i,"new"));
   check(ForumRequests.snapshot(overflow)[0]==1,"journal cap never releases native slot early");finish(overflow,0,raw);
   check(code[0]==503 && ForumRequests.snapshot(overflow)[0]==0,"bounded journal overflow fails explicitly");

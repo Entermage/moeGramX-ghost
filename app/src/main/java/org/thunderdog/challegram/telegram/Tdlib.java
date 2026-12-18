@@ -2026,10 +2026,6 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     return performOptional(client -> client.send(function, handler), null);
   }
 
-  void sendOptional (TdApi.Function<?> function, Client.ResultHandler handler) {
-    performOptional(client -> client.send(function, handler), null);
-  }
-
   public void runOnUiThread (@NonNull Runnable runnable) {
     runOnUiThread(runnable, 0);
   }

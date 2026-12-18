@@ -1213,7 +1213,7 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
       }
       return null;
     }
-    if (U.isInternalUri(parsed)) {
+    if (U.isInternalUri(uri)) {
       return null;
     }
     return uri;

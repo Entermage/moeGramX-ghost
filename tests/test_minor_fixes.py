@@ -1,7 +1,9 @@
 """Small fixes from the review's P3 list, run with unchanged production methods on the JVM.
 
 * MainController: an external share that arrives while the passcode is shown continues on unlock.
-* TdlibNotificationManager.fixSoundUri: imported ringtones are copied with FileCopyUtils.
+* TdlibNotificationManager.fixSoundUri: imported ringtones are copied completely and internal
+  files (shared content URIs and file:// paths) are refused. Since the 1838 merge the copy is
+  upstream's provider-only U.copyFile; the fork's FileCopyUtils path copy is gone.
 * TD.saveToDownloadsImpl: a file without an extension gets one from its MIME type.
 No intent is sent, no ringtone is installed and nothing is written outside a temp directory.
 """
@@ -65,7 +67,6 @@ public class PasscodeHarness {
 RINGTONE = r'''
 import java.io.*;
 import java.util.*;
-import org.thunderdog.challegram.util.FileCopyUtils;
 public class RingtoneHarness {
   @interface NonNull {} @interface Nullable {}
   static File ringtones;
@@ -90,6 +91,8 @@ public class RingtoneHarness {
     String getAuthority () { int i = value.indexOf("//"); if (i < 0) return null; String rest = value.substring(i + 2); int s = rest.indexOf('/'); return s >= 0 ? rest.substring(0, s) : rest; }
     String getPath () { int i = value.indexOf("//"); if (i < 0) return value; String rest = value.substring(i + 2); int s = rest.indexOf('/'); return s >= 0 ? rest.substring(s) : ""; }
     @Override public String toString () { return value; }
+    @Override public boolean equals (Object o) { return o instanceof Uri && ((Uri) o).value.equals(value); }
+    @Override public int hashCode () { return value.hashCode(); }
   }
   static class android {
     static class provider { static class Settings { static class System {
@@ -103,6 +106,8 @@ public class RingtoneHarness {
   static class StringUtils { static boolean isEmpty (CharSequence s) { return s == null || s.length() == 0; } }
   static final Context appContext = new Context();
   static class UI { static Context getAppContext () { return appContext; } }
+  static class AppContext { static Context get () { return appContext; } }
+  static Uri getTelegramCallRingtone () { return new Uri("android.resource://com.ayx.mgx/raw/telegram_call"); }
   static class ExternalShareUtils {
     static boolean isOwnAppAuthority (Context c, String a) {
       String name = a.substring(a.lastIndexOf('@') + 1).toLowerCase(Locale.ROOT);
@@ -113,13 +118,15 @@ public class RingtoneHarness {
   static class FileProvider {
     static Uri getUriForFile (Context c, String authority, File f) { return new Uri("content://" + authority + "/ringtones/" + f.getName()); }
   }
-  static class FileUtils { static boolean copy (File a, File b) { throw new AssertionError("ringtone import used the single-transfer copy"); } }
   static String sourcePath;
   static class U {
     static String tryResolveFilePath (Uri uri) { return sourcePath; }
     static File getRingtonesDir () { return ringtones; }
     static String getRingtoneName (Uri uri, String fallback) { return "tone.ogg"; }
-    static boolean copyFile (Context c, Uri uri, File out) { throw new AssertionError("provider copy is the fallback only"); }
+    // The content provider double: serves the file its URI names.
+    static boolean copyFile (Context c, Uri uri, File out) {
+      try { java.nio.file.Files.copy(new File(sourcePath).toPath(), out.toPath()); return true; } catch (IOException e) { return false; }
+    }
     /* U_METHODS */
   }
   /* FIX_SOUND_URI */
@@ -133,6 +140,10 @@ public class RingtoneHarness {
       throw new AssertionError("internal CE file must not be imported as ringtone");
     if (fixSoundUri(new Uri("content://com.ayx.mgx.provider/files/secret.ogg"), true, null) != null)
       throw new AssertionError("non-ringtone own FileProvider path must be refused");
+    if (fixSoundUri(new Uri("file://" + secret.getCanonicalPath()), true, null) != null)
+      throw new AssertionError("internal file:// sound must be refused");
+    if (fixSoundUri(android.provider.Settings.System.DEFAULT_RINGTONE_URI, true, null) != null)
+      throw new AssertionError("default ringtone needs no import");
     File source = new File(tmp, "source.ogg");
     byte[] data = new byte[200_000]; new Random(5).nextBytes(data);
     try (FileOutputStream out = new FileOutputStream(source)) { out.write(data); }
@@ -142,6 +153,8 @@ public class RingtoneHarness {
     byte[] copied = java.nio.file.Files.readAllBytes(new File(ringtones, "tone.ogg").toPath());
     if (!Arrays.equals(copied, data)) throw new AssertionError("ringtone copy differs");
     if (fixSoundUri(result, true, null) != result) throw new AssertionError("an imported ringtone is kept");
+    Uri external = new Uri("file://" + source.getCanonicalPath());
+    if (fixSoundUri(external, true, null) != external) throw new AssertionError("an external file sound is kept");
     System.out.println("ringtone import copies completely");
   }
 }
@@ -212,6 +225,7 @@ class MinorFixesTest(unittest.TestCase):
         text = text or (SRC / "telegram/TdlibNotificationManager.java").read_text(encoding="utf-8")
         u = (SRC / "U.java").read_text(encoding="utf-8")
         u_methods = "\n".join(method(u, s) for s in ("public static String getExtension (String path)",
+                                                     "public static String getSecureFileName (String fileName)",
                                                      "public static String getFileName (String path)",
                                                      "public static File newFile (File parent, String fileName, String extension)",
                                                      "public static @Nullable String resolveSharedFilePath (Uri uri)",
@@ -222,23 +236,26 @@ class MinorFixesTest(unittest.TestCase):
                                                      "public static @Nullable String getCanonicalPath (String path)",
                                                      "private static boolean isInsideDir (String path, @Nullable String dir)"))
         source = RINGTONE.replace("/* U_METHODS */", u_methods).replace(
-            "/* FIX_SOUND_URI */", method(text, "public static Uri fixSoundUri (@NonNull Uri uri, boolean allowCopy, @Nullable String forceFileName)"))
+            "/* FIX_SOUND_URI */", "\n".join(method(text, s) for s in (
+                "public static Uri fixSoundUri (@NonNull Uri uri, boolean allowCopy, @Nullable String forceFileName)",
+                "private static boolean isDefaultSoundUri (@NonNull Uri uri)",
+                "private static boolean isCopiedSoundUri (@NonNull Uri uri)")))
         return run_java({"RingtoneHarness.java": source,
                          "org/thunderdog/challegram/Log.java": FILECOPY_LOG,
                          "org/thunderdog/challegram/util/FileCopyUtils.java": (SRC / "util/FileCopyUtils.java").read_text(encoding="utf-8")},
                         "RingtoneHarness")
 
-    def test_ringtone_import_uses_verified_copy(self):
+    def test_ringtone_import_copies_and_refuses_internal_files(self):
         r = self.ringtone()
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_negative_ringtone_single_transfer_copy(self):
+    def test_negative_ringtone_without_shared_path_guard_imports_internal_file(self):
         text = (SRC / "telegram/TdlibNotificationManager.java").read_text(encoding="utf-8")
-        old = "(fileAccessible && FileCopyUtils.copy(new File(filePath), outputFile))"
+        old = "      if (U.resolveSharedFilePath(uri) == null) {\n        return null;\n      }\n"
         self.assertEqual(text.count(old), 1)
-        r = self.ringtone(text.replace(old, "(fileAccessible && FileUtils.copy(new File(filePath), outputFile))"))
+        r = self.ringtone(text.replace(old, ""))
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("single-transfer copy", r.stderr)
+        self.assertIn("internal CE file must not be imported as ringtone", r.stderr)
 
     def downloads(self, text=None):
         text = text or (SRC / "data/TD.java").read_text(encoding="utf-8")

@@ -2264,7 +2264,7 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
     // Entry semantics (data URI only for VIEW) are independent of the content's media type.
     ArrayList<Uri> uris = ExternalShareUtils.collectUris(intent, originalAction);
     final ArrayList<TdApi.InputMessageContent> out = new ArrayList<>();
-    final ExternalShareUtils.SharePolicy policy = ExternalShareUtils.SharePolicy.forContext(UI.getAppContext());
+    final ExternalShareUtils.SharePolicy policy = ExternalShareUtils.SharePolicy.forContext(UI.getContext().getApplicationContext());
 
     if (!fromView && !mergeAlbum && uris.size() == 1 &&
         ContactsContract.Contacts.CONTENT_VCARD_TYPE.equals(ExternalShareUtils.resolveMimeType(UI.getContext().getContentResolver(), uris.get(0), type))) {

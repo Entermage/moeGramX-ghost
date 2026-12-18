@@ -69,7 +69,7 @@ public class FilteredAnchorHarness {
             "public static DefaultAnchor resolveDefaultAnchor (",
             "public static MessageId resolveUnreadAnchor (",
             "private void saveScrollPosition ()",
-        ))
+        )).replace("android.util.Log.i(", "Log.i(")
         harness = r'''
 import java.util.*;
 public class ChatAnchorHarness {
@@ -112,9 +112,10 @@ public class ChatAnchorHarness {
     void setScrollMessageId(int a,long c,TdApi.MessageTopic t,SavedMessageId s) {
       account=a; chat=c; topic=t; saved=s;
     }
+    static class MessageState {}
     static class SavedMessageId {
       MessageId id; int offsetPixels; long[] returnToMessageIds; boolean readFully; long topEndMessageId;
-      SavedMessageId(MessageId i,int o,long[] r,boolean f,long t) {
+      SavedMessageId(MessageId i,int o,long[] r,boolean f,long t,MessageState[] visible,MessageState[] returnTo) {
         id=i; offsetPixels=o; returnToMessageIds=r; readFully=f; topEndMessageId=t;
       }
     }
@@ -162,6 +163,11 @@ public class ChatAnchorHarness {
   static class Pinned { void ensureMessageAvailability(long id) {} }
   Tdlib tdlib=new Tdlib(); Layout manager=new Layout(); Adapter adapter=new Adapter(); Loader loader=new Loader();
   Pinned pinnedMessages; long[] returnToMessageIds={90}; boolean isFocused=true, atBottom=true;
+  // Upstream 1838 also saves per-message layout states; they are outside this bookmark check.
+  Settings.MessageState[] returnToStates;
+  Settings.MessageState[] findVisibleStates() { return null; }
+  static class Config { static final boolean ENABLE_TEST_HOOKS=false; }
+  static class Log { static void i(String tag,String message) {} }
   boolean canRead() { return true; }
   int getExtraScrollSpacing() { return 0; }
   int calculateOffsetInPixels(View v,int padding) { return v.offset+padding; }

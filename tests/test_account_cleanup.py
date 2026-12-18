@@ -161,7 +161,7 @@ def sources(settings_text=None):
     settings = settings_text or (TG / "TdlibSettingsManager.java").read_text(encoding="utf-8")
     moex = (MOEX / "MoexConfig.java").read_text(encoding="utf-8")
     trigger = method(tdlib, "if (prevStatus != Status.UNAUTHORIZED && newStatus == Status.UNAUTHORIZED) {")
-    cleanup = method(settings, "public void onPerformUserCleanup ()").replace("moe.kirao.mgx.MoexConfig.instance()", "MoexConfig.instance()")
+    cleanup = method(settings, "public synchronized void onPerformUserCleanup ()").replace("moe.kirao.mgx.MoexConfig.instance()", "MoexConfig.instance()")
     restart = method(settings, "public void onPerformRestart ()")
     constants = sorted(set(re.findall(r"\bkey\(([A-Z][A-Z0-9_]+), accountId\)", cleanup)))
     fields = sorted(set(re.findall(r"\b(_[A-Za-z0-9]+) =", cleanup)))

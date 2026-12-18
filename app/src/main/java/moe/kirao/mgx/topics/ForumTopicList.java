@@ -317,7 +317,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
     final boolean firstPage = nextOffsetDate == 0 && nextOffsetMessageId == 0 && nextOffsetForumTopicId == 0;
     final int oldDate = nextOffsetDate, oldTopic = nextOffsetForumTopicId;
     final long oldMessage = nextOffsetMessageId;
-    ForumRequests.send(tdlib, this, new TdApi.GetForumTopics(chatId, "", nextOffsetDate, nextOffsetMessageId, nextOffsetForumTopicId, limit), (result, error) -> tdlib.ui().post(() -> {
+    ForumRequests.send(tdlib, this, new TdApi.GetForumTopics(chatId, "", 0, false, false, nextOffsetDate, nextOffsetMessageId, nextOffsetForumTopicId, limit), (result, error) -> tdlib.ui().post(() -> {
       if (isDestroyed) {
         return;
       }
@@ -489,7 +489,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
     // ends in FLOOD_WAIT. Topics not on that page are fetched one by one, a few at a time.
     lastResyncAt = android.os.SystemClock.uptimeMillis();
     final int requestedReorderVersion = localReorderVersion;
-    ForumRequests.send(tdlib, this, new TdApi.GetForumTopics(chatId, "", 0, 0, 0, firstPageLimit()), (result, error) -> tdlib.ui().post(() -> {
+    ForumRequests.send(tdlib, this, new TdApi.GetForumTopics(chatId, "", 0, false, false, 0, 0, 0, firstPageLimit()), (result, error) -> tdlib.ui().post(() -> {
       if (isDestroyed) {
         return;
       }
@@ -878,7 +878,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
     }
     lastResyncAt = now;
     final int requestedReorderVersion = localReorderVersion;
-    ForumRequests.send(tdlib, this, new TdApi.GetForumTopics(chatId, "", 0, 0, 0, firstPageLimit()), (result, error) -> tdlib.ui().post(() -> {
+    ForumRequests.send(tdlib, this, new TdApi.GetForumTopics(chatId, "", 0, false, false, 0, 0, 0, firstPageLimit()), (result, error) -> tdlib.ui().post(() -> {
       if (isDestroyed) {
         return;
       }

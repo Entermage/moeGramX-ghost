@@ -17,3 +17,8 @@ fun interface MediaCodecSelector {
     val DEFAULT = MediaCodecSelector { _, _, _ -> emptyList() }
   }
 }
+
+object MediaCodecUtil {
+  @JvmStatic
+  fun getAlternativeCodecMimeType(format: androidx.media3.common.Format): String? = null
+}

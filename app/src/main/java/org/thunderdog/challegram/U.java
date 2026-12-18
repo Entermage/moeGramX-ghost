@@ -3145,7 +3145,7 @@ public class U {
       if (StringUtils.isEmpty(authority)) {
         return true;
       }
-      return ExternalShareUtils.isOwnAppAuthority(UI.getAppContext(), authority);
+      return ExternalShareUtils.isOwnAppAuthority(AppContext.get(), authority);
     }
     return isInternalPath(parsed.getPath());
   }
@@ -3158,7 +3158,7 @@ public class U {
     if (canonicalPath == null) {
       return true;
     }
-    Context context = UI.getAppContext();
+    Context context = AppContext.get();
     if (canonicalPath.startsWith("/proc/") ||
       isInsideDir(canonicalPath, context.getApplicationInfo().dataDir)) {
       return true;

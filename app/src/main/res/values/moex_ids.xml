@@ -95,11 +95,6 @@
   <item name="btn_headerAvatar" type="id" />
   <item name="btn_botTokenLogin" type="id" />
   <item name="btn_keepAliveService" type="id" />
-  <item name="controller_passkeys" type="id" />
-  <item name="btn_passkeys" type="id" />
-  <item name="btn_passkey" type="id" />
-  <item name="btn_passkeySettings" type="id" />
-  <item name="btn_passkeyAdd" type="id" />
   <item name="stickerAppearancePreview" type="id" />
   <item name="btn_stickerSize" type="id" />
   <item name="btn_stickerShape" type="id" />

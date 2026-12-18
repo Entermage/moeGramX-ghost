@@ -490,7 +490,7 @@ public final class XgramForums {
     Tdlib tdlib = context.tdlib();
     if (!list.isEndReached() && list.size() < 100) {
       // Only the first page is loaded: fetch up to 100 topics for the picker, so none of them is missing.
-      tdlib.send(new TdApi.GetForumTopics(chatId, "", 0, 0, 0, 100), (result, error) -> tdlib.ui().post(() -> {
+      tdlib.send(new TdApi.GetForumTopics(chatId, "", 0, false, false, 0, 0, 0, 100), (result, error) -> tdlib.ui().post(() -> {
         if (context.isDestroyed()) {
           return;
         }
@@ -820,7 +820,7 @@ public final class XgramForums {
         return true;
       }
       boolean isForum = mode != 0, hasTabs = mode == 1;
-      RunnableLong apply = supergroupChatId -> tdlib.send(new TdApi.ToggleSupergroupIsForum(tgx.td.ChatId.toSupergroupId(supergroupChatId), isForum, hasTabs), (ok, error) -> tdlib.ui().post(() -> {
+      RunnableLong apply = supergroupChatId -> tdlib.send(new TdApi.ToggleSupergroupIsForum(tgx.td.ChatId.toSupergroupId(supergroupChatId), isForum, hasTabs, false), (ok, error) -> tdlib.ui().post(() -> {
         if (error != null) {
           UI.showError(error);
         } else {
@@ -848,7 +848,7 @@ public final class XgramForums {
   /** XGram M3E: the topics mode chosen in the radio sheet, applied as the options above do (a basic group upgrades). */
   private static void applyTopicsMode (Tdlib tdlib, TdApi.Chat chat, int mode, Runnable onChanged) {
     boolean isForum = mode != 0, hasTabs = mode == 1;
-    RunnableLong apply = supergroupChatId -> tdlib.send(new TdApi.ToggleSupergroupIsForum(tgx.td.ChatId.toSupergroupId(supergroupChatId), isForum, hasTabs), (ok, error) -> tdlib.ui().post(() -> {
+    RunnableLong apply = supergroupChatId -> tdlib.send(new TdApi.ToggleSupergroupIsForum(tgx.td.ChatId.toSupergroupId(supergroupChatId), isForum, hasTabs, false), (ok, error) -> tdlib.ui().post(() -> {
       if (error != null) {
         UI.showError(error);
       } else {
@@ -1014,7 +1014,7 @@ public final class XgramForums {
     tdlib.send(new TdApi.ReadAllChatMentions(chatId), tdlib.typedOkHandler());
     tdlib.send(new TdApi.ReadAllChatReactions(chatId), tdlib.typedOkHandler());
     // Topics are sorted by their last message, so unread ones come first.
-    tdlib.send(new TdApi.GetForumTopics(chatId, "", 0, 0, 0, 100), (topics, error) -> {
+    tdlib.send(new TdApi.GetForumTopics(chatId, "", 0, false, false, 0, 0, 0, 100), (topics, error) -> {
       if (topics == null) {
         return;
       }

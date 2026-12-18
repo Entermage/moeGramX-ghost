@@ -78,6 +78,9 @@ public class EmojiStatusLoadingHarness {
     static class Cache {ArrayList<Controller> controllers=new ArrayList<>();void destroyCachedItems(){for(Controller c:controllers)c.destroy();controllers.clear();}}
     void onAddStickerSection(int id,int index,TGStickerSetInfo info){additions++;}
     void setStickerSets(ArrayList<TGStickerSetInfo> s,boolean a,boolean b,boolean c,boolean d){replacements++;}
+    // Upstream 1838 EmojiLayout.destroy also releases its header and section views.
+    static class HeaderView {void destroy(){}}HeaderView emojiHeaderView;Object mediaSectionsView;
+    static class Views {static void destroyRecyclerView(Object view){}}
     /* LAYOUT_DESTROY */
   }
   static class Foreground {EmojiLayout foregroundEmojiLayout=new EmojiLayout();/* FOREGROUND_DESTROY */}

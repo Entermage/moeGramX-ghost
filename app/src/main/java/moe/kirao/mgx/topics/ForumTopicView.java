@@ -247,7 +247,7 @@ public final class ForumTopicView extends SparseDrawableView {
       title.draw(c, getTextLeft(), getTitleTop());
     }
     if (topic.isMuted()) {
-      Drawables.drawRtl(c, Icons.getChatMuteDrawable(ColorId.chatListMute), topic.getMuteLeft(), getIconRowTop() + Screen.dp(2f), Paints.getChatsMutePaint(), viewWidth, rtl);
+      Icons.drawBitmapRtl(c, R.drawable.deproko_baseline_notifications_off_24, topic.getMuteLeft(), getIconRowTop() + Screen.dp(2f), Paints.getChatsMutePaint(), viewWidth, rtl);
     }
     int checksRight = topic.getChecksRight();
     if (topic.isClosed()) {
@@ -259,11 +259,11 @@ public final class ForumTopicView extends SparseDrawableView {
     // Sending state and read ticks
     if (topic.isSending()) {
       int x = checksRight - Screen.dp(10f) - Screen.dp(Icons.CLOCK_SHIFT_X);
-      Drawables.drawRtl(c, Icons.getClockIcon(ColorId.iconLight), x, getTimeBaseline() - Screen.dp(11f) - Screen.dp(Icons.CLOCK_SHIFT_Y), Paints.getIconLightPorterDuffPaint(), viewWidth, rtl);
+      Icons.drawBitmapRtl(c, R.drawable.deproko_baseline_clock_24, x, getTimeBaseline() - Screen.dp(11f) - Screen.dp(Icons.CLOCK_SHIFT_Y), Paints.getIconLightPorterDuffPaint(), viewWidth, rtl);
     } else if (topic.isOutgoing()) {
       boolean unread = topic.isUnread();
       int x = checksRight + (unread ? Screen.dp(4f) : 0) - Screen.dp(Icons.TICKS_SHIFT_X) - Screen.dp(14f);
-      Drawables.drawRtl(c, unread ? Icons.getSingleTick(ColorId.ticks) : Icons.getDoubleTick(ColorId.ticks), x, getTimeBaseline() - Screen.dp(11f) - Screen.dp(Icons.TICKS_SHIFT_Y), unread ? Paints.getTicksPaint() : Paints.getTicksReadPaint(), viewWidth, rtl);
+      Icons.drawBitmapRtl(c, unread ? R.drawable.deproko_baseline_check_single_24 : R.drawable.deproko_baseline_check_double_24, x, getTimeBaseline() - Screen.dp(11f) - Screen.dp(Icons.TICKS_SHIFT_Y), unread ? Paints.getTicksPaint() : Paints.getTicksReadPaint(), viewWidth, rtl);
     }
 
     // Counters, or a pin for pinned topics without unread messages

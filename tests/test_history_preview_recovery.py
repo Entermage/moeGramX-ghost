@@ -47,6 +47,7 @@ LOADER_METHODS = (
     "public void resumeUnreadNavigation ()",
     "private boolean loadMore (boolean fromTop, int count, boolean onlyLocal)",
     "public boolean canLoadTop ()",
+    "public void destroy ()",
 )
 MANAGER_METHODS = (
     "public @Nullable MessageId findHistoryPreviewAnchor ()",
@@ -128,7 +129,10 @@ public class Harness {
   static class Settings {
     static final Settings S = new Settings(); static Settings instance () { return S; }
     boolean dontReadMessages () { return false; } boolean needHideChatKeyboardOnScroll () { return false; }
+    // Upstream 1838 per-message layout states (return position); not part of the snapshot paths.
+    static class MessageState { static MessageState find (MessageState[] states, long messageId) { return null; } }
   }
+  static class MessageResize { void setListDragged (boolean dragged) { } void onListScrolled (int dy) { } void onListScrolled () { } }
   static class Sponsored { void cancel () { } }
   static class RecyclerView { static final int SCROLL_STATE_IDLE = 0, SCROLL_STATE_DRAGGING = 1, SCROLL_STATE_SETTLING = 2; }
   static class MessagesRecyclerView extends RecyclerView { void setIsScrolling (boolean scrolling) { } }
@@ -162,6 +166,7 @@ public class Harness {
     MessagesLoader loader; boolean focused = true; int userScrollActionsCount, networkSent, unavailable, bottomScrolls;
     boolean wasScrollByUser, isScrolling, hasScrolled, pinnedMessagesAvailable, hasVisibleProtectedContent, awaitingForPinnedMessages;
     long[] returnToMessageIds; MessageId highlightMessageId; int highlightMode;
+    Settings.MessageState[] returnToStates; Settings.MessageState returnState; final MessageResize messageResize = new MessageResize();
     long lastViewedMentionMessageId, lastViewedReactionMessageId;
     Object chatAdmins, mentionsHandler, reactionsHandler, closestMentions, closestUnreadReactions, messageViewer;
     Destroyable pinnedMessages;
@@ -246,6 +251,7 @@ public class Harness {
     }
     // The local topic scan pauseHistoryPreview() and reuse() end: run in test_topic_local_preview.
     private void endLocalTopicPreview () { }
+    private void recycleMessageViewer () { }
     /* LOADER_METHODS */
   }
 

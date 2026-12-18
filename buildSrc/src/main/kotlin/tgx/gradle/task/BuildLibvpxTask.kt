@@ -222,16 +222,6 @@ abstract class BuildLibvpxTask : BuildNativeLibraryTask() {
       )
     )
 
-    // configure embeds these host paths in vpx_codec_build_config(). They are
-    // diagnostic metadata only; keep all feature flags and actual build paths.
-    val configSource = requireFile(build.resolve("vpx_config.c"))
-    val publicConfig = configSource.readText()
-      .replace(sysroot.absolutePath, "<ANDROID_SYSROOT>")
-      .replace(output.absolutePath, "<OUTPUT_DIR>")
-    writeToFile(configSource) { c ->
-      c.append(publicConfig)
-    }
-
     // set CONFIG_LIBYUV to 1
     val configHeader = requireFile(
       build.resolve("vpx_config.h")

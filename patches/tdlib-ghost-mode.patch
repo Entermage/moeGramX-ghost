@@ -153,7 +153,7 @@ index 9266693..97413bd 100644
    bool update_unread_mention_count(int32 count, bool is_relative);
  
 diff --git a/td/telegram/ForumTopicManager.cpp b/td/telegram/ForumTopicManager.cpp
-index 25b1ca9..a4750dd 100644
+index 7864efa..820f107 100644
 --- a/td/telegram/ForumTopicManager.cpp
 +++ b/td/telegram/ForumTopicManager.cpp
 @@ -27,6 +27,7 @@
@@ -161,10 +161,10 @@ index 25b1ca9..a4750dd 100644
  #include "td/telegram/NotificationManager.h"
  #include "td/telegram/NotificationSettingsManager.h"
 +#include "td/telegram/OptionManager.h"
+ #include "td/telegram/StickersManager.h"
  #include "td/telegram/Td.h"
  #include "td/telegram/TdDb.h"
- #include "td/telegram/telegram_api.h"
-@@ -592,20 +593,31 @@ void ForumTopicManager::edit_forum_topic(DialogId dialog_id, ForumTopicId forum_
+@@ -637,20 +638,31 @@ void ForumTopicManager::edit_forum_topic(DialogId dialog_id, ForumTopicId forum_
  }
  
  void ForumTopicManager::read_forum_topic_messages(DialogId dialog_id, ForumTopicId forum_topic_id,
@@ -199,7 +199,7 @@ index 25b1ca9..a4750dd 100644
    }
    if (need_update) {
      on_forum_topic_changed(dialog_id, topic);
-@@ -628,7 +640,7 @@ void ForumTopicManager::on_update_forum_topic_unread(DialogId dialog_id, ForumTo
+@@ -673,7 +685,7 @@ void ForumTopicManager::on_update_forum_topic_unread(DialogId dialog_id, ForumTo
    if (topic->topic_->update_last_read_outbox_message_id(last_read_outbox_message_id)) {
      need_update = true;
    }
@@ -208,7 +208,7 @@ index 25b1ca9..a4750dd 100644
      need_update = true;
    }
    if (need_update) {
-@@ -1046,11 +1058,15 @@ void ForumTopicManager::on_delete_forum_topic(DialogId dialog_id, ForumTopicId f
+@@ -1129,11 +1141,15 @@ void ForumTopicManager::on_delete_forum_topic(DialogId dialog_id, ForumTopicId f
      dialog_topics->topics_.erase(forum_topic_id);
      dialog_topics->deleted_topic_ids_.insert(forum_topic_id);
    }
@@ -224,7 +224,7 @@ index 25b1ca9..a4750dd 100644
  
    auto message_thread_db = G()->td_db()->get_message_thread_db_async();
    if (message_thread_db == nullptr) {
-@@ -1175,7 +1191,13 @@ ForumTopicId ForumTopicManager::on_get_forum_topic_impl(DialogId dialog_id,
+@@ -1258,7 +1274,13 @@ ForumTopicId ForumTopicManager::on_get_forum_topic_impl(DialogId dialog_id,
          LOG(ERROR) << "Receive short forum topic";
          return ForumTopicId();
        }
@@ -239,7 +239,7 @@ index 25b1ca9..a4750dd 100644
          auto old_file_ids = get_topic_file_ids(topic);
          topic->topic_ = std::move(forum_topic_full);
          topic->need_save_to_database_ = true;  // TODO temporary
-@@ -1289,6 +1311,7 @@ ForumTopicManager::DialogTopics *ForumTopicManager::add_dialog_topics(DialogId d
+@@ -1372,6 +1394,7 @@ ForumTopicManager::DialogTopics *ForumTopicManager::add_dialog_topics(DialogId d
    auto *dialog_topics = dialog_topics_.get_pointer(dialog_id);
    if (dialog_topics == nullptr) {
      auto new_dialog_topics = make_unique<DialogTopics>();
@@ -247,7 +247,7 @@ index 25b1ca9..a4750dd 100644
      dialog_topics = new_dialog_topics.get();
      dialog_topics_.set(dialog_id, std::move(new_dialog_topics));
    }
-@@ -1306,6 +1329,16 @@ ForumTopicManager::Topic *ForumTopicManager::add_topic(DialogTopics *dialog_topi
+@@ -1389,6 +1412,16 @@ ForumTopicManager::Topic *ForumTopicManager::add_topic(DialogTopics *dialog_topi
        return nullptr;
      }
      auto new_topic = make_unique<Topic>();
@@ -264,7 +264,7 @@ index 25b1ca9..a4750dd 100644
      topic = new_topic.get();
      CHECK(forum_topic_id.is_valid());
      dialog_topics->topics_.set(forum_topic_id, std::move(new_topic));
-@@ -1400,6 +1433,15 @@ void ForumTopicManager::save_topic_to_database(DialogId dialog_id, const Topic *
+@@ -1483,6 +1516,15 @@ void ForumTopicManager::save_topic_to_database(DialogId dialog_id, const Topic *
    }
    topic->need_save_to_database_ = false;
  
@@ -281,10 +281,10 @@ index 25b1ca9..a4750dd 100644
    if (message_thread_db == nullptr) {
      return;
 diff --git a/td/telegram/ForumTopicManager.h b/td/telegram/ForumTopicManager.h
-index 2432a54..476c4e8 100644
+index 6cd3b35..9a1f775 100644
 --- a/td/telegram/ForumTopicManager.h
 +++ b/td/telegram/ForumTopicManager.h
-@@ -101,7 +101,8 @@ class ForumTopicManager final : public Actor {
+@@ -104,7 +104,8 @@ class ForumTopicManager final : public Actor {
  
    void delete_all_dialog_topics(DialogId dialog_id);
  
@@ -294,7 +294,7 @@ index 2432a54..476c4e8 100644
  
    void on_update_forum_topic_unread(DialogId dialog_id, ForumTopicId forum_topic_id, MessageId last_message_id,
                                      MessageId last_read_inbox_message_id, MessageId last_read_outbox_message_id,
-@@ -151,6 +152,7 @@ class ForumTopicManager final : public Actor {
+@@ -157,6 +158,7 @@ class ForumTopicManager final : public Actor {
    struct Topic {
      unique_ptr<ForumTopicInfo> info_;
      unique_ptr<ForumTopic> topic_;
@@ -302,7 +302,7 @@ index 2432a54..476c4e8 100644
      int32 receive_date_ = 0;
      int32 message_count_ = 0;
      mutable bool need_save_to_database_ = true;
-@@ -165,6 +167,7 @@ class ForumTopicManager final : public Actor {
+@@ -171,6 +173,7 @@ class ForumTopicManager final : public Actor {
    };
  
    struct DialogTopics {
@@ -310,7 +310,7 @@ index 2432a54..476c4e8 100644
      WaitFreeHashMap<ForumTopicId, unique_ptr<Topic>, ForumTopicIdHash> topics_;
      WaitFreeHashSet<ForumTopicId, ForumTopicIdHash> deleted_topic_ids_;
    };
-@@ -177,7 +180,7 @@ class ForumTopicManager final : public Actor {
+@@ -183,7 +186,7 @@ class ForumTopicManager final : public Actor {
  
    DialogTopics *get_dialog_topics(DialogId dialog_id);
  
@@ -320,10 +320,10 @@ index 2432a54..476c4e8 100644
    static Topic *get_topic(DialogTopics *dialog_topics, ForumTopicId forum_topic_id);
  
 diff --git a/td/telegram/MessageQueryManager.cpp b/td/telegram/MessageQueryManager.cpp
-index 537d6e4..3219b99 100644
+index a7afdec..15d353e 100644
 --- a/td/telegram/MessageQueryManager.cpp
 +++ b/td/telegram/MessageQueryManager.cpp
-@@ -40,6 +40,7 @@
+@@ -43,6 +43,7 @@
  #include "td/telegram/MessageSender.h"
  #include "td/telegram/MessagesInfo.h"
  #include "td/telegram/MessagesManager.h"
@@ -331,7 +331,7 @@ index 537d6e4..3219b99 100644
  #include "td/telegram/ReplyMarkup.h"
  #include "td/telegram/RequestedDialogType.h"
  #include "td/telegram/RichMessage.h"
-@@ -4982,36 +4983,72 @@ class MessageQueryManager::ReadMessageContentsOnServerLogEvent {
+@@ -5699,36 +5700,72 @@ class MessageQueryManager::ReadMessageContentsOnServerLogEvent {
   public:
    DialogId dialog_id_;
    vector<MessageId> message_ids_;
@@ -408,7 +408,7 @@ index 537d6e4..3219b99 100644
    }
  
    auto new_promise = get_erase_log_event_promise(log_event_id, std::move(promise));
-@@ -5056,7 +5093,8 @@ void MessageQueryManager::read_message_reactions_on_server(DialogId dialog_id, v
+@@ -5773,7 +5810,8 @@ void MessageQueryManager::read_message_reactions_on_server(DialogId dialog_id, v
          send_closure(actor_id, &MessageQueryManager::on_read_message_reactions, dialog_id, std::move(message_ids),
                       std::move(result));
        });
@@ -418,7 +418,7 @@ index 537d6e4..3219b99 100644
  }
  
  void MessageQueryManager::on_read_message_reactions(DialogId dialog_id, vector<MessageId> &&message_ids,
-@@ -5424,7 +5462,8 @@ void MessageQueryManager::on_binlog_events(vector<BinlogEvent> &&events) {
+@@ -6151,7 +6189,8 @@ void MessageQueryManager::on_binlog_events(vector<BinlogEvent> &&events) {
            break;
          }
  
@@ -429,10 +429,10 @@ index 537d6e4..3219b99 100644
        }
        case LogEvent::HandlerType::UnpinAllDialogMessagesOnServer: {
 diff --git a/td/telegram/MessageQueryManager.h b/td/telegram/MessageQueryManager.h
-index e05f763..c299d87 100644
+index 22510ae..58b89ad 100644
 --- a/td/telegram/MessageQueryManager.h
 +++ b/td/telegram/MessageQueryManager.h
-@@ -308,7 +308,8 @@ class MessageQueryManager final : public Actor {
+@@ -337,7 +337,8 @@ class MessageQueryManager final : public Actor {
                                              Promise<Unit> &&promise);
  
    void read_message_contents_on_server(DialogId dialog_id, vector<MessageId> message_ids, uint64 log_event_id,
@@ -442,7 +442,7 @@ index e05f763..c299d87 100644
  
    void read_message_reactions_on_server(DialogId dialog_id, vector<MessageId> message_ids);
  
-@@ -487,7 +488,8 @@ class MessageQueryManager final : public Actor {
+@@ -541,7 +542,8 @@ class MessageQueryManager final : public Actor {
    static uint64 save_read_all_dialog_poll_votes_on_server_log_event(DialogId dialog_id, ForumTopicId forum_topic_id);
  
    static uint64 save_read_message_contents_on_server_log_event(DialogId dialog_id,
@@ -453,10 +453,10 @@ index e05f763..c299d87 100644
    static uint64 save_unpin_all_dialog_messages_on_server_log_event(DialogId dialog_id);
  
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
-index 0669e9c..86db65b 100644
+index 2a14452..1acbc64 100644
 --- a/td/telegram/MessagesManager.cpp
 +++ b/td/telegram/MessagesManager.cpp
-@@ -120,6 +120,7 @@
+@@ -127,6 +127,7 @@
  #include "td/utils/logging.h"
  #include "td/utils/misc.h"
  #include "td/utils/Random.h"
@@ -464,7 +464,7 @@ index 0669e9c..86db65b 100644
  #include "td/utils/Slice.h"
  #include "td/utils/SliceBuilder.h"
  #include "td/utils/Time.h"
-@@ -16650,6 +16651,18 @@ Status MessagesManager::close_dialog(DialogId dialog_id) {
+@@ -16584,6 +16585,18 @@ Status MessagesManager::close_dialog(DialogId dialog_id) {
    return Status::OK();
  }
  
@@ -483,7 +483,7 @@ index 0669e9c..86db65b 100644
  Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> message_ids, MessageSource source,
                                        bool force_read) {
    CHECK(!td_->auth_manager_->is_bot());
-@@ -16926,8 +16939,9 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -16860,8 +16873,9 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
      }
    }
    if (!read_content_message_ids.empty()) {
@@ -494,7 +494,7 @@ index 0669e9c..86db65b 100644
    }
    if (!read_reaction_message_ids.empty()) {
      td_->message_query_manager_->read_message_reactions_on_server(dialog_id, std::move(read_reaction_message_ids));
-@@ -16961,10 +16975,68 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -16895,10 +16909,68 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
      send_screenshot_taken_notification_message(d);
    }
  
@@ -563,7 +563,7 @@ index 0669e9c..86db65b 100644
    if (source == MessageSource::MessageThreadHistory) {
      if (!top_thread_message_id.is_valid() || !max_message_id.is_valid()) {
        return Status::OK();
-@@ -17015,7 +17087,7 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -16949,7 +17021,7 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
        return Status::OK();
      }
  
@@ -572,7 +572,7 @@ index 0669e9c..86db65b 100644
      return Status::OK();
    }
    if (source == MessageSource::MonoforumHistory) {
-@@ -17035,6 +17107,26 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -16969,6 +17041,26 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
    return Status::OK();
  }
  
@@ -599,7 +599,7 @@ index 0669e9c..86db65b 100644
  void MessagesManager::read_dialog_inbox(Dialog *d, MessageId max_message_id) {
    if (max_message_id == MessageId()) {
      return;
-@@ -17060,13 +17152,14 @@ void MessagesManager::read_dialog_inbox(Dialog *d, MessageId max_message_id) {
+@@ -16994,13 +17086,14 @@ void MessagesManager::read_dialog_inbox(Dialog *d, MessageId max_message_id) {
      }
    }
  
@@ -616,7 +616,7 @@ index 0669e9c..86db65b 100644
      // call read_history_on_server after read_history_inbox to not have delay before request if all messages are read
      read_history_on_server(d, read_history_on_server_message_id);
    }
-@@ -17758,8 +17851,9 @@ class MessagesManager::ReadMessageThreadHistoryOnServerLogEvent {
+@@ -17689,8 +17782,9 @@ class MessagesManager::ReadMessageThreadHistoryOnServerLogEvent {
    }
  };
  
@@ -628,7 +628,7 @@ index 0669e9c..86db65b 100644
      return;
    }
  
-@@ -17804,7 +17898,7 @@ void MessagesManager::read_history_on_server(Dialog *d, MessageId max_message_id
+@@ -17735,7 +17829,7 @@ void MessagesManager::read_history_on_server(Dialog *d, MessageId max_message_id
  
  void MessagesManager::read_message_thread_history_on_server(Dialog *d, MessageId top_thread_message_id,
                                                              MessageId max_message_id, MessageId last_message_id) {
@@ -637,7 +637,7 @@ index 0669e9c..86db65b 100644
      return;
    }
  
-@@ -26710,18 +26804,23 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
+@@ -26577,18 +26671,23 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
    CHECK(m != nullptr);
    CHECK(m->message_id.is_valid());
  
@@ -672,7 +672,7 @@ index 0669e9c..86db65b 100644
  
    CHECK(!m->notification_id.is_valid());
    if (is_message_notification_disabled(d, m)) {
-@@ -26855,13 +26954,15 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
+@@ -26722,13 +26821,15 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
      min_delay_ms = 1000;  // 1 second
    }
    auto ringtone_id = get_dialog_notification_ringtone_id(settings_dialog_id, settings_dialog);
@@ -690,7 +690,7 @@ index 0669e9c..86db65b 100644
    return true;
  }
  
-@@ -33018,7 +33119,7 @@ void MessagesManager::force_create_dialog(DialogId dialog_id, const char *source
+@@ -32916,7 +33017,7 @@ void MessagesManager::force_create_dialog(DialogId dialog_id, const char *source
                send_closure_later(G()->notification_manager(), &NotificationManager::add_notification,
                                   notification_group_id, NotificationGroupType::SecretChat, dialog_id, date, dialog_id,
                                   false, ringtone_id, 0, notification_info->new_secret_chat_notification_id_,
@@ -700,10 +700,10 @@ index 0669e9c..86db65b 100644
            }
          }
 diff --git a/td/telegram/MessagesManager.h b/td/telegram/MessagesManager.h
-index 7c38534..5247d2f 100644
+index bb78b85..06dce1f 100644
 --- a/td/telegram/MessagesManager.h
 +++ b/td/telegram/MessagesManager.h
-@@ -2173,7 +2173,7 @@ class MessagesManager final : public Actor {
+@@ -2192,7 +2192,7 @@ class MessagesManager final : public Actor {
  
    void repair_dialog_unread_poll_vote_count(Dialog *d, Promise<Unit> &&promise, const char *source);
  
@@ -713,7 +713,7 @@ index 7c38534..5247d2f 100644
    void do_read_history_on_server(DialogId dialog_id);
  
 diff --git a/td/telegram/NotificationManager.cpp b/td/telegram/NotificationManager.cpp
-index f9a0cec..e3fda05 100644
+index 80b66b5..b8659a2 100644
 --- a/td/telegram/NotificationManager.cpp
 +++ b/td/telegram/NotificationManager.cpp
 @@ -881,7 +881,7 @@ void NotificationManager::add_notification(NotificationGroupId group_id, Notific
@@ -755,7 +755,7 @@ index f9a0cec..e3fda05 100644
  }
  
  StringBuilder &operator<<(StringBuilder &string_builder, const NotificationManager::NotificationUpdate &update) {
-@@ -2416,7 +2430,7 @@ void NotificationManager::add_call_notification(DialogId dialog_id, CallId call_
+@@ -2415,7 +2429,7 @@ void NotificationManager::add_call_notification(DialogId dialog_id, CallId call_
    active_notifications.push_back(ActiveCallNotification{call_id, notification_id});
  
    add_notification(group_id, NotificationGroupType::Calls, dialog_id, G()->unix_time() + 120, dialog_id, false, -1, 0,
@@ -764,7 +764,7 @@ index f9a0cec..e3fda05 100644
  }
  
  void NotificationManager::remove_call_notification(DialogId dialog_id, CallId call_id) {
-@@ -3795,7 +3809,7 @@ void NotificationManager::add_message_push_notification(DialogId dialog_id, Mess
+@@ -3831,7 +3845,7 @@ void NotificationManager::add_message_push_notification(DialogId dialog_id, Mess
        group_id, group_type, dialog_id, date, settings_dialog_id, disable_notification, ringtone_id, 0, notification_id,
        create_new_push_message_notification(sender_user_id, sender_dialog_id, sender_name, is_outgoing, message_id,
                                             std::move(loc_key), std::move(arg), std::move(photo), std::move(document)),
@@ -801,10 +801,10 @@ index e73f6cc..8432d11 100644
      return;
    }
 diff --git a/td/telegram/Requests.cpp b/td/telegram/Requests.cpp
-index 9a7b730..23daa2a 100644
+index 81b9d30..586a767 100644
 --- a/td/telegram/Requests.cpp
 +++ b/td/telegram/Requests.cpp
-@@ -4945,6 +4945,9 @@ void Requests::on_request(uint64 id, const td_api::deleteChatReplyMarkup &reques
+@@ -5149,6 +5149,9 @@ void Requests::on_request(uint64 id, const td_api::deleteChatReplyMarkup &reques
  
  void Requests::on_request(uint64 id, td_api::sendChatAction &request) {
    CREATE_OK_REQUEST_PROMISE();
@@ -815,10 +815,10 @@ index 9a7b730..23daa2a 100644
    TRY_RESULT_PROMISE(promise, message_topic, MessageTopic::get_message_topic(td_, dialog_id, request.topic_id_));
    td_->dialog_action_manager_->send_dialog_action(dialog_id, message_topic,
 diff --git a/td/telegram/SavedMessagesManager.cpp b/td/telegram/SavedMessagesManager.cpp
-index 3fa20bc..ba87460 100644
+index fb2ff7e..bffecce 100644
 --- a/td/telegram/SavedMessagesManager.cpp
 +++ b/td/telegram/SavedMessagesManager.cpp
-@@ -1104,7 +1104,7 @@ void SavedMessagesManager::read_monoforum_topic_messages(DialogId dialog_id,
+@@ -1088,7 +1088,7 @@ void SavedMessagesManager::read_monoforum_topic_messages(DialogId dialog_id,
  
    read_topic_messages(topic, read_inbox_max_message_id, -1);
  

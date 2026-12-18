@@ -237,7 +237,7 @@ public final class ForumUnreadBadges {
         loading = forum;
         forum.loadingInvalidation = forum.invalidation;
         forum.clearPending();
-        ForumRequests.send(tdlib, forum, new TdApi.GetForumTopics(forum.chatId, "", 0, 0, 0, PAGE_SIZE),
+        ForumRequests.send(tdlib, forum, new TdApi.GetForumTopics(forum.chatId, "", 0, false, false, 0, 0, 0, PAGE_SIZE),
           (result, error) -> onPage(forum, result, error));
         continue;
       }

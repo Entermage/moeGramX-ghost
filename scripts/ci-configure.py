@@ -39,7 +39,7 @@ def write_private(path, data):
 
 def configure(root, temp, env):
     required = ("ANDROID_KEYSTORE_BASE64", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS",
-                "ANDROID_KEY_PASSWORD", "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "GOOGLE_MAPS_API_KEY", "ANDROID_SDK_ROOT")
+                "ANDROID_KEY_PASSWORD", "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "GOOGLE_MAPS_API_KEY", "ANDROID_SDK_ROOT", "RUST_DIR")
     if any(not env.get(name) for name in required):
         raise ValueError("Required CI signing, Telegram or Google Maps build secrets are missing")
     if not env["TELEGRAM_API_ID"].isdigit():
@@ -60,6 +60,7 @@ def configure(root, temp, env):
     }
     local = {
         "sdk.dir": env["ANDROID_SDK_ROOT"],
+        "rust.dir": env["RUST_DIR"],
         "keystore.file": str(signing_dir / "signing.properties"),
         "app.id": "com.ayx.mgx",
         "app.name": "moegramX",

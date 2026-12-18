@@ -10,7 +10,7 @@ public final class StartupNotificationPermissionHarness {
     static final class VERSION_CODES { static final int TIRAMISU = 33; }
   }
   static final class Manifest { static final class permission { static final String POST_NOTIFICATIONS = "POST_NOTIFICATIONS"; } }
-  static final class Config { static final boolean ENABLE_BASELINE_PROFILE_HOOKS = false; }
+  static final class Config { static final boolean ENABLE_BASELINE_PROFILE_HOOKS = false, ENABLE_TEST_HOOKS = false; }
   static final class UI {
     static final class State { static final int RESUMED = 1; }
     static final int TEST_MODE_USER = 1, TEST_MODE_NONE = 0;
@@ -87,6 +87,7 @@ public final class StartupNotificationPermissionHarness {
     void attachRecentChannelsHaptic () { }
     void updateBirthdayReminder (boolean ignored) { }
     void syncContacts (Runnable callback) { contacts++; }
+    void checkLocalNetworkAccess () { } // upstream 1838: local network prompt after contacts sync
     void runOnUiThreadOptional (Runnable action, Object ignored, long delay) {
       check(delay == 1000L, "test must exercise the existing delayed startup check");
       delayed.add(() -> { if (!destroyed) action.run(); });

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare patched TDLib for latest/arm64-v8a in an ephemeral GitHub Actions checkout.
+# Prepare patched TDLib for latest/arm64-v8a (API 33) in an ephemeral GitHub Actions checkout.
 # The upgraded Gradle tasks build and patch VPX, FFmpeg, Opus and AndroidX Media.
 # Never run the full setup/reset scripts, or reuse an unpatched TDLib binary.
 set -eo pipefail
@@ -19,6 +19,8 @@ export TERM=xterm
 source scripts/set-env.sh
 set -u
 export FLAVORS=latest ABIS=arm64-v8a CPU_COUNT="${CI_BUILD_JOBS:-2}"
+# minSdk of the latest flavor: TDLib keeps its prebuilt libraries and OpenSSL per NDK and API level
+android_api=33
 
 for tool in git cmake ninja make perl gperf sha256sum readelf; do
   command -v "$tool" > /dev/null || die "Missing required tool: $tool"
@@ -54,9 +56,9 @@ verify_openssl() {
   actual_hash=$(sha256sum "tdlib/$path")
   [[ "${actual_hash%% *}" == "$expected_hash" ]] || die "OpenSSL LFS checksum mismatch: $path"
 }
-openssl_root="$repo_root/tdlib/openssl/$ANDROID_NDK_VERSION_PRIMARY/arm64-v8a"
-verify_openssl "openssl/$ANDROID_NDK_VERSION_PRIMARY/arm64-v8a/lib/libcryptox.so"
-verify_openssl "openssl/$ANDROID_NDK_VERSION_PRIMARY/arm64-v8a/lib/libsslx.so"
+openssl_root="$repo_root/tdlib/openssl/$ANDROID_NDK_VERSION_PRIMARY/android-$android_api/arm64-v8a"
+verify_openssl "openssl/$ANDROID_NDK_VERSION_PRIMARY/android-$android_api/arm64-v8a/lib/libcryptox.so"
+verify_openssl "openssl/$ANDROID_NDK_VERSION_PRIMARY/android-$android_api/arm64-v8a/lib/libsslx.so"
 [[ -f "$openssl_root/lib/libcrypto.so" && -f "$openssl_root/lib/libssl.so" ]] || die 'OpenSSL linker symlinks are missing.'
 
 # Cache only final libraries/headers. Toolchain, scripts and every submodule commit
@@ -66,7 +68,7 @@ cache="$repo_root/.ci/native-cache"
 mkdir -p "$cache"
 input_hash=$({
   git ls-files -z -- version.properties .gitmodules scripts patches | xargs -0 sha256sum
-  printf '%s\n' "$submodule_state" 'latest arm64-v8a TD-android-23 RelWithDebInfo c++_shared flexible-page-sizes'
+  printf '%s\n' "$submodule_state" "latest arm64-v8a TD-android-$android_api RelWithDebInfo c++_shared pac-bti tdlib-flags-pgo"
   cmake --version
   sha256sum "$ndk/source.properties"
 } | sha256sum)
@@ -93,19 +95,24 @@ else
   cmake -S "$td_source/example/android" -B "$td_build/host" -G 'Unix Makefiles' \
     -DTD_GENERATE_SOURCE_FILES=ON -DTD_ENABLE_JNI=ON
   cmake --build "$td_build/host" --target prepare_cross_compiling --parallel "$CPU_COUNT"
+  # As tdlib/source/build-tdlib-impl.sh builds upstream's library: its profile-guided flags and PAC/BTI for API 29+
+  mkdir -p "$td_build/flags/build/profiles"
+  cp tdlib/source/tdlib-flags.cmake "$td_build/flags/tdlib-flags.cmake"
+  gunzip -c tdlib/source/profiles/arm64-v8a.profdata.gz > "$td_build/flags/build/profiles/arm64-v8a.profdata"
+  td_flags="-ffile-prefix-map=$td_source/example/android/= -ffile-prefix-map=$repo_root/tdlib/openssl/=openssl/ -ffile-prefix-map=$ndk/=ndk/ -mbranch-protection=standard"
   cmake -S "$td_source/example/android" -B "$td_build/arm64" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
     -DOPENSSL_ROOT_DIR="$openssl_root" \
     -DCMAKE_BUILD_TYPE=RelWithDebInfo -DANDROID_ABI=arm64-v8a \
-    -DANDROID_STL=c++_shared -DANDROID_PLATFORM=android-23 \
-    -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON -DTD_ENABLE_JNI=ON \
-    "-DCMAKE_C_FLAGS=-ffile-prefix-map=\"$repo_root\"=. -ffile-prefix-map=\"$ndk\"=/android-ndk" \
-    "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=\"$repo_root\"=. -ffile-prefix-map=\"$ndk\"=/android-ndk"
+    -DANDROID_STL=c++_shared -DANDROID_PLATFORM="android-$android_api" \
+    -DTD_ENABLE_JNI=ON \
+    "-DCMAKE_C_FLAGS=$td_flags" "-DCMAKE_CXX_FLAGS=$td_flags" \
+    -DCMAKE_PROJECT_TdAndroid_INCLUDE="$td_build/flags/tdlib-flags.cmake"
   cmake --build "$td_build/arm64" --target tdjni --parallel "$CPU_COUNT"
   verify_tdjni "$td_build/arm64/libtdjni.so" || die 'Built TDLib is not an ARM64 Ghost library.'
   install -m 644 "$td_build/arm64/libtdjni.so" "$cache/libtdjni.so"
   sha256sum .ci/native-cache/libtdjni.so > "$cache/td-output.sha256"
   printf '%s\n' "$input_hash" > "$cache/td-input.sha256"
 fi
-install -m 644 "$cache/libtdjni.so" "tdlib/src/main/libs/$ANDROID_NDK_VERSION_PRIMARY/arm64-v8a/libtdjni.so"
+install -m 644 "$cache/libtdjni.so" "tdlib/src/main/libs/$ANDROID_NDK_VERSION_PRIMARY/android-$android_api/arm64-v8a/libtdjni.so"
 printf 'native CI: latest/arm64-v8a libraries are ready\n'

@@ -82,6 +82,7 @@ public class Harness {
     List<ResolveInfo> queryIntentActivities (Intent intent, int flags) { return Collections.singletonList(new ResolveInfo()); }
   }
   static class AppContext {
+    static AppContext get () { return UI.app; }
     final PackageManager pm = new PackageManager();
     PackageManager getPackageManager () { return pm; }
     void grantUriPermission (String pkg, Uri uri, int flags) { }
@@ -115,6 +116,8 @@ public class Harness {
   static class U {
     static Uri contentUriFromFile (File file) { return Uri.parse(AUTHORITY + "files" + file.getPath()); }
     static String resolveMimeType (String path) { return path.endsWith(".txt") ? "text/plain" : null; }
+    // Upstream 1838 resolves the type by extension first; the .txt files here keep text/plain.
+    static String resolveFileMimeType (String path, @Nullable String mimeType) { String resolved = resolveMimeType(path); return resolved != null ? resolved : mimeType; }
     /* U */
   }
 

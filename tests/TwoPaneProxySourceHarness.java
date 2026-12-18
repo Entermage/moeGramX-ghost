@@ -36,7 +36,7 @@ public class TwoPaneProxySourceHarness {
     }
   }
   static final class EditProxyController extends ViewController<Void> {
-    static final int MODE_SOCKS5=1,MODE_MTPROTO=2,MODE_HTTP=3; Args args;
+    static final int MODE_SOCKS5=1,MODE_MTPROTO=2,MODE_HTTP=3,MODE_WEB=4; Args args;
     EditProxyController(Activity a,Tdlib t) { super(a,t); }
     void setArguments(Args value) { args=value; }
     static class Args { final int mode; Args(int v) { mode=v; } }
@@ -45,6 +45,8 @@ public class TwoPaneProxySourceHarness {
     SettingsProxyController(Activity a,Tdlib t) { super(a,t); }
   }
   static final class CameraController { static final int MODE_QR=1; }
+  // Upstream 1838 web proxies: offered only where a carrier is supported.
+  static final class WebProxyCarriers { static boolean supported=true; static boolean isSupported() { return supported; } }
   static final class Settings {
     static final Settings INSTANCE=new Settings(); static int proxyCount;
     static Settings instance() { return INSTANCE; } int getAvailableProxyCount() { return proxyCount; }
@@ -71,10 +73,10 @@ public class TwoPaneProxySourceHarness {
   }
   static final class Lang { static String getString(int id) { return String.valueOf(id); } }
   static final class R {
-    static final class id { static final int btn_proxyTelegram=1,btn_proxySocks5=2,btn_proxyHttp=3,btn_proxyQr=4; }
+    static final class id { static final int btn_proxyTelegram=1,btn_proxySocks5=2,btn_proxyHttp=3,btn_proxyQr=4,btn_proxyWeb=5; }
     static final class string {
       static final int AddMtprotoProxy=1,AddSocks5Proxy=2,AddHttpProxy=3,MtprotoProxy=4,Socks5Proxy=5,HttpProxy=6,
-        ScanQR=7,ScanQRFullSubtitleProxy=8,ProxyInfo=9;
+        ScanQR=7,ScanQRFullSubtitleProxy=8,ProxyInfo=9,AddWebProxy=10,WebProxy=11;
     }
   }
   static class ProxyUi {
@@ -93,7 +95,7 @@ public class TwoPaneProxySourceHarness {
     ui.openProxySettings(left,false);
     check(left.menuCalls==1 && right.menuCalls==0,"explicit left source owns the type menu");
     check(left.opened==null && right.opened==null,"showing menu does not navigate");
-    for(int[] pair:new int[][]{{R.id.btn_proxySocks5,1},{R.id.btn_proxyTelegram,2},{R.id.btn_proxyHttp,3}}) {
+    for(int[] pair:new int[][]{{R.id.btn_proxySocks5,1},{R.id.btn_proxyTelegram,2},{R.id.btn_proxyHttp,3},{R.id.btn_proxyWeb,4}}) {
       left.menuCallback.onOptionItemPressed(null,pair[0]);
       check(right.opened instanceof EditProxyController && ((EditProxyController)right.opened).args.mode==pair[1],
         "proxy editor keeps the primary navigation and requested mode");

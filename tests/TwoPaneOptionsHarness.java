@@ -5,7 +5,7 @@ public final class TwoPaneOptionsHarness {
   @interface Nullable { }
   static final LinkedHashSet<Runnable> queue = new LinkedHashSet<>();
   static int requests;
-  static class Rect { int left, right, bottom; }
+  static class Rect { int left, top, right, bottom; }
   static class FrameLayout { static class LayoutParams { int leftMargin, topMargin, rightMargin, bottomMargin; } }
   static class Canvas {
     int left = -1, right = -1;

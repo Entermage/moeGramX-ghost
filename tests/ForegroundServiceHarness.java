@@ -4,6 +4,8 @@ import java.util.concurrent.atomic.*;
 
 // The production service class and push-start method are inserted unchanged.
 // Android lifecycle, time and WorkManager are controlled doubles.
+// Since the 1838 merge BaseForegroundService/PushProcessor are upstream's: the fork's own 60 s task
+// deadline, per-service callback keys and direct stop path were dropped, so their cases were retired.
 public final class ForegroundServiceHarness {
   @interface NonNull { }
   @interface Nullable { }
@@ -14,7 +16,7 @@ public final class ForegroundServiceHarness {
   static class MainActivity { }
   static class Build {
     static class VERSION { static int SDK_INT = 35; }
-    static class VERSION_CODES { static final int S = 31, UPSIDE_DOWN_CAKE = 34; }
+    static class VERSION_CODES { static final int S = 31, UPSIDE_DOWN_CAKE = 34, VANILLA_ICE_CREAM = 35; }
   }
   static class android {
     static class app {
@@ -34,13 +36,14 @@ public final class ForegroundServiceHarness {
   } }
   static class TdlibAccount { static final int NO_ID = -1; String getLongName() { return "test"; } }
   static class TdlibManager { boolean isMultiUser() { return false; } TdlibAccount account(int id) { return new TdlibAccount(); } }
-  static class TdlibNotificationManager { static final int ID_FOREGROUND_PENDING_TASK = 123; }
+  static class TdlibNotificationManager { static final int ID_FOREGROUND_PENDING_TASK = 123, ID_FOREGROUND_FETCH_TASK = 124; }
   static class Lang { static String getString(int id, Object... values) { return "Checking for new messages"; } }
   static class U {
     static String getOtherNotificationChannel() { return "other"; }
     static void startForeground(Service service, int id, Object notification) { service.foreground = true; }
   }
   static class UI { static Context context; static Context getAppContext() { return context; } }
+  static class AppContext { static Context get() { return UI.context; } }
   static class Looper { static Looper getMainLooper() { return new Looper(); } }
   static long now;
   static class Event { long at; Runnable action; Event(long at, Runnable action) { this.at = at; this.action = action; } }
@@ -73,6 +76,7 @@ public final class ForegroundServiceHarness {
     CharSequence getCharSequenceExtra(String key) { return (CharSequence) extras.get(key); }
     long getLongExtra(String key, long fallback) { return ((Number) extras.getOrDefault(key, fallback)).longValue(); }
     int getIntExtra(String key, int fallback) { return ((Number) extras.getOrDefault(key, fallback)).intValue(); }
+    boolean getBooleanExtra(String key, boolean fallback) { return (Boolean) extras.getOrDefault(key, fallback); }
   }
   static class Context {
     boolean reject;
@@ -96,22 +100,25 @@ public final class ForegroundServiceHarness {
   }
   static class ContextCompat { static void startForegroundService(Context context, Intent intent) { context.dispatch(intent); } }
   static class Service extends Context {
-    static final int START_NOT_STICKY = 2;
+    static final int START_STICKY = 1, START_NOT_STICKY = 2;
     Context context;
     boolean foreground;
     void onCreate() { }
     void onDestroy() { }
     int onStartCommand(Intent intent, int flags, int id) { return 0; }
     void onTimeout(int id) { }
+    void onTimeout(int id, int type) { }
     IBinder onBind(Intent intent) { return null; }
     void stopForeground(boolean remove) { foreground = false; }
     void stopSelf() { stopSelf(context.lastIds.get(getClass())); }
-    void stopSelf(int id) {
-      if (context.lastIds.get(getClass()) != id) return;
+    void stopSelf(int id) { stopSelfResult(id); }
+    boolean stopSelfResult(int id) {
+      if (context.lastIds.get(getClass()) != id) return false;
       new Handler(null).post(() -> {
         context.services.remove(getClass(), this);
         onDestroy();
       });
+      return true;
     }
   }
   static class PendingIntent { static Object getActivity(Context context, int id, Intent intent, int flags) { return null; } }
@@ -127,8 +134,7 @@ public final class ForegroundServiceHarness {
   /* BASE_SERVICE */
 
   static class FetchNotificationService extends BaseForegroundService {
-    @Override protected long getTaskTimeoutMillis() { return /* FETCH_TIMEOUT */; }
-    @Override protected void onTaskTimeout(long pushId, int accountId) { SyncTask.schedule(pushId, accountId); }
+    @Override protected int getForegroundNotificationId() { return TdlibNotificationManager.ID_FOREGROUND_FETCH_TASK; }
     static boolean startForegroundTask(Context context, CharSequence title, CharSequence text, String channel,
       int icon, long pushId, int accountId, RunnableBool after) {
       return startTask(FetchNotificationService.class, context, title, text, channel, icon, pushId, accountId, after);
@@ -208,27 +214,34 @@ public final class ForegroundServiceHarness {
     Context c = new Context();
     UI.context = c;
     switch (args[0]) {
-      case "late-start":
-        check(!PushProcessor.showForegroundNotification(c, new TdlibManager(), false, 11, 0, true,
-          new CountDownLatch(0)), "unconfirmed start returned success");
+      case "late-start": {
+        // processPush stops every start that was not refused at once (foregroundNotificationMayBeShown)
+        int status = PushProcessor.showForegroundNotification(c, new TdlibManager(), false, 11, 0, true,
+          new CountDownLatch(0));
+        check(status != PushProcessor.ShowStatus.OK, "unconfirmed start returned success");
+        if (status != PushProcessor.ShowStatus.NOT_SHOWN) stop(c, 11, 0);
         flush();
         check(taskCount(c) == 0, "late service start left an orphan notification");
         break;
-      case "interrupted":
+      }
+      case "interrupted": {
         Thread.currentThread().interrupt();
-        check(!PushProcessor.showForegroundNotification(c, new TdlibManager(), false, 11, 0, true,
-          new CountDownLatch(1)), "interrupted wait returned success");
+        int status = PushProcessor.showForegroundNotification(c, new TdlibManager(), false, 11, 0, true,
+          new CountDownLatch(1));
         Thread.interrupted();
+        check(status != PushProcessor.ShowStatus.OK, "interrupted wait returned success");
+        if (status != PushProcessor.ShowStatus.NOT_SHOWN) stop(c, 11, 0);
         flush();
         check(taskCount(c) == 0, "interrupted service start left an orphan notification");
         break;
+      }
       case "identity":
         start(c, 11, 0); start(c, 12, 1); stop(c, 11, 0);
         check(taskCount(c) == 1 && service(c).tasks.get(0).accountId == 1, "completion removed another account's task");
         stop(c, 11, 0);
         check(taskCount(c) == 1, "duplicate completion removed the remaining task");
         stop(c, 12, 1);
-        check(taskCount(c) == 0, "last completion left notification visible");
+        check(taskCount(c) == 0 && service(c) == null, "last completion left notification visible");
         break;
       case "duplicate-start":
         start(c, 11, 0); start(c, 11, 0); stop(c, 11, 0);
@@ -238,43 +251,28 @@ public final class ForegroundServiceHarness {
         start(c, 11, 0); start(c, 11, 1); stop(c, 11, 0);
         check(taskCount(c) == 1 && service(c).tasks.get(0).accountId == 1, "account identity ignored");
         break;
-      case "stop-restricted":
-        start(c, 11, 0); c.reject = true; stop(c, 11, 0);
-        check(taskCount(c) == 0, "active task stop needed another system start exemption");
+      case "system-timeout": {
+        // Android 15 dataSync limit: upstream's onTimeout(startId, fgsType) ends every task and the service
+        start(c, 11, 0); start(c, 12, 1);
+        service(c).onTimeout(c.lastIds.get(FetchNotificationService.class), 0);
+        flush();
+        check(service(c) == null, "system timeout left the foreground service running");
+        start(c, 13, 0);
+        check(taskCount(c) == 1, "a new push after the timeout could not start a task");
         break;
-      case "deadline":
-        start(c, 11, 0); advance(59_999);
-        check(taskCount(c) == 1, "task ended early");
-        advance(1);
-        check(taskCount(c) == 0 && WorkManager.instance.jobs.containsKey("sync:0"), "deadline did not stop and schedule account retry");
-        start(c, 12, 0); stop(c, 11, 0);
-        check(taskCount(c) == 1, "stale completion removed a newer task");
-        break;
-      case "staggered-deadlines":
-        start(c, 11, 0); advance(30_000); start(c, 12, 1); advance(30_000);
-        check(taskCount(c) == 1 && service(c).tasks.get(0).accountId == 1, "deadline removed a newer task");
-        advance(30_000); check(taskCount(c) == 0, "second deadline did not stop task");
-        break;
-      case "cancel-deadline":
-        start(c, 11, 0); stop(c, 11, 0); advance(60_000);
-        check(WorkManager.instance.jobs.isEmpty(), "completed task still scheduled timeout retry");
-        break;
-      case "rejected-start-callback":
+      }
+      case "rejected-start-callback": {
         AtomicInteger calls = new AtomicInteger(); c.reject = true;
         check(!BaseForegroundService.startTask(FetchNotificationService.class, c, "test", null, "other", 1, 11, 0,
           success -> { check(!success, "rejected request reported success"); calls.incrementAndGet(); }), "rejected request accepted");
-        check(calls.get() == 1, "rejected start leaked callback");
         c.reject = false;
+        // The rejected callback must not stay registered, or the retry would only "wait for the pending start".
         check(BaseForegroundService.startTask(FetchNotificationService.class, c, "test", null, "other", 1, 11, 0,
-          success -> check(success, "retry failed")), "retry not accepted");
+          success -> { check(success, "retry failed"); calls.addAndGet(10); }), "retry not accepted");
         flush();
+        check(calls.get() == 10 && taskCount(c) == 1, "rejected start leaked callback");
         break;
-      case "callback-service-isolation":
-        AtomicInteger calls2 = new AtomicInteger();
-        BaseForegroundService.startTask(FetchNotificationService.class, c, "test", null, "other", 1, 11, 0, success -> calls2.incrementAndGet());
-        BaseForegroundService.startTask(ContactsService.class, c, "test", null, "other", 1, 11, 0, success -> calls2.incrementAndGet());
-        flush(); check(calls2.get() == 2, "callbacks collided across services");
-        break;
+      }
       case "sync-names":
         SyncTask.schedule(11, 0); SyncTask.schedule(12, 1);
         check(WorkManager.instance.jobs.keySet().equals(Set.of("sync:0", "sync:1")), "account retries replaced each other");

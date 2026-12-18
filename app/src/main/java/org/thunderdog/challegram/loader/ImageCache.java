@@ -67,7 +67,7 @@ public class ImageCache {
     }
 
     private static int getSize (Bitmap bitmap) {
-      if (bitmap.isRecycled()) {
+      if (bitmap == null || bitmap.isRecycled()) {
         return 1;
       } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
         return bitmap.getAllocationByteCount();
@@ -107,7 +107,9 @@ public class ImageCache {
       return;
     }
     synchronized (counters) {
-      if (!counters.containsKey(key)) {
+      // The same bitmap may have been put back into the cache before this ran: keep it alive then.
+      CachedBitmap current = memcache.get(key);
+      if (!counters.containsKey(key) && (current == null || current.bitmap != bitmap)) {
         if (Log.isEnabled(Log.TAG_IMAGE_LOADER)) {
           Log.v(Log.TAG_IMAGE_LOADER, "#%s: recycling bitmap", key);
         }

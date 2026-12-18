@@ -53,6 +53,8 @@ public static void main(String[] args) {
 
 def download_source():
     production = method('telegram/TdlibFilesManager.java', 'public boolean canAutomaticallyDownload (')
+    # Upstream 1838 keys manual cancellations by file key, not by file id.
+    production += "\n" + method('telegram/TdlibFilesManager.java', 'private static String toCancelledFileKey (TdApi.File file)')
     return CHECK + '''
 static class TdApi {
  static class File { int id=1; long size=20; Remote remote=new Remote(); }
@@ -63,7 +65,7 @@ static class TdApi {
  static class ChatTypeBasicGroup extends ChatType { static final int CONSTRUCTOR=3; int getConstructor(){return CONSTRUCTOR;} }
  static class ChatTypeSupergroup extends ChatType { static final int CONSTRUCTOR=4; boolean channel; ChatTypeSupergroup(boolean c){channel=c;} int getConstructor(){return CONSTRUCTOR;} }
 }
-static class TD { static boolean isSupergroup(TdApi.ChatType t) { return !((TdApi.ChatTypeSupergroup)t).channel; } }
+static class TD { static boolean isSupergroup(TdApi.ChatType t) { return !((TdApi.ChatTypeSupergroup)t).channel; } static void appendFileKey(StringBuilder b, TdApi.File f) { b.append("remote:").append(f.id); } }
 static class WatchDog { static final int CONNECTION_TYPE_WIFI=1, CONNECTION_TYPE_ROAMING=2, CONNECTION_TYPE_MOBILE=3; int type=1; int getConnectionType(){return type;} }
 static class Tdlib { WatchDog dog=new WatchDog(); Tdlib context(){return this;} WatchDog watchDog(){return dog;} }
 Tdlib tdlib=new Tdlib();
@@ -72,7 +74,7 @@ static final int VALIDATE_FILE_SIZE_OK=0, DOWNLOAD_DEFAULTS=1, DOWNLOAD_PRIVATE_
 int downloadInPrivateChats,downloadInGroupChats=2,downloadInChannelChats=4;
 int downloadLimitOverWiFi=100,downloadLimitOverRoaming=30,downloadLimitOverMobile=50;
 int downloadWiFiExclude,downloadRoamingExclude,downloadMobileExclude;
-Set<Integer> manuallyCancelledFiles=new HashSet<>();
+Set<String> manuallyCancelledFiles=new HashSet<>();
 boolean isDataSaverActive(){return saving;} int validateDownloadFileSize(TdApi.File f){return sizeValidation;}
 long getDownloadLimit(int n){return n;}
 ''' + production + '''
@@ -93,7 +95,7 @@ public static void main(String[] args) {
  }
  b.saving=true; check(!b.canAutomaticallyDownload(f,8,null)); b.saving=false;
  f.remote.isUploadingActive=true; check(!b.canAutomaticallyDownload(f,8,null)); f.remote.isUploadingActive=false;
- b.manuallyCancelledFiles.add(1); check(!b.canAutomaticallyDownload(f,8,null)); b.manuallyCancelledFiles.clear();
+ b.manuallyCancelledFiles.add(toCancelledFileKey(f)); check(!b.canAutomaticallyDownload(f,8,null)); b.manuallyCancelledFiles.clear();
  b.sizeValidation=1; check(!b.canAutomaticallyDownload(f,8,null)); b.sizeValidation=0;
  b.tdlib.dog.type=1; b.downloadWiFiExclude=8; check(!b.canAutomaticallyDownload(f,8,null));
  b.tdlib.dog.type=2; b.downloadRoamingExclude=8; check(!b.canAutomaticallyDownload(f,8,null));

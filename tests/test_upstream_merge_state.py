@@ -24,7 +24,7 @@ public static void main(String[] args){
 
 def proxy_source():
     source=(BASE/'unsorted/Settings.java').read_text()
-    constants='\n'.join(line for line in source.splitlines() if re.search(r'static final (?:String KEY_PROXY|int PROXY_ID_NONE)',line))
+    constants='\n'.join(line for line in source.splitlines() if re.search(r'static final (?:String KEY_(?:WEB_)?PROXY|int PROXY_ID_NONE)',line))
     return CHECK + constants + '''
 static class Blob {}
 static class Log {static void w(String text,Object...args){}}
@@ -44,7 +44,7 @@ static class LevelDB {
  }
  TreeMap<String,Entry> data=new TreeMap<>();int[] order={7,2};
  void put(String k,Object v){data.put(k,new Entry(k,v));}
- int[] getIntArray(String key){return order;}List<Entry> find(String prefix){return new ArrayList<>(data.values());}
+ int[] getIntArray(String key){return order;}List<Entry> find(String prefix){List<Entry> r=new ArrayList<>();for(Entry e:data.values())if(e.k.startsWith(prefix))r.add(e);return r;}
 }
 LevelDB pmc=new LevelDB();List<Integer> removed=new ArrayList<>();
 Proxy readProxy(int id,byte[] data,Blob blob){return data.length==0?null:new Proxy(id);}
@@ -66,6 +66,9 @@ public static void main(String[] args){
  check(b.removed.equals(List.of(9)));
  b.pmc.put(KEY_PROXY_PREFIX_LAST_CONNECTION+2,new long[0]);b.pmc.put(KEY_PROXY_PREFIX_LAST_PING+7,new long[]{99});
  p=b.loadAvailableProxies();check(p.get(1).lastConnectionTime==0&&p.get(1).lastConnectionDuration==0);check(p.get(0).lastPingTime==99&&p.get(0).lastPingResult==0);
+ // Upstream 1838 web proxies are stored under their own prefix and restored alongside.
+ b.pmc.put(KEY_WEB_PROXY_PREFIX_CONFIG+5,new byte[]{1});
+ p=b.loadAvailableProxies();check(p.size()==3&&p.stream().anyMatch(v->v.id==5));
 }
 '''
 

@@ -2,7 +2,7 @@ name: Android ARM64
 
 on:
   push:
-    branches: [moe, codex/upgrade-1813]
+    branches: [moe, codex/upgrade-1813, codex/upgrade-1838]
     paths-ignore:
       - '**.md'
   workflow_dispatch:
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository == 'Entermage/moeGramX-ghost' && (github.ref == 'refs/heads/moe' || github.ref == 'refs/heads/codex/upgrade-1813')
+    if: github.repository == 'Entermage/moeGramX-ghost' && (github.ref == 'refs/heads/moe' || github.ref == 'refs/heads/codex/upgrade-1813' || github.ref == 'refs/heads/codex/upgrade-1838')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -51,11 +51,17 @@ jobs:
           git fetch --no-tags --no-recurse-submodules --depth=1 origin \
             5aaa61294576bc708fa834090c8efbfd26330cad
 
-      - name: Install Java 21
+      - name: Install Java 25
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
+
+      - name: Install pinned Rust for tlottie
+        shell: bash
+        run: |
+          bash scripts/setup-rust.sh
+          echo "RUST_DIR=$(rustup show home)" >> "$GITHUB_ENV"
 
       - name: Install native tools and pinned Android SDK components
         shell: bash
@@ -81,7 +87,7 @@ jobs:
           key=$(git submodule status --recursive | sha256sum | cut -d' ' -f1)
           echo "revisions=$key" >> "$GITHUB_OUTPUT"
           ndk_version=$(scripts/read-property.sh version.properties version.ndk_primary)
-          git -C tdlib lfs pull --include="openssl/$ndk_version/arm64-v8a/lib/*.so"
+          git -C tdlib lfs pull --include="openssl/$ndk_version/android-33/arm64-v8a/lib/*.so"
 
       - name: Restore native outputs
         id: native-cache
@@ -129,7 +135,7 @@ jobs:
 
       - name: Build signed release APK
         run: >-
-          ./gradlew assembleLatestArm64Release --no-daemon --no-watch-fs --console=plain
+          ./gradlew -Pabi=arm64-v8a assembleLatestRelease --no-daemon --no-watch-fs --console=plain
           --max-workers=2 -Dorg.gradle.parallel=false
           '-Dorg.gradle.jvmargs=-Xmx4G -Dfile.encoding=UTF-8'
 
@@ -138,9 +144,9 @@ jobs:
         shell: bash
         run: |
           python3 tests/test_source_repository.py \
-            --build-config app/build/generated/source/buildConfig/latestArm64/release/org/thunderdog/challegram/BuildConfig.java \
+            --build-config app/build/generated/source/buildConfig/latest/release/org/thunderdog/challegram/BuildConfig.java \
             --commit "$GITHUB_SHA"
-          mapfile -t apks < <(find app/build/outputs/apk/latestArm64/release -maxdepth 1 -name '*.apk')
+          mapfile -t apks < <(find app/build/outputs/apk/latest/release -maxdepth 1 -name '*.apk')
           test "${#apks[@]}" -eq 1
           apk="${apks[0]}"
           build_tools="$ANDROID_SDK_ROOT/build-tools/$(scripts/read-property.sh version.properties version.build_tools)"
