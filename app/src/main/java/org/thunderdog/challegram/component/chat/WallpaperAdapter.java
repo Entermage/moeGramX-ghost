@@ -206,8 +206,14 @@ public class WallpaperAdapter extends RecyclerView.Adapter<WallpaperAdapter.View
       newList.add(customWallpaper);
     if (needEmpty)
       newList.add(TGBackground.newEmptyWallpaper(tdlib));
-    newList.addAll(wallpapers);
     boolean isDark = Theme.isDarkTheme(themeId);
+    for (TGBackground wallpaper : wallpapers) {
+      // Like the official apps: hide server patterns sent without colors, and
+      // dark-only (inverted) patterns in light themes.
+      if (wallpaper.isColorlessPattern() || (!isDark && wallpaper.isPatternInverted()))
+        continue;
+      newList.add(wallpaper);
+    }
     int[] legacyWallpaperIds = TGBackground.getLegacyWallpaperIds();
     newList.ensureCapacity(newList.size() + legacyWallpaperIds.length);
     for (int legacyWallpaperId : legacyWallpaperIds) {
@@ -511,7 +517,7 @@ public class WallpaperAdapter extends RecyclerView.Adapter<WallpaperAdapter.View
       this.wallpaper = wallpaper;
       if (wallpaper != null) {
         if (wallpaper.isPattern()) {
-          int color = wallpaper.getPatternColor();
+          int color = wallpaper.isPatternInverted() ? 0xffffffff : wallpaper.getPatternColor();
           receiver.setPorterDuffColorFilter(color);
           preview.requestFile(null);
         } else {
@@ -608,6 +614,12 @@ public class WallpaperAdapter extends RecyclerView.Adapter<WallpaperAdapter.View
         DrawAlgorithms.drawGradient(c, cache, 0, 0, getMeasuredWidth(), getMeasuredHeight(), wallpaper.getTopColor(), wallpaper.getBottomColor(), wallpaper.getRotationAngle(), 1f);
       } else if (wallpaper.isFillFreeformGradient()) {
         DrawAlgorithms.drawMulticolorGradient(c, cache, 0, 0, getMeasuredWidth(), getMeasuredHeight(), wallpaper.getFreeformColors(), 1f);
+      } else if (wallpaper.isPatternInverted()) {
+        wallpaper.drawInvertedPattern(c, cache, 0, 0, getMeasuredWidth(), getMeasuredHeight(), Theme.backgroundColor(), 1f, mask -> {
+          receiver.setPaintAlpha(1f);
+          receiver.draw(mask);
+          receiver.restorePaintAlpha();
+        });
       } else if (wallpaper.isPattern()) {
         if (wallpaper.isPatternBackgroundGradient()) {
           DrawAlgorithms.drawGradient(c, cache, 0, 0, getMeasuredWidth(), getMeasuredHeight(), wallpaper.getTopColor(), wallpaper.getBottomColor(), wallpaper.getRotationAngle(), 1f);

@@ -29,7 +29,10 @@ def source_for(group=GROUP, helper=HELPER):
     ))
     helper_methods = "\n".join(block(helper, signature) for signature in (
         "public void updateGroup (", "private void onGroupChanged (",
-    ))
+        "private boolean dropsGroupPins (", "private boolean topicEnablesPins (",
+        "private static boolean isPinnedNotification (",
+        "private int dropMutedGroupPinNotifications (",
+    )).replace("moe.kirao.mgx.topics.XgramTopicMute", "Mute")
     drop_method = block(helper, "private int dropMutedTopicNotifications (").replace(
         "moe.kirao.mgx.topics.XgramTopicMute", "Mute")
     return (ROOT / "tests/NotificationCacheHarness.java").read_text().replace(
@@ -87,6 +90,36 @@ class NotificationCacheTest(unittest.TestCase):
 
     def test_pure_deletion_is_unchanged(self):
         self.run_case("pure-deletion")
+
+    def test_muted_group_drops_pins_but_keeps_mentions(self):
+        self.run_case("muted-group-pins")
+
+    def test_unmuted_exception_and_private_chats_keep_pins(self):
+        self.run_case("unmuted-group-pins")
+
+    def test_negative_without_group_pin_filter_pins_still_alert(self):
+        self.filter_negative("&& !tdlib.chatNotificationsEnabled(chat);", "&& false;",
+                             "muted-group-pins", "pins in a muted group are dropped")
+
+    def test_negative_dropping_every_notification_silences_mentions(self):
+        self.filter_negative("if (isPinnedNotification(notification) && !topicEnablesPins(notification)) {", "if (true) {",
+                             "muted-group-pins", "pins in a muted group are dropped")
+
+    def test_negative_ignoring_group_exceptions_drops_their_pins(self):
+        self.filter_negative("&& !tdlib.chatNotificationsEnabled(chat);",
+                             "&& (tdlib.scopeMuteFor > 0 || !tdlib.chatNotificationsEnabled(chat));",
+                             "unmuted-group-pins", "explicitly unmuted group keeps pin notifications")
+
+    def test_chat_or_topic_pin_setting_keeps_pins_in_muted_group(self):
+        self.run_case("own-pin-settings")
+
+    def test_negative_ignoring_chat_pin_setting_drops_its_pins(self):
+        self.filter_negative("chat.notificationSettings.useDefaultDisablePinnedMessageNotifications &&", "",
+                             "own-pin-settings", "a pin setting set on the muted group keeps its pins")
+
+    def test_negative_ignoring_topic_pin_setting_drops_its_pins(self):
+        self.filter_negative(" && !topicEnablesPins(notification)", "",
+                             "own-pin-settings", "a topic that enables pins keeps them; other pins drop")
 
     def test_mentions_group_reaches_the_mention_decision(self):
         self.run_case("mentions-group")

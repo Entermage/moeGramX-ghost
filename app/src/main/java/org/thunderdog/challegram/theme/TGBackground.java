@@ -15,7 +15,11 @@
 package org.thunderdog.challegram.theme;
 
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 
 import androidx.annotation.Nullable;
 
@@ -28,6 +32,8 @@ import org.thunderdog.challegram.loader.ImageFileLocal;
 import org.thunderdog.challegram.loader.ImageFileRemote;
 import org.thunderdog.challegram.telegram.Tdlib;
 import org.thunderdog.challegram.telegram.TdlibFilesManager;
+import org.thunderdog.challegram.tool.DrawAlgorithms;
+import org.thunderdog.challegram.tool.Paints;
 import org.thunderdog.challegram.tool.Screen;
 import org.thunderdog.challegram.tool.Strings;
 import org.thunderdog.challegram.unsorted.Settings;
@@ -357,6 +363,56 @@ public class TGBackground {
     return type != null && type.getConstructor() == TdApi.BackgroundTypeWallpaper.CONSTRUCTOR;
   }
 
+  public boolean isPatternInverted () {
+    return isPattern() && ((TdApi.BackgroundTypePattern) type).isInverted;
+  }
+
+  // A server pattern sent without colors: TDLib leaves its fill at solid 0 and intensity 0.
+  // The official apps keep these out of the wallpaper list instead of drawing them black.
+  public boolean isColorlessPattern () {
+    if (!isPattern())
+      return false;
+    TdApi.BackgroundTypePattern pattern = (TdApi.BackgroundTypePattern) type;
+    TdApi.BackgroundFill fill = pattern.fill;
+    return pattern.intensity == 0 && fill.getConstructor() == TdApi.BackgroundFillSolid.CONSTRUCTOR && (((TdApi.BackgroundFillSolid) fill).color & 0xffffff) == 0;
+  }
+
+  public interface PatternMask {
+    void draw (Canvas c);
+  }
+
+  private static Paint dstInPaint;
+
+  private void drawPatternFill (Canvas c, DrawAlgorithms.GradientCache cache, int left, int top, int right, int bottom, int defaultColor) {
+    if (isPatternBackgroundGradient()) {
+      DrawAlgorithms.drawGradient(c, cache, left, top, right, bottom, getTopColor(), getBottomColor(), getRotationAngle(), 1f);
+    } else if (isPatternBackgroundFreeformGradient()) {
+      c.drawColor(getBackgroundColor(defaultColor));
+      DrawAlgorithms.drawMulticolorGradient(c, cache, left, top, right, bottom, getFreeformColors(), 1f);
+    } else {
+      c.drawColor(getBackgroundColor(defaultColor));
+    }
+  }
+
+  // Inverted (dark) pattern, drawn like the official apps: black, with the fill showing
+  // through the pattern shape at the pattern intensity. The mask must draw the pattern
+  // with its own alpha, so callers use an opaque color filter for it.
+  public void drawInvertedPattern (Canvas c, DrawAlgorithms.GradientCache cache, int left, int top, int right, int bottom, int defaultColor, float alpha, PatternMask mask) {
+    c.drawRect(left, top, right, bottom, Paints.fillingPaint(ColorUtils.alphaColor(alpha, Color.BLACK)));
+    int layerAlpha = Math.round(255f * alpha * getPatternIntensity());
+    if (layerAlpha <= 0 || right <= left || bottom <= top)
+      return;
+    if (dstInPaint == null) {
+      dstInPaint = new Paint();
+      dstInPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+    }
+    int saveCount = c.saveLayerAlpha(left, top, right, bottom, layerAlpha);
+    drawPatternFill(c, cache, left, top, right, bottom, defaultColor);
+    c.saveLayer(left, top, right, bottom, dstInPaint);
+    mask.draw(c);
+    c.restoreToCount(saveCount);
+  }
+
   public boolean isPatternBackgroundGradient () {
     return isPattern() && ((TdApi.BackgroundTypePattern) type).fill.getConstructor() == TdApi.BackgroundFillGradient.CONSTRUCTOR;
   }
@@ -487,7 +543,7 @@ public class TGBackground {
   public int getPatternColor () {
     if (isPattern()) {
       if (cachedColor == null)
-        cachedColor = getPatternColor(((TdApi.BackgroundTypePattern) type).fill);
+        cachedColor = isPatternInverted() ? getPatternColor(Color.BLACK) : getPatternColor(((TdApi.BackgroundTypePattern) type).fill);
       return cachedColor;
     }
     return 0;

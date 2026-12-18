@@ -143,6 +143,15 @@ public final class XgramTopicMute {
       message.content instanceof TdApi.MessagePinMessage, message.containsUnreadMention, System.currentTimeMillis());
   }
 
+  /** Whether the message's forum topic enables pin notifications by its own settings. Safe on any thread. */
+  public static boolean enablesPins (Tdlib tdlib, @Nullable TdApi.Message message) {
+    if (message == null || !(message.topicId instanceof TdApi.MessageTopicForum)) {
+      return false;
+    }
+    Settings settings = settingsByTopic.get(key(tdlib, message.chatId, ((TdApi.MessageTopicForum) message.topicId).forumTopicId));
+    return settings != null && settings.pinned == ENABLED;
+  }
+
   public static void forgetAccount (int accountId) {
     settingsByTopic.keySet().removeIf(key -> key.startsWith(accountId + "_"));
     pending.removeIf(key -> key.startsWith(accountId + "_"));

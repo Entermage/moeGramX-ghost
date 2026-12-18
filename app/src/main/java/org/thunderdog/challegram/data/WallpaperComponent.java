@@ -190,18 +190,32 @@ public class WallpaperComponent extends BaseComponent implements ClickHelper.Del
       saveCount = Integer.MIN_VALUE;
     }
 
-    if (tgBackground != null) {
-      drawBackground(c, tgBackground, startX, startY, right, bottom, alpha, receiver);
+    if (tgBackground != null && tgBackground.isPatternInverted()) {
+      receiver.setPorterDuffColorFilter(0xffffffff);
+      final boolean patternReady = imageFilePrimary != null && (backgroundFileState == -1 || backgroundFileState == TdlibFilesManager.STATE_DOWNLOADED_OR_UPLOADED);
+      tgBackground.drawInvertedPattern(c, gradientCache, startX, startY, right, bottom, getWallpaperBackground(ThemeManager.instance().currentTheme()), alpha, canvas -> {
+        if (patternReady) {
+          // Only the pattern itself: a placeholder or minithumbnail here would fill the whole mask.
+          receiver.setPaintAlpha(1f);
+          receiver.setBounds(startX, startY, right, bottom);
+          receiver.draw(canvas);
+          receiver.restorePaintAlpha();
+        }
+      });
     }
+    final float receiverAlpha = tgBackground != null && !tgBackground.isPatternInverted() ?
+      drawBackground(c, tgBackground, startX, startY, right, bottom, alpha, receiver) : alpha;
 
-    if (backgroundFileState != -1 && backgroundFileState != TdlibFilesManager.STATE_DOWNLOADED_OR_UPLOADED) {
+    if (tgBackground != null && tgBackground.isPatternInverted()) {
+      // Drawn above.
+    } else if (backgroundFileState != -1 && backgroundFileState != TdlibFilesManager.STATE_DOWNLOADED_OR_UPLOADED) {
       preview.setPaintAlpha(alpha);
       preview.setBounds(startX, startY, right, bottom);
       preview.draw(c);
       preview.restorePaintAlpha();
     } else if (imageFilePrimary != null) {
       preview.setPaintAlpha(alpha);
-      receiver.setPaintAlpha(alpha);
+      receiver.setPaintAlpha(receiverAlpha);
       DrawAlgorithms.drawReceiver(c, preview, receiver, true, true, startX, startY, right, bottom);
       receiver.restorePaintAlpha();
       preview.restorePaintAlpha();
@@ -223,7 +237,8 @@ public class WallpaperComponent extends BaseComponent implements ClickHelper.Del
     return ColorUtils.compositeColor(theme.getColor(ColorId.background), theme.getColor(ColorId.bubble_chatBackground));
   }
 
-  private void drawBackground (Canvas c, TGBackground wallpaper, int startX, int startY, int endX, int endY, float alpha, Receiver receiver) {
+  /** Draws the fill and prepares the receiver's color filter; returns the paint alpha for the image. */
+  private float drawBackground (Canvas c, TGBackground wallpaper, int startX, int startY, int endX, int endY, float alpha, Receiver receiver) {
     final int defaultColor = getWallpaperBackground(ThemeManager.instance().currentTheme());
     if (wallpaper == null || wallpaper.isEmpty()) {
       c.drawColor(ColorUtils.alphaColor(alpha, defaultColor));
@@ -244,13 +259,11 @@ public class WallpaperComponent extends BaseComponent implements ClickHelper.Del
         c.drawColor(ColorUtils.alphaColor(alpha, wallpaper.getBackgroundColor(defaultColor)));
       }
       receiver.setPorterDuffColorFilter(wallpaper.getPatternColor());
-      receiver.setPaintAlpha(alpha * wallpaper.getPatternIntensity());
+      return alpha * wallpaper.getPatternIntensity();
     } else {
       receiver.disablePorterDuffColorFilter();
-      if (alpha != 1f) {
-        receiver.setPaintAlpha(alpha);
-      }
     }
+    return alpha;
   }
 
   @Override

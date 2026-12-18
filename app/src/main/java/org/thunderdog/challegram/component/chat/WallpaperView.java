@@ -289,6 +289,13 @@ public class WallpaperView extends View implements ThemeChangeListener, ChatStyl
     } else if (wallpaper.isFillFreeformGradient()) {
       c.drawColor(ColorUtils.alphaColor(alpha, wallpaper.getBackgroundColor(defaultColor)));
       DrawAlgorithms.drawMulticolorGradient(c, gradientCache, receiver.getLeft(), receiver.getTop(), receiver.getRight(), receiver.getBottom(), wallpaper.getFreeformColors(), alpha);
+    } else if (wallpaper.isPatternInverted()) {
+      receiver.getReceiver().setPorterDuffColorFilter(0xffffffff);
+      wallpaper.drawInvertedPattern(c, gradientCache, receiver.getLeft(), receiver.getTop(), receiver.getRight(), receiver.getBottom(), defaultColor, alpha, mask -> {
+        receiver.setPaintAlpha(1f);
+        receiver.draw(mask);
+        receiver.restorePaintAlpha();
+      });
     } else if (wallpaper.isPattern()) {
       if (wallpaper.isPatternBackgroundGradient()) {
         DrawAlgorithms.drawGradient(c, gradientCache, receiver.getLeft(), receiver.getTop(), receiver.getRight(), receiver.getBottom(), wallpaper.getTopColor(), wallpaper.getBottomColor(), wallpaper.getRotationAngle(), alpha);

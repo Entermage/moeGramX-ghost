@@ -194,6 +194,16 @@ flowchart LR
 
 `tests/test_two_pane_overlays.py` 提取生产浮层回调验证布局能稳定收敛，并以旧回调作为负面对照；`tests/test_startup_notification_permissions.py` 验证拒绝后反复恢复、双栏与多账号请求合并及显式重试。两者均为方法级回归，系统窗口和权限拒绝后的实际行为仍需 Android 验证。`tests/test_two_pane_reselect.py` 验证当前左列表再次选择、普通参数门禁、账号/导航栈/特殊聊天限制及原箭头方法路由，实际点击效果另在模拟器验证。 `tests/test_two_pane_media_origin.py` 编译实际缩略图计算与聊天/共享媒体入口，验证单栏、分栏、拖动、RTL、窗口偏移、重复打开/关闭和裁剪，并确认旧坐标算法会失败。`tests/test_two_pane_player.py` 检查全局栏归属与空聊天页面的层级；`tests/test_video_pip_position.py` 检查连续拖动、吸边及矩形 PiP 尺寸变化时的坐标处理。方法级回归不替代 Android 界面验收；聊天图片的实际动画起点和媒体条唯一性已有模拟器核对。
 
+### 静音群组的置顶提醒
+
+TDLib 把置顶消息当作提及处理，并按发送者的静音状态决定是否提醒，所以群组静音后置顶仍会推送。`TdlibNotificationHelper.dropMutedGroupPinNotifications` 在群组处于静音状态时丢弃新的置顶通知（临时推送和完整消息），静音包括群组通知总开关关闭、定时静音和单群手动静音。@提及和回复照常提醒。单独设为“开启通知”的例外群组、私聊和频道不受影响；在单个群组或话题上单独打开了置顶提醒的，也照常提醒。不改写置顶、提及开关和单群设置。
+
+### 聊天壁纸的图案渲染
+
+壁纸列表来自 `GetInstalledBackgrounds`，默认壁纸通过 `SearchBackground` 获取。没有服务器设置的图案会被 TDLib 填成纯黑底、强度 0，深色主题下这类图案原样显示是一块纯黑。`TGBackground.isColorlessPattern` 识别这类无色图案（纯黑底且强度为 0，用户通过链接安装的黑底图案不算），`WallpaperAdapter` 不再把它们放进列表；浅色主题同时隐藏反色图案（负强度）。
+
+反色图案按官方客户端的方式绘制：先铺黑底，再以 |强度| 为透明度画渐变或纯色，并用图案本身的 alpha 作遮罩，结果是黑底上的彩色线稿。`TGBackground.drawInvertedPattern` 实现这一流程，聊天背景（`WallpaperView`）、壁纸缩略图（`WallpaperAdapter`）和链接预览里的壁纸（`WallpaperComponent`）共用它。反色图案的叠加色按黑色背景计算。默认壁纸 ID 仍沿用原 TGX 的映射，没有改动。
+
 ### 推送通知向完整消息通知的交接
 
 FCM 到达后，TDLib 可以先用部分消息数据发布临时 `NewPushMessage` 通知，再通过 MTProto 同步完整消息。`MessagesManager::add_new_message_notification` 对成功创建的正式通知，把同组临时通知的清理交给 `NotificationManager::add_notification`；无效、已读、静音等不创建通知的路径仍会清理临时通知。

@@ -42,6 +42,7 @@ import java.util.Set;
 
 import me.vkryl.core.util.FilteredIterator;
 import tgx.td.ChatId;
+import tgx.td.Td;
 
 public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup> {
   private final TdlibNotificationManager context;
@@ -194,10 +195,55 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
     return dropped;
   }
 
+  // A muted group whose pin setting is left at the default. A pin setting set on the chat itself wins:
+  // TDLib already applies "disabled", and "enabled" is an explicit wish to keep pin alerts.
+  private boolean dropsGroupPins (long chatId) {
+    TdApi.Chat chat = tdlib.chat(chatId);
+    return chat != null && chat.notificationSettings.useDefaultDisablePinnedMessageNotifications &&
+      context.scope(chat) instanceof TdApi.NotificationSettingsScopeGroupChats && !tdlib.chatNotificationsEnabled(chat);
+  }
+
+  // A forum topic that enables pin alerts by its own settings keeps them, like a chat-level setting.
+  private boolean topicEnablesPins (TdApi.Notification notification) {
+    return notification.type instanceof TdApi.NotificationTypeNewMessage &&
+      moe.kirao.mgx.topics.XgramTopicMute.enablesPins(tdlib, ((TdApi.NotificationTypeNewMessage) notification.type).message);
+  }
+
+  private static boolean isPinnedNotification (TdApi.Notification notification) {
+    switch (notification.type.getConstructor()) {
+      case TdApi.NotificationTypeNewMessage.CONSTRUCTOR:
+        return Td.isPinned(((TdApi.NotificationTypeNewMessage) notification.type).message.content);
+      case TdApi.NotificationTypeNewPushMessage.CONSTRUCTOR:
+        return Td.isPinned(((TdApi.NotificationTypeNewPushMessage) notification.type).content);
+    }
+    return false;
+  }
+
+  // TDLib treats a pin like a mention and checks the sender's mute state, so a pin in a
+  // muted group (group master switch off, or the group muted by hand) still alerts.
+  // Drop pins there. Mentions and replies keep notifying; explicitly unmuted groups and pin
+  // settings set on the chat or topic itself are respected. Returns how many were dropped.
+  private int dropMutedGroupPinNotifications (TdApi.UpdateNotificationGroup update) {
+    if (update.addedNotifications == null || update.addedNotifications.length == 0 || !dropsGroupPins(update.chatId)) return 0;
+    List<TdApi.Notification> kept = new ArrayList<>(update.addedNotifications.length);
+    for (TdApi.Notification notification : update.addedNotifications) {
+      if (isPinnedNotification(notification) && !topicEnablesPins(notification)) {
+        tdlib.client().send(new TdApi.RemoveNotification(update.notificationGroupId, notification.id), tdlib.silentHandler());
+      } else {
+        kept.add(notification);
+      }
+    }
+    int dropped = update.addedNotifications.length - kept.size();
+    if (dropped > 0) {
+      update.addedNotifications = kept.toArray(new TdApi.Notification[0]);
+    }
+    return dropped;
+  }
+
   public void updateGroup (TdApi.UpdateNotificationGroup update) {
     if (!accept(update.type))
       return;
-    final int droppedCount = dropMutedTopicNotifications(update);
+    final int droppedCount = dropMutedTopicNotifications(update) + dropMutedGroupPinNotifications(update);
     if (droppedCount > 0) {
       // TDLib still counts the dropped notifications until it handles their RemoveNotification.
       update.totalCount = Math.max(0, update.totalCount - droppedCount);
