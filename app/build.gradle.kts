@@ -241,6 +241,20 @@ val generateOpusDnnWeightsTask = tasks.register<GenerateOpusDnnWeightsTask>(
   ))
 }
 
+val deflatePrismaGrammarsTask = tasks.register<DeflateFileTask>(
+  "deflatePrismaGrammars"
+) {
+  group = "Setup"
+  description = "Compresses the grammars of libprisma, which libtgxjni.so includes"
+  inputFile.set(layout.projectDirectory.file(
+    "jni/third_party/libprisma/libprisma/grammars.dat"
+  ))
+  outputFile.set(layout.buildDirectory.file(
+    "generated/tgx/prisma/grammars.dat.z"
+  ))
+  dependsOn(validateGitSetupTask)
+}
+
 val buildLibvpxTasks = Sdk.VARIANTS.values.filter {
   (it.usesLegacyNdk == useLegacyNdk || config.build.primaryNdkVersion == config.build.legacyNdkVersion)
 }.flatMap { sdkVariant ->
@@ -705,6 +719,9 @@ android {
             ),
             "TLOTTIE_DIR" to layout.buildDirectory.dir(
               "generated/tgx/tlottie/${variant.flavor}"
+            ),
+            "PRISMA_GRAMMARS_DIR" to layout.buildDirectory.dir(
+              "generated/tgx/prisma"
             )
           ).map {
             "-D${it.key}=${it.value.get().asFile.absoluteFile.invariantSeparatorsPath}"
@@ -814,7 +831,8 @@ android {
 
       nativeBuildTasks.addAll(arrayOf(
         patchJetpackMediaTasks[sdkVariant.jetpackMediaFlavor]!!,
-        patchOpusTask
+        patchOpusTask,
+        deflatePrismaGrammarsTask
       ))
 
       val abiFilters = variant.findAbiFilters(globalAbiFilters)
@@ -1118,6 +1136,12 @@ dependencies {
     libs.androidx.browser.latest
   )
   flavorImplementation(
+    null,
+    libs.androidx.webkit.lollipop,
+    libs.androidx.webkit.marshmallow,
+    libs.androidx.webkit.latest
+  )
+  flavorImplementation(
     libs.androidx.work.runtime.legacy,
     libs.androidx.work.runtime.lollipop,
     libs.androidx.work.runtime.marshmallow,
@@ -1148,8 +1172,6 @@ dependencies {
   )
   implementation(libs.androidx.collection)
   implementation(libs.androidx.interpolator)
-  // Credential Manager: https://developer.android.com/jetpack/androidx/releases/credentials
-  sinceMarshmallowImplementation(libs.androidx.credentials.latest)
   // CameraX: https://developer.android.com/jetpack/androidx/releases/camera
   flavorImplementation(
     libs.androidx.camera.camera2.legacy,
@@ -1175,6 +1197,9 @@ dependencies {
     libs.androidx.camera.view.marshmallow,
     libs.androidx.camera.view.latest
   )
+  // Credential Manager: https://developer.android.com/jetpack/androidx/releases/credentials
+  sinceNougatImplementation(libs.androidx.credentials.latest)
+  sinceNougatImplementation(libs.androidx.credentials.play.services.auth.latest)
   // Google Play Services: https://developers.google.com/android/guides/releases
   flavorImplementation(
     libs.google.play.services.base.legacy,

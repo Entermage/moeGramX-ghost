@@ -301,6 +301,7 @@ endforeach()
 target_link_libraries(${NATIVE_LIB}
   jnigraphics
   log
+  z
   GLESv2
   EGL
   android

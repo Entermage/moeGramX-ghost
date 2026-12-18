@@ -139,15 +139,33 @@ public abstract class MediaPreview implements ListAnimator.Measurable {
   }
 
   public static MediaPreview valueOf (Tdlib tdlib, TdApi.Location location, TdApi.Thumbnail thumbnail, int size, int cornerRadius) {
+    return valueOf(tdlib, 0, location, thumbnail, size, cornerRadius);
+  }
+
+  public static MediaPreview valueOf (
+    Tdlib tdlib,
+    long chatId,
+    TdApi.Location location,
+    TdApi.Thumbnail thumbnail,
+    int size,
+    int cornerRadius
+  ) {
+    if (thumbnail == null && !MediaPreviewSimple.canLoadMapPreview(chatId)) {
+      return null;
+    }
     if (location != null || thumbnail != null) {
-      return new MediaPreviewSimple(tdlib, size, cornerRadius, location, thumbnail);
+      return new MediaPreviewSimple(tdlib, size, cornerRadius, chatId, location, thumbnail);
     }
     return null;
   }
 
-  public static MediaPreview valueOf (Tdlib tdlib, TdApi.Venue venue, TdApi.Thumbnail thumbnail, int size, int cornerRadius) {
+  public static MediaPreview valueOf (Tdlib tdlib, long chatId, TdApi.Venue venue,
+                                      TdApi.Thumbnail thumbnail, int size, int cornerRadius) {
+    if (thumbnail == null && !MediaPreviewSimple.canLoadMapPreview(chatId)) {
+      return null;
+    }
     if (venue != null || thumbnail != null) {
-      return new MediaPreviewSimple(tdlib, size, cornerRadius, venue, thumbnail);
+      return new MediaPreviewSimple(tdlib, size, cornerRadius, chatId, venue, thumbnail);
     }
     return null;
   }
@@ -365,14 +383,17 @@ public abstract class MediaPreview implements ListAnimator.Measurable {
       case TdApi.MessageLocation.CONSTRUCTOR: {
         // map preview
         if (!thumbnailOnly) {
-          return valueOf(tdlib, ((TdApi.MessageLocation) message.content).location, null, size, cornerRadius);
+          return valueOf(tdlib, message.chatId,
+            ((TdApi.MessageLocation) message.content).location, null, size, cornerRadius);
         }
         break;
       }
       case TdApi.MessageLiveLocation.CONSTRUCTOR: {
         // map preview
         if (!thumbnailOnly) {
-          return valueOf(tdlib, ((TdApi.MessageLiveLocation) message.content).location.location, null, size, cornerRadius);
+          return valueOf(tdlib, message.chatId,
+            ((TdApi.MessageLiveLocation) message.content).location.location,
+            null, size, cornerRadius);
         }
         break;
       }
@@ -380,7 +401,7 @@ public abstract class MediaPreview implements ListAnimator.Measurable {
         // map preview
         if (!thumbnailOnly) {
           TdApi.Venue venue = ((TdApi.MessageVenue) message.content).venue;
-          return valueOf(tdlib, venue, null, size, cornerRadius);
+          return valueOf(tdlib, message.chatId, venue, null, size, cornerRadius);
         }
         break;
       }

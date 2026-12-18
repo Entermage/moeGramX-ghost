@@ -786,6 +786,7 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
     super.onActivityResume();
     UI.startNotificationService();
     showAnnoyingAlertsForCompliance();
+    updateBirthdayReminder(isFocused());
   }
 
   private void makeStartupChecks () {
@@ -1349,6 +1350,7 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
       ((MainActivity) context()).getMessagesController(tdlib, true);
     }
     showAnnoyingAlertsForCompliance();
+    updateBirthdayReminder(true);
   }
 
   private boolean syncContactsInitiated;
@@ -1375,6 +1377,8 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
     }
   }
 
+  private static boolean localNetworkAccessChecked;
+
   private void showAnnoyingAlertsForCompliance () {
     if (Config.ENABLE_TEST_HOOKS) {
       addStartupMarker();
@@ -1391,7 +1395,7 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && granted) {
             tdlib.notifications().onNotificationPermissionGranted();
           }
-          syncContacts(null);
+          syncContacts(this::checkLocalNetworkAccess);
         });
       }
     }, null, 1000L));
@@ -1434,6 +1438,13 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
       }
     }
     return today != null ? today.toArray(new TdApi.CloseBirthdayUser[0]) : null;
+  }
+
+  private void checkLocalNetworkAccess () {
+    if (!localNetworkAccessChecked) {
+      localNetworkAccessChecked = true;
+      tdlib.ui().requestLocalNetworkAccess(this, true);
+    }
   }
 
   @Override

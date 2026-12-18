@@ -2380,16 +2380,19 @@ public class PlaybackController extends ViewController<Void> implements Menu, Mo
       StringList strings = new StringList(4);
 
       TdApi.Message message = currentItem.getMessage();
+      boolean canBeSaved = canSaveContent(message);
 
       TdApi.File file = TD.getFile(message);
-      if (TD.isFileLoaded(file)) {
+      if (canBeSaved && TD.isFileLoaded(file)) {
         ids.append(R.id.btn_saveFile);
         strings.append(R.string.SaveToMusic);
       }
 
       if (message.chatId != 0) {
-        ids.append(R.id.btn_share);
-        strings.append(R.string.Share);
+        if (canBeSaved) {
+          ids.append(R.id.btn_share);
+          strings.append(R.string.Share);
+        }
 
         if (message.id != 0) {
           ids.append(R.id.btn_showInChat);
@@ -2420,18 +2423,24 @@ public class PlaybackController extends ViewController<Void> implements Menu, Mo
     }
   }
 
+  private static boolean canSaveContent (TdApi.Message message) {
+    return message.chatId == 0 || message.canBeSaved;
+  }
+
   @Override
   public void onMoreItemPressed (int id) {
     if (id == R.id.btn_share) {
       TdApi.Message message = currentItem.getMessage();
-      ShareController c = new ShareController(context, tdlib);
-      if (message.id != 0) {
-        c.setArguments(new ShareController.Args(message).setAllowCopyLink(true));
-      } else {
+      if (message.id == 0) {
+        ShareController c = new ShareController(context, tdlib);
         TdApi.Audio audio = ((TdApi.MessageAudio) message.content).audio;
         c.setArguments(new ShareController.Args(new TdApi.InputMessageAudio(new TdApi.InputAudio(new TdApi.InputFileRemote(audio.audio.remote.id), null, audio.duration, audio.title, audio.performer), null)));
+        c.show();
+      } else if (canSaveContent(message)) {
+        ShareController c = new ShareController(context, tdlib);
+        c.setArguments(new ShareController.Args(message).setAllowCopyLink(true));
+        c.show();
       }
-      c.show();
     } else if (id == R.id.btn_showInPlaylist) {
       highlightCurrentItem();
     } else if (id == R.id.btn_reverseOrder) {
@@ -2444,7 +2453,11 @@ public class PlaybackController extends ViewController<Void> implements Menu, Mo
         tdlib.ui().openMessage(this, message, null);
       }
     } else if (id == R.id.btn_saveFile) {
-      TD.DownloadedFile downloadedFile = TD.getDownloadedFile(currentItem.tdlib(), currentItem.getMessage());
+      TdApi.Message message = currentItem.getMessage();
+      if (!canSaveContent(message)) {
+        return;
+      }
+      TD.DownloadedFile downloadedFile = TD.getDownloadedFile(currentItem.tdlib(), message);
       ;
       if (downloadedFile != null) {
         TD.saveFile(context, downloadedFile);
