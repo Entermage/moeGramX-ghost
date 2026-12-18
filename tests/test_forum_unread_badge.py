@@ -21,7 +21,7 @@ STUBS = {
     public static class UpdateForumTopic {public long chatId; public int forumTopicId; public long lastReadInboxMessageId; public ChatNotificationSettings notificationSettings;}
     public static class Chat {public long id,lastReadInboxMessageId; public int unreadCount; public boolean isMarkedAsUnread,viewAsTopics;}
     public static class GetForumTopics {public long chatId,offsetMessageId; public String query; public int offsetDate,offsetForumTopicId,limit;
-      public GetForumTopics(long c,String q,long e,boolean xo,boolean xc,int d,long m,int t,int l){chatId=c;query=q;offsetDate=d;offsetMessageId=m;offsetForumTopicId=t;limit=l;}}
+      public long iconCustomEmojiId; public boolean excludeOpen,excludeClosed; public GetForumTopics(long c,String q,long e,boolean xo,boolean xc,int d,long m,int t,int l){chatId=c;query=q;iconCustomEmojiId=e;excludeOpen=xo;excludeClosed=xc;offsetDate=d;offsetMessageId=m;offsetForumTopicId=t;limit=l;}}
     public static class GetForumTopic {public long chatId; public int forumTopicId; public GetForumTopic(long c,int t){chatId=c;forumTopicId=t;}}
     public static class Error {public int code; public String message; public Error(int c,String m){code=c;message=m;}}}''',
   'org/thunderdog/challegram/telegram/ChatListener.java': '''package org.thunderdog.challegram.telegram; import org.drinkless.tdlib.TdApi;

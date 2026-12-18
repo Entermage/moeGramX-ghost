@@ -633,7 +633,7 @@ public class TdlibContactManager implements CleanupStartupDelegate {
     } else {
       text = null;
     }
-    SyncContactsService.startForegroundTask(
+    boolean requested = SyncContactsService.startForegroundTask(
       AppContext.get(),
       Lang.getString(R.string.SyncContactsProgress),
       text,
@@ -642,6 +642,11 @@ public class TdlibContactManager implements CleanupStartupDelegate {
       tdlib.accountId(),
       after
     );
+    if (!requested) {
+      // A start refused at once (e.g. from the background on Android 12+) never invokes the callback,
+      // which would leave the sync in progress and block every later attempt until restart.
+      after.runWithBool(false);
+    }
   }
 
   private boolean foregroundShowing;

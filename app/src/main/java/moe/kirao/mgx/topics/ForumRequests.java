@@ -57,7 +57,8 @@ public final class ForumRequests {
     }
     if (query instanceof TdApi.GetForumTopics) {
       TdApi.GetForumTopics q = (TdApi.GetForumTopics) query;
-      return "page:" + q.chatId + ":" + q.offsetDate + ":" + q.offsetMessageId + ":" + q.offsetForumTopicId + ":" + q.limit + ":" + q.query;
+      return "page:" + q.chatId + ":" + q.offsetDate + ":" + q.offsetMessageId + ":" + q.offsetForumTopicId + ":" + q.limit +
+        ":" + q.iconCustomEmojiId + ":" + q.excludeOpen + ":" + q.excludeClosed + ":" + q.query;
     }
     throw new IllegalArgumentException("Only forum metadata reads may be queued");
   }

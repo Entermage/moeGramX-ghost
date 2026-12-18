@@ -65,6 +65,17 @@ class ForegroundNotificationsTest(unittest.TestCase):
         tail = finished[finished.index('if (foregroundNotificationMayBeShown.get()) {'):]
         self.assertLess(tail.index('FetchNotificationService.stopForegroundTask(context, pushId, accountId);'), tail.index('CancellableRunnable act = timeout.get();'))
 
+    def test_contacts_sync_reports_start_refused_at_once(self):
+        # startTask drops the callback when the start is refused at once (rejected-start-callback),
+        # so the contacts sync must report the refusal itself or stay STATE_IN_PROGRESS until restart.
+        manager = ROOT / 'app/src/main/java/org/thunderdog/challegram/telegram/TdlibContactManager.java'
+        start = block(manager, 'public void startForeground (RunnableBool after) {')
+        self.assertIn('boolean requested = SyncContactsService.startForegroundTask(', start)
+        refused = start[start.index('if (!requested) {'):]
+        self.assertIn('after.runWithBool(false);', refused[:refused.index('}')])
+        sync = block(manager, 'private void startContactsSync () {')
+        self.assertIn('setState(STATE_NOT_STARTED);', sync[sync.index('startForeground(success -> {'):])
+
     def test_negative_control_detects_unconfirmed_start_leak(self):
         # Remove just the cancellation from the production method. No Git-history
         # dependency: CI checks the fixed commit out shallowly.

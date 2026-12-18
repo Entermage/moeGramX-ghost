@@ -3540,6 +3540,13 @@ public class ProfileController extends ViewController<ProfileController.Args> im
         items.add(new ListItem(ListItem.TYPE_VALUED_SETTING, R.id.btn_xgramTopicsView, R.drawable.baseline_forum_24, R.string.XgramTopics));
       }
       items.add(new ListItem(ListItem.TYPE_SHADOW_BOTTOM));
+    } else if (tdlib.isForum(chat.id)) {
+      // Bot-token accounts have no notification settings, but keep the per-account topics layout choice.
+      if (addedCount > 0) {
+        items.add(new ListItem(ListItem.TYPE_SHADOW_TOP));
+      }
+      items.add(new ListItem(ListItem.TYPE_VALUED_SETTING, R.id.btn_xgramTopicsView, R.drawable.baseline_forum_24, R.string.XgramTopics));
+      items.add(new ListItem(ListItem.TYPE_SHADOW_BOTTOM));
     }
 
     addMediaItems(items);
@@ -3638,6 +3645,13 @@ public class ProfileController extends ViewController<ProfileController.Args> im
         items.add(new ListItem(ListItem.TYPE_SEPARATOR));
         items.add(new ListItem(ListItem.TYPE_VALUED_SETTING, R.id.btn_xgramTopicsView, R.drawable.baseline_forum_24, R.string.XgramTopics));
       }
+      items.add(new ListItem(ListItem.TYPE_SHADOW_BOTTOM));
+    } else if (tdlib.isForum(chat.id)) {
+      // Bot-token accounts have no notification settings, but keep the per-account topics layout choice.
+      if (addedCount > 0) {
+        items.add(new ListItem(ListItem.TYPE_SHADOW_TOP));
+      }
+      items.add(new ListItem(ListItem.TYPE_VALUED_SETTING, R.id.btn_xgramTopicsView, R.drawable.baseline_forum_24, R.string.XgramTopics));
       items.add(new ListItem(ListItem.TYPE_SHADOW_BOTTOM));
     }
 
