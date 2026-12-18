@@ -4,7 +4,7 @@
 
 `codex/upgrade-1838` 从 `codex/upgrade-1813` 分出，先合并 moeGramX 1837（`adcc1d8b`），再合并 Telegram X 1838（`ee82d33b`），1813 分支保持不变。合并后使用 TDLib wrapper `64f80719`（源码 `d18edaa`，1.8.71）、OpenSSL 3.5.10、Gradle 9.9.3、NDK `30.0.16248370`（原生 API 33）、SDK `android-37.2`，`latest` 变体的 minSdk 升为 33。Gradle 工具链要求 JDK 25，tlottie 需要 `version.properties` 中固定的 Rust 1.99.1（`scripts/setup-rust.sh` 安装，`local.properties` 的 `rust.dir` 指向 rustup 目录）。上游取消了按 ABI 拆分的变体，改用 `-Pabi=arm64-v8a` 选择 ABI。
 
-合并时的取舍：Passkey 改用上游实现，删除了 moe 自带的 Passkey 页面、工具类和重复资源；Web 代理沿用上游的提示窗，其它代理仍显示 moe 的国家和延迟信息；附件发送流程改用上游实现；前台服务、GIF 收藏键和发送锁沿用上游新行为。论坛话题代码已改用新 TDLib 接口：`GetForumTopics` 不按图标或开关状态过滤，`ToggleSupergroupIsForum` 的侧栏参数固定为 false，所以 moe 的话题模式菜单仍只有“合并消息／列表／标签”三种，不提供上游新增的侧栏模式。`patches/tdlib-ghost-mode.patch` 已对 `d18edaa` 重新生成，改动行与旧补丁一致，仅 `ForumTopicManager.cpp` 的 include 冲突需要手工合并。
+合并时的取舍：Passkey 改用上游实现，删除了 moe 自带的 Passkey 页面、工具类和重复资源；Web 代理沿用上游的提示窗，其它代理仍显示 moe 的国家和延迟信息；附件发送流程改用上游实现；前台服务、GIF 收藏键和发送锁沿用上游新行为。论坛话题代码已改用新 TDLib 接口：`GetForumTopics` 不按图标或开关状态过滤，管理员的话题模式菜单有“合并消息／列表／标签／侧栏”四种，选侧栏时 `ToggleSupergroupIsForum` 设置 `has_forum_sidebar`，当前模式标签也能识别已是侧栏布局的群组；本应用的个人话题视图仍只有列表和标签，侧栏群组按列表显示。`patches/tdlib-ghost-mode.patch` 已对 `d18edaa` 重新生成，改动行与旧补丁一致，仅 `ForumTopicManager.cpp` 的 include 冲突需要手工合并。
 
 ## 当前 1813 分支的边界
 
@@ -262,7 +262,7 @@ Emoji Status 页面进入搜索、取消表情筛选或清空筛选时不主动�
 
 `BaseForegroundService` 按服务类型、账号 ID 和推送 ID 管理启动回调，按账号和推送 ID 精确结束任务；重复启动同一任务不会新增一条记录，也不会延长其截止时间。已经运行的任务在应用主线程直接结束，不再要求系统允许启动一个新的前台服务；尚未处理的启动仍通过配对的 Intent 结束。最后一个任务结束时移除前台通知，以最新已处理的 `startId` 调用 `stopSelf`，避免丢弃 Android 已排队的新启动。
 
-每个 `FetchNotificationService` 任务显示最多 60 秒，主线程恢复调度后执行超时清理，再交给现有 WorkManager `SyncTask` 以联网约束重试。超时只结束前台服务任务，不终止 TDLib 的异步同步；迟到的完成回调只结束自己的任务，不移除后续推送。重试名称为单账号 `sync:<accountId>` 或全部账号 `sync:all`，与取消逻辑一致。联系人同步的 `SyncContactsService` 不使用这一 60 秒上限。
+每个一次性 `FetchNotificationService` 任务显示最多 60 秒（上游的常驻保活任务共用这个服务，标记为 persistent，不受此上限；任务正常结束、系统超时或服务销毁时取消计时），主线程恢复调度后执行超时清理，再交给现有 WorkManager `SyncTask` 以联网约束重试。超时只结束前台服务任务，不终止 TDLib 的异步同步；迟到的完成回调只结束自己的任务，不移除后续推送。重试名称为单账号 `sync:<accountId>` 或全部账号 `sync:all`，与取消逻辑一致。联系人同步的 `SyncContactsService` 不使用这一 60 秒上限。
 
 `tests/test_foreground_notifications.py` 编译生产服务、启动等待和重试方法，检查晚启动、重复请求、多账号乱序完成、后台启动限制、超时及取消，并接入 ARM64 CI。JVM 回归使用 Android/WorkManager 替身；正式 APK 的服务生命周期另外在 Android 15 隔离模拟器中通过外部 instrumentation 验证。模拟器验证不代表真实 FCM 送达或 手机厂商系统的后台行为已经验证。
 
@@ -367,7 +367,7 @@ Google 构建通过 `FirebaseListenerService` 接收 FCM，再唤醒账号和 TD
 
 ## 构建配置与敏感信息
 
-Gradle 的 `AppConfigurationPlugin` / `AppConfigurationSource` 读取 `version.properties`、`local.properties` 及 `local.properties.sample`，决定 application ID、版本、Telegram `api_id/api_hash`、扩展和构建风味。`app/google-services.json` 必须与实际 application ID 对应。正式 APK 的签名配置应放在仓库外部，并由本地 properties 文件引用。
+Gradle 的 `AppConfigurationPlugin` / `AppConfigurationSource` 读取 `version.properties`、`local.properties` 及 `local.properties.sample`，决定 application ID、版本、Telegram `api_id/api_hash`、扩展和构建风味。`api_id` 或 `api_hash` 仍是示例值时，配置了签名的构建直接失败；只有 `app.disable_signing=true` 的未签名测试构建才降级为警告并使用示例凭据。`app/google-services.json` 必须与实际 application ID 对应。正式 APK 的签名配置应放在仓库外部，并由本地 properties 文件引用。
 
 不得提交 keystore、签名密码、私有 Telegram 凭据或不应公开的 Firebase 配置。更换包名、签名或 Firebase 项目会影响覆盖安装、App Links、登录数据继承和推送注册。
 
