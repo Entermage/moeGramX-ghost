@@ -967,13 +967,18 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
   public static Uri fixSoundUri (@NonNull Uri uri, boolean allowCopy, @Nullable String forceFileName) {
     if (uri.equals(android.provider.Settings.System.DEFAULT_RINGTONE_URI) || uri.equals(android.provider.Settings.System.DEFAULT_NOTIFICATION_URI))
       return null;
-    if ("content".equals(uri.getScheme())) {
-      if (Config.FILE_PROVIDER_AUTHORITY.equals(uri.getAuthority()) && uri.getPath().matches("^/ringtones/(?!\\.\\.)[^/]+$")) {
-        return uri;
+    Uri parsed = Uri.parse(uri.toString());
+    if ("content".equalsIgnoreCase(parsed.getScheme())) {
+      if (Config.FILE_PROVIDER_AUTHORITY.equals(parsed.getAuthority()) &&
+        parsed.getPath() != null && parsed.getPath().matches("^/ringtones/(?!\\.\\.)[^/]+$")) {
+        return parsed.toString().equals(uri.toString()) ? uri : parsed;
       }
-      String filePath = U.tryResolveFilePath(uri);
+      String filePath = U.resolveSharedFilePath(parsed);
+      if (filePath == null) {
+        return null;
+      }
       boolean fileAccessible = false;
-      if (filePath != null && !filePath.equals(uri.toString())) {
+      if (!filePath.equals(parsed.toString()) && !filePath.startsWith("content://")) {
         try {
           File file = new File(filePath);
           if (file.exists() && file.length() > 0) {
@@ -989,16 +994,19 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
           if (outputFile.exists() && !outputFile.delete())
             return null;
         } else {
-          String name = U.getRingtoneName(uri, "other.ogg");
+          String name = U.getRingtoneName(parsed, "other.ogg");
           String fileExtension = U.getExtension(name);
           String fileName = fileExtension != null ? name.substring(0, name.length() - fileExtension.length() - 1) : name;
           outputFile = U.newFile(U.getRingtonesDir(), fileName, fileExtension);
         }
 
-        if ((fileAccessible && FileCopyUtils.copy(new File(filePath), outputFile)) || U.copyFile(UI.getAppContext(), uri, outputFile)) {
+        if ((fileAccessible && FileCopyUtils.copy(new File(filePath), outputFile)) || U.copyFile(UI.getAppContext(), parsed, outputFile)) {
           return FileProvider.getUriForFile(UI.getAppContext(), Config.FILE_PROVIDER_AUTHORITY, outputFile);
         }
       }
+      return null;
+    }
+    if (U.isInternalUri(parsed)) {
       return null;
     }
     return uri;
@@ -1442,6 +1450,17 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
       }
     }
     return true;
+  }
+
+  public boolean isRingerSilent () {
+    if (audioManager() != null) {
+      try {
+        return audioManager().getRingerMode() == AudioManager.RINGER_MODE_SILENT;
+      } catch (Throwable t) {
+        Log.w(t);
+      }
+    }
+    return false;
   }
 
   public int getCallVibrateMode (long chatId) {

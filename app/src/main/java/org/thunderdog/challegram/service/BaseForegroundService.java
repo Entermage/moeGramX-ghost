@@ -327,13 +327,20 @@ public abstract class BaseForegroundService extends Service {
     intent.putExtra(EXTRA_ACCOUNT_ID, accountId);
     if (after != null) {
       String callbackId = keyOf(clazz, accountId, pushId);
-      addCallback(callbackId, after);
+      if (!addOrChainCallback(callbackId, after)) {
+        // A start of the same task is already on its way to onStartCommand; chain this caller
+        // without dispatching a duplicate start Intent.
+        TDLib.Tag.notifications(pushId, accountId, "Waiting for the pending start of this task");
+        return true;
+      }
       intent.putExtra(EXTRA_CALLBACK_ID, callbackId);
+      boolean dispatched = startForegroundService(context, intent, pushId, accountId);
+      if (!dispatched) {
+        invokeCallback(callbackId, false);
+      }
+      return dispatched;
     }
-    boolean dispatched = startForegroundService(context, intent, pushId, accountId);
-    if (!dispatched && after != null)
-      invokeCallback(keyOf(clazz, accountId, pushId), false);
-    return dispatched;
+    return startForegroundService(context, intent, pushId, accountId);
   }
 
   public static <T extends BaseForegroundService> boolean stopTask (
@@ -382,11 +389,18 @@ public abstract class BaseForegroundService extends Service {
   }
 
   private static final Map<String, RunnableBool> callbacks = new LinkedHashMap<>();
-  private static void addCallback (String key, RunnableBool callback) {
+  private static boolean addOrChainCallback (String key, RunnableBool callback) {
     synchronized (callbacks) {
-      if (callbacks.putIfAbsent(key, callback) != null) {
-        throw new IllegalStateException("Callback already present: " + key);
+      RunnableBool existing = callbacks.get(key);
+      if (existing == null) {
+        callbacks.put(key, callback);
+        return true;
       }
+      callbacks.put(key, ok -> {
+        existing.runWithBool(ok);
+        callback.runWithBool(ok);
+      });
+      return false;
     }
   }
 

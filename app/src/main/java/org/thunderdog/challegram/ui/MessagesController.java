@@ -3564,7 +3564,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
         } else {
           showActionDeleteChatButton();
         }
-      } else if (tdlib.isBotChat(chat) && chat.lastMessage == null) {
+      } else if (tdlib.isBotChat(chat) && (chat.lastMessage == null || botStartArgument != null)) {
         showActionBotButton();
       } else {
         CharSequence restrictionStatus = tdlib.getBasicMessageRestrictionText(chat);
@@ -6633,6 +6633,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
         Runnable after = () -> {
           if (!isDestroyed() && getChatId() == chatId) {
             tdlib.sendBotStartMessage(tdlib.chatUserId(chatId), chat.id, botStartArgument);
+            botStartArgument = null;
             hideActionButton();
           }
         };
@@ -8347,7 +8348,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   private void getCurrentLocation (final boolean destroyKeyboard, @Nullable GoogleApiClient client) {
     if (client != null && USE_GOOGLE_LOCATION) {
-      getCurrentLocationViaGoogleApiClient(destroyKeyboard, client);
+      getCurrentLocationViaGoogleApiClient(destroyKeyboard);
     } else {
       shareCurrentLocationViaManager(destroyKeyboard);
     }
@@ -8358,7 +8359,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
   private static final boolean USE_LAST_KNOWN_LOCATION = false;
 
   @SuppressWarnings("deprecation")
-  private void getCurrentLocationViaGoogleApiClient (final boolean destroyKeyboard, final @NonNull GoogleApiClient client) {
+  private void getCurrentLocationViaGoogleApiClient (final boolean destroyKeyboard) {
     final CancellableRunnable[] timeout = new CancellableRunnable[1];
     final boolean[] sent = new boolean[1];
     final LocationListener listener = location -> {
@@ -8378,20 +8379,15 @@ public class MessagesController extends ViewController<MessagesController.Argume
           } catch (Throwable t) {
             Log.w("Error removeLocationUpdates", t);
           }
-          Location location = null;
           try {
-            location = LocationServices.FusedLocationApi.getLastLocation(client);
-          } catch (SecurityException ignored) { }
-            catch (Throwable t) {
+            LocationServices.getFusedLocationProviderClient((Context) context())
+              .getLastLocation()
+              .addOnCompleteListener(task ->
+                shareLastLocation(destroyKeyboard, task.isSuccessful() ? task.getResult() : null)
+              );
+          } catch (Throwable t) {
             Log.w("getLastLocation error", t);
-          }
-          if (location == null && USE_LAST_KNOWN_LOCATION) {
-            location = U.getLastKnownLocation(context(), false);
-          }
-          if (location != null) {
-            shareCurrentLocation(destroyKeyboard, location);
-          } else {
-            getCustomCurrentLocation(destroyKeyboard, false, true);
+            shareLastLocation(destroyKeyboard, null);
           }
         }
       }
@@ -8407,6 +8403,17 @@ public class MessagesController extends ViewController<MessagesController.Argume
       Log.w("requestLocationUpdates error", t);
       sent[0] = true;
       shareCurrentLocationViaManager(destroyKeyboard);
+    }
+  }
+
+  private void shareLastLocation (boolean destroyKeyboard, @Nullable Location location) {
+    if (location == null && USE_LAST_KNOWN_LOCATION) {
+      location = U.getLastKnownLocation(context(), false);
+    }
+    if (location != null) {
+      shareCurrentLocation(destroyKeyboard, location);
+    } else {
+      getCustomCurrentLocation(destroyKeyboard, false, true);
     }
   }
 
@@ -10785,7 +10792,11 @@ public class MessagesController extends ViewController<MessagesController.Argume
       case Intents.ACTIVITY_RESULT_GALLERY_FILE: {
         final Uri path = data != null ? data.getData() : null;
         if (path == null) break;
-        String imagePath = U.tryResolveFilePath(path);
+        String imagePath = U.resolveSharedFilePath(path);
+        if (imagePath == null) {
+          UI.showToast(R.string.ShareContentUnsupported, Toast.LENGTH_SHORT);
+          break;
+        }
 
         if (inPreviewMode) {
           if (previewMode == PREVIEW_MODE_WALLPAPER) {
@@ -10811,7 +10822,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
         if (showSlowModeRestriction(mediaButton, null) || showRestriction(mediaButton, RightId.SEND_AUDIO)) {
           return;
         }
-        final String audioPath = U.tryResolveFilePath(path);
+        final String audioPath = U.resolveSharedFilePath(path);
         if (audioPath != null) {
           final long chatId = chat.id;
           final boolean disableNotification = obtainSilentMode();
@@ -10832,6 +10843,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
             tdlib.sendMessage(chatId, topicId, replyTo, sendOptions, inputMessageAudio);
           });
+        } else {
+          UI.showToast(R.string.ShareContentUnsupported, Toast.LENGTH_SHORT);
         }
         break;
       }
@@ -11151,12 +11164,23 @@ public class MessagesController extends ViewController<MessagesController.Argume
       topicId = editContext.getExistingMessage().topicId;
     } else {
       topicId = getMessageTopicId(reply);
-      if (topicId == null && reply != null) {
-        topicId = reply.message.message.topicId != null ?
-          reply.message.message.topicId :
-          tdlib.hasMessageThreads(reply.message.message.chatId) ?
-          new TdApi.MessageTopicThread(reply.message.message.id) :
-          null;
+      TdApi.MessageTopic replyTopicId = reply != null && reply.message.message.chatId == chat.id ?
+        reply.message.message.topicId :
+        null;
+      if (topicId == null && replyTopicId != null) {
+        switch (replyTopicId.getConstructor()) {
+          case TdApi.MessageTopicForum.CONSTRUCTOR:
+          case TdApi.MessageTopicDirectMessages.CONSTRUCTOR:
+            topicId = replyTopicId;
+            break;
+          // Other apps show typing of a thread only in the view of that thread
+          case TdApi.MessageTopicThread.CONSTRUCTOR:
+          case TdApi.MessageTopicSavedMessages.CONSTRUCTOR:
+            break;
+          default:
+            Td.assertMessageTopic_98b4a9a3();
+            throw Td.unsupported(replyTopicId);
+        }
       }
     }
     if (set) {

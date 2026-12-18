@@ -30,6 +30,7 @@ import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
+import android.text.style.CharacterStyle;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -95,6 +96,7 @@ import org.thunderdog.challegram.telegram.RightId;
 import org.thunderdog.challegram.telegram.Tdlib;
 import org.thunderdog.challegram.theme.ColorId;
 import org.thunderdog.challegram.theme.Theme;
+import org.thunderdog.challegram.theme.ThemeDelegate;
 import org.thunderdog.challegram.tool.Drawables;
 import org.thunderdog.challegram.tool.Fonts;
 import org.thunderdog.challegram.tool.Paints;
@@ -149,7 +151,6 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
 
   // TODO: get rid of chat-related logic inside of InputView
   private @Nullable MessagesController controller;
-  private boolean ignoreDraft;
 
   private String suffix = "", prefix = "", displaySuffix = "";
   private int prefixWidth, suffixWidth;
@@ -877,7 +878,7 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
     TextSelection selection = getTextSelection();
     if (controller != null) {
       inlineContext.onTextChanged(s, str, selection != null && selection.isEmpty() ? selection.start : -1);
-      controller.onInputTextChange(s, !ignoreDraft && byUserAction);
+      controller.onInputTextChange(s, byUserAction);
     } else if (inputListener != null) {
       if (inputListener.canSearchInline(InputView.this)) {
         inlineContext.onTextChanged(s, str, selection != null && selection.isEmpty() ? selection.start : -1);
@@ -1295,7 +1296,6 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
     String current = getInput().trim();
     controller.setInputVisible(true, current.length() > 0);
     if (!draft.equals(current)) {
-      ignoreDraft = true;
       setInput(draft, draft.length() > 0, false);
       controller.updateSendButton(draft.toString(), false);
     }
@@ -1308,11 +1308,43 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
   public void setInput (CharSequence text, boolean moveCursor, boolean byUserAction) {
     this.isSettingText = true;
     this.settingByUserAction = byUserAction;
-    setText(text);
-    if (moveCursor) {
-      setSelection(text != null ? text.length() : 0);
+    try {
+      setText(text);
+      if (text instanceof Spanned spanned) {
+        restoreSpans(spanned);
+        if (byUserAction && spanChangeListener != null) {
+          spanChangeListener.onSpansChanged(this);
+        }
+      }
+      if (moveCursor) {
+        setSelection(text != null ? text.length() : 0);
+      }
+    } finally {
+      this.isSettingText = false;
     }
-    this.isSettingText = false;
+  }
+
+  private void restoreSpans (Spanned text) {
+    // EmojiFilter cuts spans that go past an emoji, e.g. a quote, at its end
+    final Editable editable = getText();
+    if (editable == null || !TextUtils.equals(editable, text)) {
+      return;
+    }
+    boolean restoredQuote = false;
+    for (Object span : text.getSpans(0, text.length(), Object.class)) {
+      final int start = editable.getSpanStart(span);
+      final int end = editable.getSpanEnd(span);
+      final int textStart = text.getSpanStart(span);
+      final int textEnd = text.getSpanEnd(span);
+      if (start != -1 && (start != textStart || end != textEnd)) {
+        editable.setSpan(span, textStart, textEnd, text.getSpanFlags(span));
+        restoredQuote |= QuoteSpan.isQuoteSpan(span);
+      }
+    }
+    if (restoredQuote) {
+      invalidateQuotes(true);
+      resetFontMetricsCache();
+    }
   }
 
   public String getInput () {
@@ -1554,6 +1586,10 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
         } else {
           return false;
         }
+        Uri uri = Uri.parse(inputContentInfo.getContentUri().toString());
+        if (U.isInternalUri(uri)) {
+          return false;
+        }
 
         // read and display inputContentInfo asynchronously
         boolean needPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1 && (flags &
@@ -1565,7 +1601,6 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
             return false; // return false if failed
           }
         }
-        Uri uri = inputContentInfo.getContentUri();
         long timestamp = System.currentTimeMillis();
         MessagesController.ReplyInfo replyInfo = controller.obtainReplyTo();
         TdApi.InputMessageReplyTo replyTo = replyInfo != null ? replyInfo.toInputMessageReply() : null;
@@ -1671,7 +1706,7 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
         new ExternalEmojiFilter(),
         new CodePointCountFilter(maxCodePointCount),
         new EmojiFilter(this),
-        new CharacterStyleFilter(true),
+        newStyleFilter(),
         new FinalNewLineFilter(this)
       });
     } else {
@@ -1679,10 +1714,21 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
         new PreserveCustomEmojiFilter(),
         new ExternalEmojiFilter(),
         new EmojiFilter(this),
-        new CharacterStyleFilter(true),
+        newStyleFilter(),
         new FinalNewLineFilter(this)
       });
     }
+  }
+
+  private InputFilter newStyleFilter () {
+    return new CharacterStyleFilter(true) {
+      @Override
+      protected boolean shouldRemoveSpan (Spanned spanned, CharacterStyle span) {
+        // A message or a draft keeps its own links, the guard is for pastes
+        return super.shouldRemoveSpan(spanned, span) &&
+          !(isSettingText && TD.canConvertToEntityType(span));
+      }
+    };
   }
 
   public final void setNoPersonalizedLearning (boolean noPersonalizedLearning) {
@@ -1803,6 +1849,13 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
   private int lastText2Length;
   private int quoteUpdatesTries;
   private boolean[] quoteUpdateLayout;
+  private @Nullable ThemeDelegate forcedTheme;
+
+  public void setForcedTheme (@Nullable ThemeDelegate theme) {
+    this.forcedTheme = theme;
+    invalidateQuotes(true);
+    invalidate();
+  }
 
   public void invalidateQuotes(boolean force) {
     int newTextLength = (getLayout() == null || getLayout().getText() == null) ? 0 : getLayout().getText().length();
@@ -1816,6 +1869,11 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
       }
       quoteUpdateLayout[0] = false;
       quoteBlocks = QuoteSpan.updateQuoteBlocks(getLayout(), quoteBlocks, quoteUpdateLayout);
+      // Null while the constructor of TextView sets the text
+      final int blockCount = quoteBlocks != null ? quoteBlocks.size() : 0;
+      for (int i = 0; i < blockCount; i++) {
+        quoteBlocks.get(i).span.setColorTheme(forcedTheme);
+      }
       if (quoteUpdateLayout[0]) {
         resetFontMetricsCache();
       }

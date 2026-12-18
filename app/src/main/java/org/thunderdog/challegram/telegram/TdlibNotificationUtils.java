@@ -228,17 +228,36 @@ public class TdlibNotificationUtils {
     return bitmap;
   }
 
-  static PendingIntent newIntent (int accountId, long forLocalChatId, long specificMessageId) {
-    return newIntent(accountId, forLocalChatId, specificMessageId, 0);
+  @Nullable
+  static PendingIntent newActivityIntent (int requestCode, Intent intent, int flags) {
+    // MIUI and HyperOS throw when the app has too many of them
+    try {
+      return PendingIntent.getActivity(UI.getAppContext(), requestCode, intent, flags);
+    } catch (Throwable t) {
+      Log.e("Unable to create activity intent", t);
+      return null;
+    }
+  }
+
+  @Nullable
+  static PendingIntent newBroadcastIntent (int requestCode, Intent intent) {
+    int flags = Intents.mutabilityFlags(true);
+    try {
+      return PendingIntent.getBroadcast(UI.getAppContext(), requestCode, intent, flags);
+    } catch (Throwable t) {
+      Log.e("Unable to create broadcast intent", t);
+      return null;
+    }
   }
 
   /** XGram: {@code xgramForumTopicId}, the forum topic of the notification's messages (XgramForums#notificationTopicId), or 0. */
-  static PendingIntent newIntent (int accountId, long forLocalChatId, long specificMessageId, int xgramForumTopicId) {
-    Intent intent = forLocalChatId != 0 ? Intents.valueOfLocalChatId(accountId, forLocalChatId, specificMessageId) : Intents.valueOfMain(accountId);
+  @Nullable
+  static PendingIntent newIntent (int notificationId, int accountId, long forLocalChatId, long specificMessageId, int xgramForumTopicId) {
+    Intent intent = newCoreIntent(accountId, forLocalChatId, specificMessageId);
     if (forLocalChatId != 0 && xgramForumTopicId != 0) {
       intent.putExtra(moe.kirao.mgx.topics.XgramForums.EXTRA_NOTIFICATION_TOPIC_ID, xgramForumTopicId);
     }
-    return PendingIntent.getActivity(UI.getContext(), 0, intent, PendingIntent.FLAG_ONE_SHOT | Intents.mutabilityFlags(true));
+    return newActivityIntent(notificationId, intent, Intents.mutabilityFlags(true));
   }
 
   static Intent newCoreIntent (int accountId, long forLocalChatId, long specificMessageId) {

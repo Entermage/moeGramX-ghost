@@ -739,11 +739,23 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     }
   }
 
+  private static <T> void insertionSort (List<T> list, Comparator<? super T> comparator) {
+    for (int i = 1, size = list.size(); i < size; i++) {
+      T item = list.get(i);
+      int j = i - 1;
+      while (j >= 0 && comparator.compare(list.get(j), item) > 0) {
+        list.set(j + 1, list.get(j));
+        j--;
+      }
+      list.set(j + 1, item);
+    }
+  }
+
   @NonNull
   @Override
   public Iterator<TdlibAccount> iterator () {
     List<TdlibAccount> accounts = new ArrayList<>(this.accounts);
-    Collections.sort(accounts, (a, b) -> {
+    insertionSort(accounts, (a, b) -> {
       boolean aCurrent = a == currentAccount;
       boolean bCurrent = b == currentAccount;
       if (aCurrent != bCurrent) {
@@ -826,7 +838,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     if (accountsSorted.size() != activeAccounts.size() || accountsMod != accountsModCount) {
       accountsSorted.clear();
       accountsSorted.addAll(activeAccounts);
-      Collections.sort(accountsSorted, lastUsageComparator);
+      insertionSort(accountsSorted, lastUsageComparator);
       accountsMod = accountsModCount;
     }
     TdlibAccount account = account(accountId);

@@ -836,29 +836,25 @@ public class SettingsController extends ViewController<Void> implements
     });
   }
 
-  private void applyPersonalChannel (ListItem item, TdApi.Chat chat) {
-    TdApi.FormattedText preview = null;
-    String time = null;
-    if (chat.lastMessage != null) {
-      preview = ContentPreview.getChatListPreview(tdlib, chat.id, chat.lastMessage, false).buildFormattedText(false);
-      time = Lang.time(chat.lastMessage.date, TimeUnit.SECONDS);
-    }
-    item.setData(new Pair<>(new DoubleTextWrapper(tdlib, chat, false, false), preview));
-    item.setStringValue(time);
+  private void applyPersonalChannel (ListItem item, TdApi.Chat chat, TdApi.Message lastMessage) {
+    ContentPreview preview = ContentPreview.getChatListPreview(tdlib, chat.id, lastMessage, false);
+    item.setData(new Pair<>(new DoubleTextWrapper(tdlib, chat, false, false), preview.buildFormattedText(false)));
+    item.setStringValue(Lang.time(lastMessage.date, TimeUnit.SECONDS));
     item.setIntValue(tdlib.chatMemberCount(chat.id));
   }
 
   private void checkPersonalChannel () {
     TdApi.Chat chat = userFull != null && userFull.personalChatId != 0 ? tdlib.chat(userFull.personalChatId) : null;
+    TdApi.Message lastMessage = chat != null ? chat.lastMessage : null;
     int position = adapter.indexOfViewById(R.id.btn_personalChannel);
     boolean had = position != -1;
-    boolean has = chat != null;
+    boolean has = lastMessage != null;
     if (had != has) {
       if (has) {
         int peerIdIndex = adapter.indexOfViewById(R.id.btn_peer_id);
         int insertAt = peerIdIndex != -1 ? peerIdIndex : adapter.indexOfViewById(R.id.btn_username);
         ListItem item = new ListItem(ListItem.TYPE_CHAT_PROFILE, R.id.btn_personalChannel);
-        applyPersonalChannel(item, chat);
+        applyPersonalChannel(item, chat, lastMessage);
         adapter.addItems(insertAt,
           item,
           new ListItem(ListItem.TYPE_SEPARATOR)
@@ -867,7 +863,7 @@ public class SettingsController extends ViewController<Void> implements
         adapter.removeRange(position, 2);
       }
     } else if (has) {
-      applyPersonalChannel(adapter.getItems().get(position), chat);
+      applyPersonalChannel(adapter.getItems().get(position), chat, lastMessage);
       adapter.notifyItemChanged(position);
     }
   }

@@ -34,9 +34,89 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.WeakHashMap;
 
-final class ExternalShareUtils {
+public final class ExternalShareUtils {
+  private static final WeakHashMap<Context, Set<String>> OWN_AUTHORITIES_CACHE = new WeakHashMap<>();
+  private static final WeakHashMap<Context, SharePolicy> POLICY_CACHE = new WeakHashMap<>();
+
   private ExternalShareUtils () { }
+
+  private static Set<String> getCachedOwnAuthorities (Context context) {
+    synchronized (OWN_AUTHORITIES_CACHE) {
+      Set<String> cached = OWN_AUTHORITIES_CACHE.get(context);
+      if (cached != null) {
+        return cached;
+      }
+      Set<String> authorities = new HashSet<>();
+      try {
+        PackageManager pm = context.getPackageManager();
+        if (pm != null) {
+          PackageInfo info = pm.getPackageInfo(context.getPackageName(), PackageManager.GET_PROVIDERS);
+          if (info != null && info.providers != null) {
+            for (ProviderInfo provider : info.providers) {
+              if (provider.authority == null) continue;
+              for (String value : provider.authority.split(";")) {
+                if (!value.isEmpty()) authorities.add(value.toLowerCase(Locale.ROOT));
+              }
+            }
+          }
+        }
+      } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+        Log.w("Cannot list own providers; the package prefix still applies", e);
+      }
+      Set<String> unmodifiable = Collections.unmodifiableSet(authorities);
+      OWN_AUTHORITIES_CACHE.put(context, unmodifiable);
+      return unmodifiable;
+    }
+  }
+
+  private static SharePolicy getCachedPolicy (Context context) throws IOException {
+    synchronized (POLICY_CACHE) {
+      SharePolicy cached = POLICY_CACHE.get(context);
+      if (cached != null) {
+        return cached;
+      }
+    }
+    SharePolicy computed = SharePolicy.forContext(context);
+    synchronized (POLICY_CACHE) {
+      SharePolicy existing = POLICY_CACHE.get(context);
+      if (existing != null) {
+        return existing;
+      }
+      POLICY_CACHE.put(context, computed);
+      return computed;
+    }
+  }
+
+  public static boolean isOwnAppAuthority (Context context, @Nullable String authority) {
+    if (authority == null || authority.isEmpty()) {
+      return false;
+    }
+    String name = authority.substring(authority.lastIndexOf('@') + 1).toLowerCase(Locale.ROOT);
+    String pkg = context.getPackageName().toLowerCase(Locale.ROOT);
+    if (name.equals(pkg) || name.startsWith(pkg + ".")) {
+      return true;
+    }
+    return getCachedOwnAuthorities(context).contains(name);
+  }
+
+  public static boolean isPrivateAppPath (Context context, String canonicalPath) {
+    if (canonicalPath.startsWith("/proc/")) {
+      return true;
+    }
+    try {
+      SharePolicy policy = getCachedPolicy(context);
+      for (String privatePath : policy.privateDirectories) {
+        if (isPathWithinDirectory(canonicalPath, privatePath)) {
+          return true;
+        }
+      }
+      return false;
+    } catch (IOException e) {
+      return true;
+    }
+  }
 
   static boolean isLocalFileUri (@Nullable Uri uri) {
     return uri != null && ("content".equalsIgnoreCase(uri.getScheme()) || "file".equalsIgnoreCase(uri.getScheme()));
@@ -161,6 +241,9 @@ final class ExternalShareUtils {
       throw new IOException("Unsupported shared URI");
     }
     File file = new File(uri.getPath()).getCanonicalFile();
+    if (file.getPath().startsWith("/proc/")) {
+      throw new IOException("Shared path is private");
+    }
     for (String privatePath : policy.privateDirectories) {
       if (isPathWithinDirectory(file.getPath(), privatePath)) {
         throw new IOException("Shared path is private");

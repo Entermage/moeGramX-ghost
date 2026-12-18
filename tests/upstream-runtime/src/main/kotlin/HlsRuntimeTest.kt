@@ -1,7 +1,13 @@
 import android.net.Uri
 import android.os.Build
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.decoder.vp9.VpxLibrary
 import org.drinkless.tdlib.TdApi
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import tgx.player.OriginalVideoFailures
+import tgx.player.VideoDecoderSelector
+import tgx.player.VideoDecoderSupport
 import tgx.td.data.HlsPath
 import tgx.td.data.HlsVideo
 
@@ -71,5 +77,60 @@ fun main() {
     val data = HlsVideo(TdApi.Video(TdApi.File(1), 10), arrayOf(variant)).multivariantPlaylistData(true)
     expect(data.contains("BANDWIDTH=$expected,"), "nonzero bounded bandwidth for $size")
   }
+  // Hardware-claimed vs software-claimed vs SDK fallback selection (63ff6e6a + beeea77b)
+  Build.VERSION.SDK_INT = 35
+  val hwAvcOnly = VideoDecoderSupport { mime, w, h, hw ->
+    hw && mime == MimeTypes.VIDEO_H264 && w <= 1920 && h <= 1080
+  }
+  expect(hls.playableVideos(hwAvcOnly, true).map { it.codec } == listOf("h264"), "hardware-claimed filter")
+  expect(hls.multivariantPlaylistData(hwAvcOnly, true).contains("CODECS=\"avc1\""), "hardware playlist avc1")
+  expect(!hls.multivariantPlaylistData(hwAvcOnly, true).contains("CODECS=\"hvc1\""), "hardware playlist excludes non-hw")
+  expect(hls.canReplaceOriginal(hwAvcOnly, isConnectedOrUpdating = true), "canReplaceOriginal when connected and hw claims")
+  expect(!hls.canReplaceOriginal(hwAvcOnly, isConnectedOrUpdating = false), "cannot replace original when offline")
+  val swVp9Only = VideoDecoderSupport { mime, _, _, hw ->
+    !hw && mime == MimeTypes.VIDEO_VP9
+  }
+  expect(!hls.canReplaceOriginal(swVp9Only, isConnectedOrUpdating = true), "software-only does not replace original")
+  expect(hls.playableVideos(swVp9Only, true).map { it.codec } == listOf("vp9"), "software-claimed fallback")
+
+  // OriginalVideoFailures two-strike transient vs single-strike format error + LRU cap
+  val failures = OriginalVideoFailures()
+  failures.addSoftwareDecoder("")
+  expect(!failures.isRemembered(""), "empty uniqueId ignored")
+  failures.addSoftwareDecoder("vid-sw")
+  expect(!failures.isRemembered("vid-sw"), "first software decode not yet remembered")
+  failures.addSoftwareDecoder("vid-sw")
+  expect(failures.isRemembered("vid-sw"), "second software decode remembered")
+  failures.addDecoderError("vid-transient", PlaybackException.ERROR_CODE_DECODING_FAILED)
+  expect(!failures.isRemembered("vid-transient"), "first transient decoder error not remembered")
+  failures.addDecoderError("vid-transient", PlaybackException.ERROR_CODE_DECODING_FAILED)
+  expect(failures.isRemembered("vid-transient"), "second transient decoder error remembered")
+  failures.addDecoderError("vid-exceeds", PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES)
+  expect(failures.isRemembered("vid-exceeds"), "exceeds capabilities remembered immediately")
+  failures.addDecoderError("vid-unsupported", PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)
+  expect(failures.isRemembered("vid-unsupported"), "unsupported format remembered immediately")
+  for (idx in 0 until 70) {
+    failures.addDecoderError("cap-$idx", PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)
+  }
+  expect(!failures.isRemembered("vid-sw") && failures.isRemembered("cap-69"), "LRU bound evicts oldest")
+
+  // Real VideoDecoderSelector: tunneling query isolation, leaveOut fallback order, sound-only guard, clear
+  val c1 = MediaCodecInfo("c2.qti.avc.decoder", MimeTypes.VIDEO_H264)
+  val c2 = MediaCodecInfo("c2.android.avc.decoder", MimeTypes.VIDEO_H264)
+  val selector = VideoDecoderSelector { mime, _, tunneling ->
+    if (mime != MimeTypes.VIDEO_H264) emptyList()
+    else if (tunneling) listOf(c1)
+    else listOf(c1, c2)
+  }
+  expect(selector.getDecoderInfos(MimeTypes.VIDEO_H264, false, true) == listOf(c1), "tunneling query returns tunneling list")
+  expect(!selector.leaveOut(c1), "tunneling query did not overwrite normal decoder list")
+  expect(selector.getDecoderInfos(MimeTypes.VIDEO_H264, false, false) == listOf(c1, c2), "initial normal decoder list")
+  expect(selector.leaveOut(c1), "leaveOut succeeds when next decoder exists")
+  expect(selector.getDecoderInfos(MimeTypes.VIDEO_H264, false, false) == listOf(c2), "failed hardware decoder left out")
+  expect(!selector.leaveOut(c2), "cannot leave out the last remaining decoder")
+  expect(selector.getDecoderInfos(MimeTypes.VIDEO_H264, false, false) == listOf(c2), "last decoder retained so video is not sound-only")
+  selector.clear()
+  expect(selector.getDecoderInfos(MimeTypes.VIDEO_H264, false, false) == listOf(c1, c2), "clear restores all decoders")
+
   println("HLS production checks passed: $checks (real Media3 MIME/Android Uri, not media decoding)")
 }

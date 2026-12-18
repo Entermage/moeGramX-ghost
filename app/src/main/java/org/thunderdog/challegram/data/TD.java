@@ -1568,7 +1568,8 @@ public class TD {
     }
     if (out != null) {
       try {
-        String fileName = Uri.parse(path).getLastPathSegment();
+        // Not by Uri, which ends a name of a local file at "#" or "?"
+        String fileName = U.getFileName(path);
         out.title = fileName;
         if (StringUtils.isEmpty(out.mimeType)) {
           String mimeType = TGMimeType.mimeTypeForExtension(U.getExtension(fileName));
@@ -5087,6 +5088,19 @@ public class TD {
     return toDateUri(dateTime.unixTime);
   }
 
+  private static final class DateTimeSpan extends URLSpan {
+    private final TdApi.TextEntityTypeDateTime dateTime;
+
+    DateTimeSpan (TdApi.TextEntityTypeDateTime dateTime) {
+      super(toUri(dateTime).toString());
+      this.dateTime = dateTime;
+    }
+  }
+
+  public static boolean isDateTimeSpan (Object span) {
+    return span instanceof DateTimeSpan;
+  }
+
   public static Object toSpan (TdApi.TextEntityType type, @TextEntityOption int options) {
     boolean allowInternal = BitwiseUtils.hasFlag(options, TextEntityOption.ALLOW_INTERNAL);
     boolean forceDisableAnimations = BitwiseUtils.hasFlag(options, TextEntityOption.DISABLE_ANIMATIONS);
@@ -5104,7 +5118,7 @@ public class TD {
       case TdApi.TextEntityTypeTextUrl.CONSTRUCTOR:
         return new URLSpan(((TdApi.TextEntityTypeTextUrl) type).url);
       case TdApi.TextEntityTypeDateTime.CONSTRUCTOR:
-        return new URLSpan(toUri((TdApi.TextEntityTypeDateTime) type).toString());
+        return new DateTimeSpan((TdApi.TextEntityTypeDateTime) type);
       case TdApi.TextEntityTypeStrikethrough.CONSTRUCTOR:
         return new StrikethroughSpan();
       case TdApi.TextEntityTypeUnderline.CONSTRUCTOR:
@@ -5201,6 +5215,12 @@ public class TD {
     }
     if (span instanceof CustomTypefaceSpan)
       return new TdApi.TextEntityType[] {((CustomTypefaceSpan) span).getTextEntityType()};
+    if (span instanceof DateTimeSpan dateTimeSpan) {
+      final TdApi.TextEntityTypeDateTime dateTime = dateTimeSpan.dateTime;
+      return new TdApi.TextEntityType[] {
+        new TdApi.TextEntityTypeDateTime(dateTime.unixTime, dateTime.formattingType)
+      };
+    }
     if (span instanceof URLSpan) {
       String url = ((URLSpan) span).getURL();
       if (!Strings.isValidLink(url))
@@ -5303,6 +5323,9 @@ public class TD {
       CustomTypefaceSpan customTypefaceSpan = (CustomTypefaceSpan) span;
       return new CustomTypefaceSpan(customTypefaceSpan);
     }
+    if (span instanceof DateTimeSpan dateTimeSpan) {
+      return new DateTimeSpan(dateTimeSpan.dateTime);
+    }
     if (span instanceof URLSpan) {
       URLSpan urlSpan = (URLSpan) span;
       return new URLSpan(urlSpan.getURL());
@@ -5340,6 +5363,8 @@ public class TD {
     }
     if (span instanceof CustomTypefaceSpan)
       return ((CustomTypefaceSpan) span).getTextEntityType() != null;
+    if (span instanceof DateTimeSpan)
+      return true;
     if (span instanceof URLSpan)
       return Strings.isValidLink(((URLSpan) span).getURL());
     if (span instanceof StyleSpan) {

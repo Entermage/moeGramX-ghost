@@ -24,8 +24,8 @@ MESSAGE_METHODS = (
     'isFirstUnread', 'isBelowHeader', 'hasDate', 'isForward', 'compareTo',
 )
 ADAPTER_METHODS = (
-    'replaceItem', 'removeItem', 'addMessages', 'addMessageImpl', 'hasUnreadSeparator',
-    'getMessage', 'getMessageCount', 'getBottomMessage',
+    'replaceItem', 'removeItem', 'addMessages', 'addMessageImpl', 'hasMessageContainer',
+    'hasUnreadSeparator', 'getMessage', 'getMessageCount', 'getBottomMessage',
 )
 
 
@@ -168,6 +168,7 @@ class TGMessage implements Comparable<TGMessage> {
   Controller messagesController () { return new Controller(); }
   Library tdlib () { return tdlib; }
   long getId () { return msg.id; }
+  long getBiggestId () { return msg.id; }
   long getChatId () { return 1; }
   Object toMessageId () { return null; }
   boolean isDescendantOrSelf (long id) { return msg.id == id; }

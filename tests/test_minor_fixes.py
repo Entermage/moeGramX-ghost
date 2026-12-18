@@ -69,31 +69,70 @@ import org.thunderdog.challegram.util.FileCopyUtils;
 public class RingtoneHarness {
   @interface NonNull {} @interface Nullable {}
   static File ringtones;
+  @interface RequiresApi { int value() default 0; }
+  static class Build {
+    static class VERSION { static int SDK_INT = 35; }
+    static class VERSION_CODES { static final int N = 24; }
+  }
+  static class ApplicationInfo { String dataDir; }
+  static class Context {
+    final ApplicationInfo info = new ApplicationInfo();
+    File deDir;
+    ApplicationInfo getApplicationInfo () { return info; }
+    String getPackageName () { return "com.ayx.mgx"; }
+    Context createDeviceProtectedStorageContext () { return this; }
+    File getDataDir () { return deDir; }
+  }
   static class Uri {
     final String value; Uri (String v) { value = v; }
-    String getScheme () { return value.substring(0, value.indexOf(':')); }
-    String getAuthority () { String rest = value.substring(value.indexOf("//") + 2); return rest.substring(0, rest.indexOf('/')); }
-    String getPath () { String rest = value.substring(value.indexOf("//") + 2); return rest.substring(rest.indexOf('/')); }
+    static Uri parse (String v) { return new Uri(v); }
+    String getScheme () { int i = value.indexOf(':'); return i >= 0 ? value.substring(0, i) : null; }
+    String getAuthority () { int i = value.indexOf("//"); if (i < 0) return null; String rest = value.substring(i + 2); int s = rest.indexOf('/'); return s >= 0 ? rest.substring(0, s) : rest; }
+    String getPath () { int i = value.indexOf("//"); if (i < 0) return value; String rest = value.substring(i + 2); int s = rest.indexOf('/'); return s >= 0 ? rest.substring(s) : ""; }
     @Override public String toString () { return value; }
   }
-  static class android { static class provider { static class Settings { static class System {
-    static final Uri DEFAULT_RINGTONE_URI = new Uri("content://settings/system/ringtone"), DEFAULT_NOTIFICATION_URI = new Uri("content://settings/system/notification_sound"); } } } }
+  static class android {
+    static class provider { static class Settings { static class System {
+      static final Uri DEFAULT_RINGTONE_URI = new Uri("content://settings/system/ringtone"), DEFAULT_NOTIFICATION_URI = new Uri("content://settings/system/notification_sound"); } } }
+    static class icu { static class text { static class Normalizer2 {
+      static Normalizer2 getNFKCCasefoldInstance () { return new Normalizer2(); }
+      String normalize (String s) { return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC).toLowerCase(Locale.ROOT); }
+    } } }
+  }
   static class Config { static final String FILE_PROVIDER_AUTHORITY = "com.ayx.mgx.provider"; }
   static class StringUtils { static boolean isEmpty (CharSequence s) { return s == null || s.length() == 0; } }
-  static class UI { static Object getAppContext () { return null; } }
-  static class FileProvider { static Uri getUriForFile (Object c, String authority, File f) { return new Uri("content://" + authority + "/ringtones/" + f.getName()); } }
+  static final Context appContext = new Context();
+  static class UI { static Context getAppContext () { return appContext; } }
+  static class ExternalShareUtils {
+    static boolean isOwnAppAuthority (Context c, String a) {
+      String name = a.substring(a.lastIndexOf('@') + 1).toLowerCase(Locale.ROOT);
+      return name.equals("com.ayx.mgx") || name.startsWith("com.ayx.mgx.");
+    }
+    static boolean isPrivateAppPath (Context c, String p) { return false; }
+  }
+  static class FileProvider {
+    static Uri getUriForFile (Context c, String authority, File f) { return new Uri("content://" + authority + "/ringtones/" + f.getName()); }
+  }
   static class FileUtils { static boolean copy (File a, File b) { throw new AssertionError("ringtone import used the single-transfer copy"); } }
   static String sourcePath;
   static class U {
     static String tryResolveFilePath (Uri uri) { return sourcePath; }
     static File getRingtonesDir () { return ringtones; }
     static String getRingtoneName (Uri uri, String fallback) { return "tone.ogg"; }
-    static boolean copyFile (Object c, Uri uri, File out) { throw new AssertionError("provider copy is the fallback only"); }
+    static boolean copyFile (Context c, Uri uri, File out) { throw new AssertionError("provider copy is the fallback only"); }
     /* U_METHODS */
   }
   /* FIX_SOUND_URI */
   public static void main (String[] args) throws Exception {
     File tmp = new File(args[0]); ringtones = new File(tmp, "ringtones"); ringtones.mkdirs();
+    File ce = new File(tmp, "ce"); ce.mkdirs(); appContext.info.dataDir = ce.getCanonicalPath();
+    File de = new File(tmp, "de"); de.mkdirs(); appContext.deDir = de.getCanonicalFile();
+    File secret = new File(ce, "secret.ogg"); secret.createNewFile();
+    sourcePath = secret.getPath();
+    if (fixSoundUri(new Uri("content://media/external/audio/media/8"), true, null) != null)
+      throw new AssertionError("internal CE file must not be imported as ringtone");
+    if (fixSoundUri(new Uri("content://com.ayx.mgx.provider/files/secret.ogg"), true, null) != null)
+      throw new AssertionError("non-ringtone own FileProvider path must be refused");
     File source = new File(tmp, "source.ogg");
     byte[] data = new byte[200_000]; new Random(5).nextBytes(data);
     try (FileOutputStream out = new FileOutputStream(source)) { out.write(data); }
@@ -174,7 +213,14 @@ class MinorFixesTest(unittest.TestCase):
         u = (SRC / "U.java").read_text(encoding="utf-8")
         u_methods = "\n".join(method(u, s) for s in ("public static String getExtension (String path)",
                                                      "public static String getFileName (String path)",
-                                                     "public static File newFile (File parent, String fileName, String extension)"))
+                                                     "public static File newFile (File parent, String fileName, String extension)",
+                                                     "public static @Nullable String resolveSharedFilePath (Uri uri)",
+                                                     "public static boolean isInternalUri (@Nullable Uri uri)",
+                                                     "public static boolean isInternalPath (@Nullable String path)",
+                                                     "private static @Nullable String getDeviceProtectedDataDirPath (Context context)",
+                                                     "private static String foldName (String name)",
+                                                     "public static @Nullable String getCanonicalPath (String path)",
+                                                     "private static boolean isInsideDir (String path, @Nullable String dir)"))
         source = RINGTONE.replace("/* U_METHODS */", u_methods).replace(
             "/* FIX_SOUND_URI */", method(text, "public static Uri fixSoundUri (@NonNull Uri uri, boolean allowCopy, @Nullable String forceFileName)"))
         return run_java({"RingtoneHarness.java": source,

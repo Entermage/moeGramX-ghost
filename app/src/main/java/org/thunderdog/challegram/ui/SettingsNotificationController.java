@@ -581,7 +581,13 @@ public class SettingsNotificationController extends RecyclerViewController<Setti
 
   private static ArrayList<RingtoneItem> getRingtones (Context context, int type, @Nullable String customDefaultRingtoneUri) {
     ArrayList<RingtoneItem> ringtoneItems = new ArrayList<>();
-    Uri defaultRingtoneUri = RingtoneManager.getActualDefaultRingtoneUri(context, type);
+    Uri defaultRingtoneUri;
+    try {
+      defaultRingtoneUri = RingtoneManager.getActualDefaultRingtoneUri(context, type);
+    } catch (SecurityException e) {
+      Log.w("Unable to get the default ringtone", e);
+      defaultRingtoneUri = null;
+    }
 
     Cursor cursor = null;
     try {

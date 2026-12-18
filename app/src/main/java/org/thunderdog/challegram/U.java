@@ -80,6 +80,7 @@ import android.widget.Toast;
 import androidx.annotation.CheckResult;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.core.os.EnvironmentCompat;
 import androidx.exifinterface.media.ExifInterface;
 import androidx.media3.common.C;
@@ -104,6 +105,7 @@ import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory;
 import androidx.media3.exoplayer.hls.HlsExtractorFactory;
 import androidx.media3.exoplayer.hls.HlsMediaChunkExtractor;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
@@ -133,6 +135,7 @@ import org.thunderdog.challegram.telegram.Tdlib;
 import org.thunderdog.challegram.telegram.TdlibDataSource;
 import org.thunderdog.challegram.telegram.TdlibDelegate;
 import org.thunderdog.challegram.telegram.TdlibFilesManager;
+import org.thunderdog.challegram.ui.ExternalShareUtils;
 import org.thunderdog.challegram.telegram.TdlibNotificationChannelGroup;
 import org.thunderdog.challegram.telegram.TdlibNotificationManager;
 import org.thunderdog.challegram.tool.Fonts;
@@ -159,6 +162,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.lang.ref.SoftReference;
+import java.lang.reflect.Method;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
@@ -200,6 +204,7 @@ import okio.BufferedSource;
 import okio.Okio;
 import okio.Sink;
 import okio.Source;
+import tgx.player.VideoDecoders;
 import tgx.td.Td;
 import tgx.td.data.HlsPath;
 import tgx.td.data.HlsVideo;
@@ -219,8 +224,14 @@ public class U {
     return 0;
   }
 
+  private static final long MAX_GZIP_CONTENT_SIZE = 16 * 1024 * 1024;
+
   public static String gzipFileToString (String path) {
     try (BufferedSource buffer = Okio.buffer(Okio.source(new GZIPInputStream(new FileInputStream(path))))) {
+      if (buffer.request(MAX_GZIP_CONTENT_SIZE + 1)) {
+        Log.w(Log.TAG_GIF_LOADER, "Unpacked gzip is too large, path: %s", path);
+        return null;
+      }
       return buffer.readString(StringUtils.UTF_8);
     } catch (Throwable t) {
       Log.w(Log.TAG_GIF_LOADER, "Cannot decode gzip, path: %s", t, path);
@@ -697,13 +708,24 @@ public class U {
   }
 
   public static ExoPlayer newExoPlayer (Context context, boolean preferExtensions) {
+    return newExoPlayer(context, preferExtensions, MediaCodecSelector.DEFAULT);
+  }
+
+  public static ExoPlayer newExoPlayer (
+    Context context,
+    boolean preferExtensions,
+    MediaCodecSelector decoderSelector
+  ) {
     // new AdaptiveVideoTrackSelection.Factory(new DefaultBandwidthMeter())
     // DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
     // DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
     final int extensionMode = preferExtensions || org.thunderdog.challegram.unsorted.Settings.instance().getNewSetting(org.thunderdog.challegram.unsorted.Settings.SETTING_FLAG_FORCE_EXO_PLAYER_EXTENSIONS) ?
       DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER :
       DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON;
-    final RenderersFactory renderersFactory = new DefaultRenderersFactory(context).setExtensionRendererMode(extensionMode);
+    final RenderersFactory renderersFactory = new DefaultRenderersFactory(context)
+      .setExtensionRendererMode(extensionMode)
+      .setEnableDecoderFallback(true)
+      .setMediaCodecSelector(decoderSelector);
     final MediaSource.Factory mediaSourceFactory = new DefaultMediaSourceFactory(context, new DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true));
     final AnalyticsCollector analyticsCollector;
     if (Log.getLogLevel() > Log.LEVEL_ASSERT) {
@@ -788,6 +810,7 @@ public class U {
       public DataSource redirectDataSource (Uri uri) {
         if (uri.equals(manifestUri)) {
           String playlistData = hlsVideo.multivariantPlaylistData(
+            VideoDecoders.getVideoDecoderSupport(),
             BuildConfig.DEBUG
           );
           return new ByteArrayDataSource(playlistData.getBytes());
@@ -1230,7 +1253,7 @@ public class U {
 
           result = getDataColumn(UI.getContext(), contentUri, selection, selectionArgs);
         }
-      } else if ("content".equalsIgnoreCase(uri.getScheme())) {
+      } else if ("content".equalsIgnoreCase(uri.getScheme()) && "media".equalsIgnoreCase(uri.getAuthority())) {
         result = getDataColumn(UI.getContext(), uri, null, null);
       } else if ("file".equalsIgnoreCase(uri.getScheme())) {
         result = uri.getPath();
@@ -1284,13 +1307,33 @@ public class U {
     UI.showToast(R.string.NoAppToOpen, Toast.LENGTH_SHORT);
   }
 
+  private static Method hiddenDurationScale;
+  private static boolean noHiddenDurationScale;
+
   public static float getAnimationScale (Context context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       return ValueAnimator.getDurationScale();
     }
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && !noHiddenDurationScale) {
+      // Unlike the setting, it's 0 while battery saver of Android 5.0–7.1 turns animators off
+      try {
+        if (hiddenDurationScale == null) {
+          hiddenDurationScale = ValueAnimator.class.getMethod("getDurationScale");
+        }
+        return (Float) hiddenDurationScale.invoke(null);
+      } catch (Throwable t) {
+        noHiddenDurationScale = true;
+      }
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
       try {
         return Settings.Global.getFloat(context.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f);
+      } catch (Throwable ignored) { }
+    } else {
+      try {
+        @SuppressWarnings("deprecation")
+        String key = Settings.System.ANIMATOR_DURATION_SCALE;
+        return Settings.System.getFloat(context.getContentResolver(), key, 1.0f);
       } catch (Throwable ignored) { }
     }
     return 1.0f;
@@ -2927,10 +2970,104 @@ public class U {
     return pathString;
   }
 
-  public static boolean isInternalUri (Uri uri) {
-    String pathString = normalizeFilePath(uri.getPath());
-    File dir = UI.getAppContext().getFilesDir();
-    return !StringUtils.isEmpty(pathString) && pathString.startsWith(dir.getPath());
+  public static @Nullable String resolveSharedFilePath (Uri uri) {
+    if (uri == null) {
+      return null;
+    }
+    Uri parsed = Uri.parse(uri.toString());
+    if (isInternalUri(parsed)) {
+      return null;
+    }
+    String path = tryResolveFilePath(parsed);
+    if (StringUtils.isEmpty(path)) {
+      return null;
+    }
+    String lowerPath = path.toLowerCase(Locale.ROOT);
+    if (lowerPath.startsWith("content://")) {
+      return isInternalUri(Uri.parse(path)) ? null : path;
+    }
+    if (lowerPath.startsWith("http://") || lowerPath.startsWith("https://")) {
+      return path;
+    }
+    String canonicalPath = getCanonicalPath(path);
+    return canonicalPath == null || isInternalPath(canonicalPath) ? null : canonicalPath;
+  }
+
+  public static boolean isInternalUri (@Nullable Uri uri) {
+    if (uri == null) {
+      return false;
+    }
+    Uri parsed = Uri.parse(uri.toString());
+    String scheme = parsed.getScheme();
+    if ("content".equalsIgnoreCase(scheme)) {
+      String authority = parsed.getAuthority();
+      if (StringUtils.isEmpty(authority)) {
+        return true;
+      }
+      return ExternalShareUtils.isOwnAppAuthority(UI.getAppContext(), authority);
+    }
+    return isInternalPath(parsed.getPath());
+  }
+
+  public static boolean isInternalPath (@Nullable String path) {
+    if (StringUtils.isEmpty(path)) {
+      return false;
+    }
+    String canonicalPath = getCanonicalPath(path);
+    if (canonicalPath == null) {
+      return true;
+    }
+    Context context = UI.getAppContext();
+    if (canonicalPath.startsWith("/proc/") ||
+      isInsideDir(canonicalPath, context.getApplicationInfo().dataDir)) {
+      return true;
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      String deDir = getDeviceProtectedDataDirPath(context);
+      if (deDir == null || isInsideDir(canonicalPath, deDir)) {
+        return true;
+      }
+    }
+    // Shared storage folds case and invisible characters of names, e.g. a zero-width joiner
+    String pkg = context.getPackageName();
+    String foldedPath = foldName(canonicalPath + "/");
+    if (foldedPath.contains(foldName("/Android/data/" + pkg + "/")) ||
+      foldedPath.contains(foldName("/Android/media/" + pkg + "/")) ||
+      foldedPath.contains(foldName("/Android/obb/" + pkg + "/"))) {
+      return true;
+    }
+    return ExternalShareUtils.isPrivateAppPath(context, canonicalPath);
+  }
+
+  @RequiresApi(Build.VERSION_CODES.N)
+  private static @Nullable String getDeviceProtectedDataDirPath (Context context) {
+    try {
+      File dir = context.createDeviceProtectedStorageContext().getDataDir();
+      return dir != null ? dir.getPath() : null;
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
+  private static String foldName (String name) {
+    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N ?
+      android.icu.text.Normalizer2.getNFKCCasefoldInstance().normalize(name) :
+      name.toLowerCase(Locale.ROOT);
+  }
+
+  public static @Nullable String getCanonicalPath (String path) {
+    try {
+      return new File(path).getCanonicalPath();
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  private static boolean isInsideDir (String path, @Nullable String dir) {
+    String dirPath = StringUtils.isEmpty(dir) ? null : getCanonicalPath(dir);
+    return !StringUtils.isEmpty(dirPath) &&
+      path.regionMatches(true, 0, dirPath, 0, dirPath.length()) &&
+      (path.length() == dirPath.length() || path.charAt(dirPath.length()) == File.separatorChar);
   }
 
   public static byte[] decodeQuotedPrintable(final byte[] bytes) {

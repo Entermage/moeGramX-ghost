@@ -18,6 +18,9 @@ dependencies {
   implementation 'com.google.guava:guava:33.4.0-jre'
 }
 tasks.named('compileKotlin') {
+  source file('../../app/src/main/kotlin/tgx/player/VideoDecoderSupport.kt')
+  source file('../../app/src/main/kotlin/tgx/player/OriginalVideoFailures.kt')
+  source file('../../app/src/main/kotlin/tgx/player/VideoDecoderSelector.kt')
   source file('../../app/src/main/kotlin/tgx/td/data/HlsVideo.kt')
 }
 tasks.register('runChecks', JavaExec) {

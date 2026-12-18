@@ -85,6 +85,9 @@ public class CharacterStyleFilter implements InputFilter {
 
   private static boolean canConvertToTelegramEntity (Spanned spanned, CharacterStyle span) {
     if (TD.canConvertToEntityType(span)) {
+      if (TD.isDateTimeSpan(span)) {
+        return true;
+      }
       if (span instanceof URLSpan) {
         int start = spanned.getSpanStart(span);
         int end = spanned.getSpanEnd(span);
