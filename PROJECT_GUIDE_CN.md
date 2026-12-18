@@ -1,10 +1,16 @@
 # moeGramX Ghost 项目说明
 
+## 1838 升级分支
+
+`codex/upgrade-1838` 从 `codex/upgrade-1813` 分出，先合并 moeGramX 1837（`adcc1d8b`），再合并 Telegram X 1838（`ee82d33b`），1813 分支保持不变。合并后使用 TDLib wrapper `64f80719`（源码 `d18edaa`，1.8.71）、OpenSSL 3.5.10、Gradle 9.9.3、NDK `30.0.16248370`（原生 API 33）、SDK `android-37.2`，`latest` 变体的 minSdk 升为 33。Gradle 工具链要求 JDK 25，tlottie 需要 `version.properties` 中固定的 Rust 1.99.1（`scripts/setup-rust.sh` 安装，`local.properties` 的 `rust.dir` 指向 rustup 目录）。上游取消了按 ABI 拆分的变体，改用 `-Pabi=arm64-v8a` 选择 ABI。
+
+合并时的取舍：Passkey 改用上游实现，删除了 moe 自带的 Passkey 页面、工具类和重复资源；Web 代理沿用上游的提示窗，其它代理仍显示 moe 的国家和延迟信息；附件发送流程改用上游实现；前台服务、GIF 收藏键和发送锁沿用上游新行为。论坛话题代码已改用新 TDLib 接口：`GetForumTopics` 不按图标或开关状态过滤，`ToggleSupergroupIsForum` 的侧栏参数固定为 false，所以 moe 的话题模式菜单仍只有“合并消息／列表／标签”三种，不提供上游新增的侧栏模式。`patches/tdlib-ghost-mode.patch` 已对 `d18edaa` 重新生成，改动行与旧补丁一致，仅 `ForumTopicManager.cpp` 的 include 冲突需要手工合并。
+
 ## 当前 1813 分支的边界
 
 `codex/upgrade-1813` 是独立的 1813 依赖升级工作树，以 moeGramX 的 `79e4d5d2` / TGX `9312ace3` 完整上游代码为兼容基线，包含上游通知 tag、联系人同步服务、备份限制和 Baseline Profile 等关联改动。通知交接与 Google Maps SDK 配置修复均基于该工作树。1813 Release 从该分支的明确提交打标，仍与 `moe` 日常分支保持独立；通知、地图和既有回归检查的通过不代表全部上游功能都已完成兼容性验证。
 
-本工作树使用 TDLib wrapper `a032dcf1`（源码 `d1085f9c`）、Gradle 9.7.1、JDK 21、NDK `27.3.13750724`、SDK `android-37.2`。ARM64 使用 `c++_shared`；TDLib 和 OpenSSL 路径均增加 NDK 版本层。`patches/tdlib-ghost-mode.patch` 改为保留 3 行上下文的补丁，按函数重新移植到新 TDLib，不能把旧零上下文补丁直接套在新版本上。
+1813 分支使用 TDLib wrapper `a032dcf1`（源码 `d1085f9c`）、Gradle 9.7.1、JDK 21、NDK `27.3.13750724`、SDK `android-37.2`；1838 分支的版本见上节。ARM64 使用 `c++_shared`；TDLib 和 OpenSSL 路径均增加 NDK 版本层。`patches/tdlib-ghost-mode.patch` 改为保留 3 行上下文的补丁，按函数重新移植到新 TDLib，不能把旧零上下文补丁直接套在新版本上。
 
 ## Forum Topics 模块
 
@@ -371,22 +377,24 @@ Gradle 的 `AppConfigurationPlugin` / `AppConfigurationSource` 读取 `version.p
 
 `./gradlew -p tests/upstream-runtime runChecks` 编译生产 HLS 代码，使用项目实际版本的 Media3 MIME 解析器及 Android Uri；SDK 版本、TDLib 对象和 VP9 扩展可用性使用替身。覆盖别名、profile、API 门槛及码率边界，不验证真实 HLS 网络播放和硬件解码。
 
-推荐在 WSL/Linux 中使用 OpenJDK 21，并完整初始化 Git 子模块和 Git LFS：
+以下为 1838 分支的步骤。推荐在 WSL/Linux 中使用 OpenJDK 25（另装 OpenJDK 21 供测试工程使用），并完整初始化 Git 子模块和 Git LFS：
 
 ```bash
 ABIS=arm64-v8a scripts/setup.sh
 git -C tdlib/source/td apply --check ../../../patches/tdlib-ghost-mode.patch
 git -C tdlib/source/td apply ../../../patches/tdlib-ghost-mode.patch
 # 从 tdlib/source/td/example/android 生成宿主代码，再交叉编译 ARM64 libtdjni.so。
-# 使用 NDK 27、c++_shared、ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON。
-# OpenSSL: tdlib/openssl/27.3.13750724/arm64-v8a
-# 安装到 tdlib/src/main/libs/27.3.13750724/arm64-v8a/libtdjni.so 后再打包。
-./gradlew assembleLatestArm64Release
+# 使用 NDK 30、ANDROID_PLATFORM=android-33、c++_shared、-mbranch-protection=standard，
+# 并通过 CMAKE_PROJECT_TdAndroid_INCLUDE 引入 tdlib/source/tdlib-flags.cmake（PGO 与 LTO，
+# profile 解压自 tdlib/source/profiles/arm64-v8a.profdata.gz）。
+# OpenSSL: tdlib/openssl/30.0.16248370/android-33/arm64-v8a
+# 安装到 tdlib/src/main/libs/30.0.16248370/android-33/arm64-v8a/libtdjni.so 后再打包。
+./gradlew -Pabi=arm64-v8a :app:assembleLatestRelease
 ```
 
 原生编译使用 `-ffile-prefix-map` 将源码、生成目录及 Android 工具链路径映射为相对路径或通用路径，保留断言和日志中的源码位置，同时避免在 APK 中嵌入构建主机目录。应用 JNI 由 `app/jni/CMakeLists.txt` 设置；独立构建的 FFmpeg、libvpx 由对应 Gradle 任务设置；`scripts/ci-prepare-native.sh` 为 TDLib 设置相同映射。FFmpeg 的 `FFMPEG_CONFIGURATION` 和 libvpx 的 `vpx_codec_build_config()` 在编译前替换目录元数据，实际构建路径和功能开关不变。本地手动构建 TDLib 时也必须为 C/C++ 编译传入仓库和 NDK 的路径映射，含空格的路径需在 flags 内再加引号。发布前解包扫描整个 APK，不能只检查源码文档。
 
-arm64 release APK 输出到 `app/build/outputs/apk/latestArm64/release/`。编译成功只证明代码和资源可打包；涉及 Intent、推送、已读和 UI 的修改还应在实际 Android 设备上安装并完成端到端操作验证。
+arm64 release APK 输出到 `app/build/outputs/apk/latest/release/`（1813 分支为 `latestArm64/release/`）。Linked worktree 的 `.git` 是文件，`validateGitSetup` 已接受这种情况。编译成功只证明代码和资源可打包；涉及 Intent、推送、已读和 UI 的修改还应在实际 Android 设备上安装并完成端到端操作验证。
 
 `./gradlew -p tests/external-share-android runChecks` 在独立 JVM 工程中读取当前 Manifest，调用 Android 16 框架的 `IntentFilter.match`，并直接编译生产 `ExternalShareUtils` 检查 URI 提取、MIME 优先级、打开文件的媒体/文档路由和路径边界。首次运行下载 `android-all` 测试依赖，不加入 APK；少量应用工具依赖使用测试替身。它不验证真实 ContentProvider 授权、分享界面操作、TDLib 上传或收件结果，不能代替手机端到端测试。
 
@@ -412,15 +420,15 @@ APK 使用当前构建输出，覆盖安装显式使用 `install -r` 并核对�
 
 ### GitHub Actions 构建与交付
 
-日常修改提交推送到 `publish` 远端的 `moe` 分支（`Entermage/moeGramX-ghost`），1813 升级工作树单独推送到 `codex/upgrade-1813`，不将试验分支整体并入 `moe`。这两个明确分支通过 `Android ARM64` 工作流提供下载，不为每次测试创建 Release。工作流响应这两个分支的代码推送，也可在 Actions 页面手动运行；仅 Markdown 文档变化不会自动构建。任务条件只允许本仓库及这两个分支，不接受 PR 触发，不向 `origin` 上游提交 PR。
+日常修改提交推送到 `publish` 远端的 `moe` 分支（`Entermage/moeGramX-ghost`），1813 和 1838 升级工作树分别推送到 `codex/upgrade-1813`、`codex/upgrade-1838`，不将试验分支整体并入 `moe`。这两个明确分支通过 `Android ARM64` 工作流提供下载，不为每次测试创建 Release。工作流响应这两个分支的代码推送，也可在 Actions 页面手动运行；仅 Markdown 文档变化不会自动构建。任务条件只允许本仓库及这两个分支，不接受 PR 触发，不向 `origin` 上游提交 PR。
 
-CI 使用 Ubuntu x64 交叉编译 ARM64，安装 JDK 21，并通过 `ANDROID_HOME` 下的绝对路径调用 `sdkmanager`，不依赖 runner 的 `PATH` 包含 Android 命令；SDK、NDK、CMake 版本由 `version.properties` 指定。它以 `fetch-depth: 1` 递归检出固定源码和子模块，再以 `git fetch --no-tags --no-recurse-submodules --depth=1` 单独取得附件发送和媒体分享测试使用的固定 `BASELINE` 提交，供 `git show` 读取修复前的代码；缺少该提交时回归检查报错，不跳过旧行为对照。本地浅克隆运行这些测试前也需从本分支远端获取同一提交；修改测试的 `BASELINE` 时须同步工作流中的 SHA。随后取得 `openssl/<NDK>/arm64-v8a` 的 Git LFS 文件，运行外部分享、公开频道分页、可见未读与 HLS 的专用检查，再以 `python3 -m unittest discover -s tests -p 'test_*.py' -v` 运行 `tests/` 下全部 JVM／宿主回归（含 Topic、Shadow Ban、快照、分栏、通知、原生 ASan 及 Gradle 负向对照），然后将带上下文的 `patches/tdlib-ghost-mode.patch` 应用到原生 TDLib 并重建 `libtdjni.so`。补丁与源码差异必须完全匹配，不接受额外修改，也不会使用子模块附带的未打补丁库。Gradle 原生任务负责构建 libvpx、FFmpeg 及准备 Opus、AndroidX Media，CI 不再调用旧媒体 shell 构建脚本。Ghost TDLib 缓存按脚本、补丁、版本和子模块版本隔离，Gradle 只缓存下载依赖。CI 构建成功与否以对应运行记录为准；1813 Release 也可使用本地 WSL 从已提交源码构建并验证的正式签名 APK。
+CI 使用 Ubuntu x64 交叉编译 ARM64，1838 分支安装 JDK 25 并用 `scripts/setup-rust.sh` 安装固定版本的 Rust（1813 分支为 JDK 21），并通过 `ANDROID_HOME` 下的绝对路径调用 `sdkmanager`，不依赖 runner 的 `PATH` 包含 Android 命令；SDK、NDK、CMake 版本由 `version.properties` 指定。它以 `fetch-depth: 1` 递归检出固定源码和子模块，再以 `git fetch --no-tags --no-recurse-submodules --depth=1` 单独取得附件发送和媒体分享测试使用的固定 `BASELINE` 提交，供 `git show` 读取修复前的代码；缺少该提交时回归检查报错，不跳过旧行为对照。本地浅克隆运行这些测试前也需从本分支远端获取同一提交；修改测试的 `BASELINE` 时须同步工作流中的 SHA。随后取得 `openssl/<NDK>/android-33/arm64-v8a`（1813 分支为 `openssl/<NDK>/arm64-v8a`）的 Git LFS 文件，运行外部分享、公开频道分页、可见未读与 HLS 的专用检查，再以 `python3 -m unittest discover -s tests -p 'test_*.py' -v` 运行 `tests/` 下全部 JVM／宿主回归（含 Topic、Shadow Ban、快照、分栏、通知、原生 ASan 及 Gradle 负向对照），然后将带上下文的 `patches/tdlib-ghost-mode.patch` 应用到原生 TDLib 并重建 `libtdjni.so`。补丁与源码差异必须完全匹配，不接受额外修改，也不会使用子模块附带的未打补丁库。Gradle 原生任务负责构建 libvpx、FFmpeg 及准备 Opus、AndroidX Media，CI 不再调用旧媒体 shell 构建脚本。Ghost TDLib 缓存按脚本、补丁、版本和子模块版本隔离，Gradle 只缓存下载依赖。CI 构建成功与否以对应运行记录为准；1813 Release 也可使用本地 WSL 从已提交源码构建并验证的正式签名 APK。
 
 上游 `baseline-profile` 仅在 `-PgenerateBaselineProfile=true` 时参与生成，但预生成 profile 可随普通构建打包。它的 `SnapshotApplier` 和启动基准会执行 `pm clear`，不可在用户已登录的 AVD 上直接运行；本分支的 Ghost/过滤路径还未单独录制和测量，不能宣称启动收益。通知兼容代码使用账号与消息类别 tag 配合 ID，避免厂商通知覆盖问题；它不改变 FCM 送达条件，升级时旧无 tag 通知的迁移、多账号取消和前台服务并存仍需专门验证。
 
 工作流需要仓库 Actions Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`，以及 `TELEGRAM_API_ID`、`TELEGRAM_API_HASH`、`GOOGLE_MAPS_API_KEY`。签名步骤才向配置脚本提供这些值，脚本以私有文件权限在 runner 临时目录创建 keystore 和签名配置，并生成被 Git 忽略的 `local.properties`；构建结束无论成功失败均尝试清理。缺少必需 Secrets 时停止，不使用占位登录凭据或自动换成 debug 签名。不要输出 Secrets、上传签名目录，或把不可信代码加入可以读取这些 Secrets 的工作流。
 
-CI 构建 `assembleLatestArm64Release`，维持包名 `com.ayx.mgx`、应用名称 `moegramX` 和已有正式证书。上传前检查正式证书指纹、ARM64 ABI、非 debuggable 标志与 APK SHA-256。产物位于对应 Actions 运行页面的 Artifacts，直接保存 APK、不额外套 ZIP，保留 30 天；下载需要登录有仓库读取权限的 GitHub 账号，过期后可重新运行。运行摘要提供对应源码提交、文件校验和与下载链接。
+CI 在 1838 分支构建 `-Pabi=arm64-v8a assembleLatestRelease`（1813 分支为 `assembleLatestArm64Release`），维持包名 `com.ayx.mgx`、应用名称 `moegramX` 和已有正式证书。上传前检查正式证书指纹、ARM64 ABI、非 debuggable 标志与 APK SHA-256。产物位于对应 Actions 运行页面的 Artifacts，直接保存 APK、不额外套 ZIP，保留 30 天；下载需要登录有仓库读取权限的 GitHub 账号，过期后可重新运行。运行摘要提供对应源码提交、文件校验和与下载链接。
 
 只有用户要求发布稳定版本时才另建 GitHub Release，使用递增 `ghost.N` 标签、简洁标题和 APK 名称。每次发布前，以本次 APK 的实际构建提交对比上一版已发布的 Release 标签，填写简洁的中文更新列表。公开 Release 说明只列更新内容，不加入用户个人信息、设备和账号细节、聊天内容、本地路径或个人测试与排查过程；版本差异比对和详细验证证据留在内部资料，不放入公开更新说明。说明只列两个 Release 之间的实际变更，不能留空、用累计功能清单代替差异，或把旧功能标为本次新增；没有应用代码变化时应明确写出。用户确认测试通过的 CI APK 应原样发布，Release 标签对应 APK 的实际构建提交，不能为了补充说明而重新编译或混入未测试的功能修改。交付必须提供可下载链接，并区分用户测试反馈、自动检查和代理实际执行的设备测试。CI 成功、回归检查或签名验证都不等于手机端登录、推送、分享和 UI 的端到端测试。
 
