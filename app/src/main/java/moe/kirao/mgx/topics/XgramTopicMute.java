@@ -152,6 +152,12 @@ public final class XgramTopicMute {
     return settings != null && settings.pinned == ENABLED;
   }
 
+  /** Whether the message is in a forum topic whose settings have not been seen since the app started. Safe on any thread. */
+  public static boolean isTopicUnknown (Tdlib tdlib, @Nullable TdApi.Message message) {
+    return message != null && message.topicId instanceof TdApi.MessageTopicForum &&
+      !isKnown(tdlib, message.chatId, ((TdApi.MessageTopicForum) message.topicId).forumTopicId);
+  }
+
   public static void forgetAccount (int accountId) {
     settingsByTopic.keySet().removeIf(key -> key.startsWith(accountId + "_"));
     pending.removeIf(key -> key.startsWith(accountId + "_"));

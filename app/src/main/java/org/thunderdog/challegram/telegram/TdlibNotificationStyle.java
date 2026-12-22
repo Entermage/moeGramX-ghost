@@ -160,7 +160,11 @@ public class TdlibNotificationStyle implements TdlibNotificationStyleDelegate, F
         categories.put(group.getCategory(), 1);
       }
     }
-    hideExtraSummaryNotifications(manager, helper, categories);
+    // Only a full rebuild visits every category. After a rebuild of one chat, group or scope the other categories
+    // may still have notifications, and Android removes the whole group together with its summary.
+    if (scope == null && specificChatId == 0 && specificGroupId == 0) {
+      hideExtraSummaryNotifications(manager, helper, categories);
+    }
     if (categories.size() > 0) {
       for (int i = 0; i < categories.size(); i++) {
         int category = categories.keyAt(i);

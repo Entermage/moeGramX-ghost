@@ -20,11 +20,16 @@ public class NotificationCacheHarness {
       static final int CONSTRUCTOR=2; long messageId; Object senderId, content;
       NotificationTypeNewPushMessage(long id) { super(CONSTRUCTOR); messageId=id; senderId=7L; }
     }
-    static class Message { long id, chatId=123; Object senderId=7L, content; boolean topicMuted, topicPinsEnabled; Message(long i) { id=i; } }
+    static class Message { long id, chatId=123; Object senderId=7L, content; boolean topicMuted, topicPinsEnabled, topicUnknown; Message(long i) { id=i; } }
     static class FormattedText { TextEntity[] entities; }
     static class TextEntity { Type type; }
     static class User { boolean isContact=true; }
     static class Notification { int id; Type type; Notification(int i,Type t) { id=i; type=t; } }
+    static class NotificationGroup {
+      int id, totalCount; long chatId; NotificationGroupType type; Notification[] notifications;
+      NotificationGroup(int i,NotificationGroupType t,long c,int count,Notification... n) { id=i; type=t; chatId=c; totalCount=count; notifications=n; }
+    }
+    static class UpdateActiveNotifications { NotificationGroup[] groups; UpdateActiveNotifications(NotificationGroup... g) { groups=g; } }
     static class UpdateNotificationGroup {
       int notificationGroupId=4, totalCount; long chatId=123, notificationSoundId=0, notificationSettingsChatId=123;
       NotificationGroupType type=new NotificationGroupType();
@@ -52,6 +57,11 @@ public class NotificationCacheHarness {
       notificationGroupData.put(id,((long)hiddenId<<32)|(flags&0xffffffffL));
     }
   }
+  static class Settings {
+    static final Settings INSTANCE=new Settings();
+    static Settings instance() { return INSTANCE; }
+    boolean needNotificationAppVersionUpdate(int accountId) { return false; }
+  }
   static class Client {
     final List<Integer> removed=new ArrayList<>();
     void send(TdApi.RemoveNotification query,Object handler) { removed.add(query.id); }
@@ -59,6 +69,7 @@ public class NotificationCacheHarness {
   // Topic settings double; XgramTopicMute's own decision has a production-class suite (test_forum_notification).
   static class Mute {
     static boolean dropsNotification(Tdlib tdlib,TdApi.Message message,boolean mentionGroup) { return message.topicMuted && !mentionGroup; }
+    static boolean isTopicUnknown(Tdlib tdlib,TdApi.Message message) { return message.topicUnknown; }
     static boolean enablesPins(Tdlib tdlib,TdApi.Message message) { return message.topicPinsEnabled; }
   }
   static final Object PIN=new Object();
@@ -81,6 +92,10 @@ public class NotificationCacheHarness {
     TdlibSettings settings() { return settings; }
     boolean isUnauthorized() { return false; }
     TdApi.User chatUser(long id) { return new TdApi.User(); }
+    boolean pending;
+    Tdlib context() { return this; }
+    int id() { return 0; }
+    void setHavePendingNotifications(int accountId,boolean pending) { this.pending=pending; }
   }
   static class NotificationContext {
     TdApi.NotificationSettingsScope scope(TdApi.Chat chat) {
@@ -113,6 +128,12 @@ public class NotificationCacheHarness {
       Collections.sort(notifications);
       restoreData();
     }
+    TdlibNotificationGroup(Tdlib tdlib,TdApi.NotificationGroup raw) {
+      this.tdlib=tdlib; id=raw.id; chatId=raw.chatId; totalCount=raw.totalCount;
+      for(TdApi.Notification notification:raw.notifications) notifications.add(new TdlibNotification(tdlib,notification,this));
+      Collections.sort(notifications);
+      restoreData();
+    }
     int getId() { return id; }
     boolean needRemoveDismissedMessages() { return removeDismissed; }
     /* GROUP_METHODS */
@@ -121,7 +142,10 @@ public class NotificationCacheHarness {
     final Tdlib tdlib=new Tdlib(); final NotificationContext context=new NotificationContext();
     final ArrayList<TdlibNotification> notifications=new ArrayList<>();
     final Map<Integer,TdlibNotificationGroup> groups=new HashMap<>();
-    int hides, displays, alerts; final List<Integer> displayedIds=new ArrayList<>();
+    int hides, displays, alerts, rebuilds; boolean haveRebuilt;
+    void rebuild() { rebuilds++; }
+    void retainIcons() {}
+    final List<Integer> displayedIds=new ArrayList<>();
     boolean accept(TdApi.NotificationGroupType type) { return true; }
     /* DROP_METHOD */
     boolean allowNotificationPreview() { return true; }
@@ -312,6 +336,33 @@ public class NotificationCacheHarness {
     onlyPin.updateGroup(u);
     check(onlyPin.alerts==0 && onlyPin.displays==0,"a pin-only update in a muted group stays silent");
   }
+  static void restoredPins() {
+    Helper h=new Helper(); h.tdlib.scopeMuteFor=Integer.MAX_VALUE;
+    TdApi.NotificationGroupType mentions=new TdApi.NotificationGroupTypeMentions();
+    h.restoreState(new TdApi.UpdateActiveNotifications(
+      new TdApi.NotificationGroup(4,mentions,123,3,pinMessage(40,400),message(41,401),pinPush(42,402)),
+      new TdApi.NotificationGroup(5,mentions,123,1,pinMessage(43,403)),
+      new TdApi.NotificationGroup(6,new TdApi.NotificationGroupType(),55,1,pinMessage(44,404))));
+    check(h.tdlib.client.removed.equals(List.of(40,42,43)),"restored pins of a muted group are dropped");
+    check(h.groups.keySet().equals(Set.of(4,6)),"a group left without notifications is not restored");
+    check(h.groups.get(4).getTotalCount()==1 && h.groups.get(6).getTotalCount()==1,"dropped pins are not counted after a restart");
+    check(h.notifications.size()==2 && h.notifications.get(0).getId()==41 && h.notifications.get(1).getId()==44,"mentions and private pins are restored");
+    check(h.rebuilds==1 && h.tdlib.pending,"what is left is shown again");
+    TdApi.Notification topicPin=pinMessage(45,405); ((TdApi.NotificationTypeNewMessage) topicPin.type).message.topicUnknown=true;
+    Helper forum=new Helper(); forum.tdlib.scopeMuteFor=Integer.MAX_VALUE;
+    forum.restoreState(new TdApi.UpdateActiveNotifications(new TdApi.NotificationGroup(5,mentions,123,2,pinMessage(43,403),topicPin)));
+    check(forum.tdlib.client.removed.equals(List.of(43)) && forum.groups.get(5).getTotalCount()==1,"a restored pin of a topic that is not loaded yet stays");
+    Helper live=new Helper(); live.tdlib.scopeMuteFor=Integer.MAX_VALUE;
+    TdApi.UpdateNotificationGroup u=sounding(1,new TdApi.Notification[]{topicPin}); u.type=mentions;
+    live.updateGroup(u);
+    check(live.tdlib.client.removed.equals(List.of(45)) && live.displays==0,"a new pin of an unloaded topic in a muted group is still dropped");
+    Helper only=new Helper(); only.tdlib.scopeMuteFor=Integer.MAX_VALUE;
+    only.restoreState(new TdApi.UpdateActiveNotifications(new TdApi.NotificationGroup(5,mentions,123,1,pinMessage(43,403))));
+    check(only.rebuilds==0 && !only.tdlib.pending && only.groups.isEmpty(),"nothing is shown when only muted pins were stored");
+    Helper unmuted=new Helper();
+    unmuted.restoreState(new TdApi.UpdateActiveNotifications(new TdApi.NotificationGroup(5,mentions,123,1,pinMessage(43,403))));
+    check(unmuted.tdlib.client.removed.isEmpty() && unmuted.groups.get(5).getTotalCount()==1,"an unmuted group keeps its restored pins");
+  }
   static void unmutedGroupPins() {
     Helper[] cases={pinCase(Integer.MAX_VALUE,false,0,123),pinCase(0,true,0,123),pinCase(Integer.MAX_VALUE,true,0,55)};
     String[] names={"explicitly unmuted group","unmuted group","private chat"};
@@ -348,6 +399,7 @@ public class NotificationCacheHarness {
       case "pure-deletion": pureDeletion(); break;
       case "mentions-group": mentionsGroup(); break;
       case "muted-group-pins": mutedGroupPins(); break;
+      case "restored-pins": restoredPins(); break;
       case "unmuted-group-pins": unmutedGroupPins(); break;
       case "own-pin-settings": ownPinSettings(); break;
       default: throw new AssertionError("unknown scenario: "+args[0]);

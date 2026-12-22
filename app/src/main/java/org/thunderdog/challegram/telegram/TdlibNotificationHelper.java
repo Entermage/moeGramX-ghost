@@ -148,6 +148,11 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
     boolean needRebuild = false;
     for (TdApi.NotificationGroup rawGroup : update.groups) {
       if (accept(rawGroup.type)) {
+        // TDLib may still store pins from before their group was muted, or from before they were filtered.
+        // Without this they come back on every start.
+        final TdApi.Notification[] kept = withoutMutedGroupPins(rawGroup.chatId, rawGroup.id, rawGroup.notifications, true);
+        rawGroup.totalCount = Math.max(0, rawGroup.totalCount - (rawGroup.notifications.length - kept.length));
+        rawGroup.notifications = kept;
         TdlibNotificationGroup group = new TdlibNotificationGroup(tdlib, rawGroup);
         if (!group.isEmpty()) {
           groups.put(rawGroup.id, group);
@@ -211,6 +216,13 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
       moe.kirao.mgx.topics.XgramTopicMute.enablesPins(tdlib, ((TdApi.NotificationTypeNewMessage) notification.type).message);
   }
 
+  // Topic settings are loaded after the notifications are restored. Such a pin has been let through before,
+  // maybe because its topic enables pins, so it stays.
+  private boolean isTopicUnknown (TdApi.Notification notification) {
+    return notification.type instanceof TdApi.NotificationTypeNewMessage &&
+      moe.kirao.mgx.topics.XgramTopicMute.isTopicUnknown(tdlib, ((TdApi.NotificationTypeNewMessage) notification.type).message);
+  }
+
   private static boolean isPinnedNotification (TdApi.Notification notification) {
     switch (notification.type.getConstructor()) {
       case TdApi.NotificationTypeNewMessage.CONSTRUCTOR:
@@ -224,22 +236,26 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
   // TDLib treats a pin like a mention and checks the sender's mute state, so a pin in a
   // muted group (group master switch off, or the group muted by hand) still alerts.
   // Drop pins there. Mentions and replies keep notifying; explicitly unmuted groups and pin
-  // settings set on the chat or topic itself are respected. Returns how many were dropped.
-  private int dropMutedGroupPinNotifications (TdApi.UpdateNotificationGroup update) {
-    if (update.addedNotifications == null || update.addedNotifications.length == 0 || !dropsGroupPins(update.chatId)) return 0;
-    List<TdApi.Notification> kept = new ArrayList<>(update.addedNotifications.length);
-    for (TdApi.Notification notification : update.addedNotifications) {
-      if (isPinnedNotification(notification) && !topicEnablesPins(notification)) {
-        tdlib.client().send(new TdApi.RemoveNotification(update.notificationGroupId, notification.id), tdlib.silentHandler());
+  // settings set on the chat or topic itself are respected. Returns the notifications to keep.
+  private TdApi.Notification[] withoutMutedGroupPins (long chatId, int notificationGroupId, TdApi.Notification[] notifications, boolean restored) {
+    if (notifications.length == 0 || !dropsGroupPins(chatId)) return notifications;
+    List<TdApi.Notification> kept = new ArrayList<>(notifications.length);
+    for (TdApi.Notification notification : notifications) {
+      if (isPinnedNotification(notification) && !topicEnablesPins(notification) && !(restored && isTopicUnknown(notification))) {
+        tdlib.client().send(new TdApi.RemoveNotification(notificationGroupId, notification.id), tdlib.silentHandler());
       } else {
         kept.add(notification);
       }
     }
-    int dropped = update.addedNotifications.length - kept.size();
-    if (dropped > 0) {
-      update.addedNotifications = kept.toArray(new TdApi.Notification[0]);
-    }
-    return dropped;
+    return kept.size() == notifications.length ? notifications : kept.toArray(new TdApi.Notification[0]);
+  }
+
+  // Returns how many of the added notifications were dropped.
+  private int dropMutedGroupPinNotifications (TdApi.UpdateNotificationGroup update) {
+    if (update.addedNotifications == null) return 0;
+    final int addedCount = update.addedNotifications.length;
+    update.addedNotifications = withoutMutedGroupPins(update.chatId, update.notificationGroupId, update.addedNotifications, false);
+    return addedCount - update.addedNotifications.length;
   }
 
   public void updateGroup (TdApi.UpdateNotificationGroup update) {

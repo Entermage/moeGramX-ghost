@@ -29,9 +29,10 @@ def source_for(group=GROUP, helper=HELPER):
     ))
     helper_methods = "\n".join(block(helper, signature) for signature in (
         "public void updateGroup (", "private void onGroupChanged (",
-        "private boolean dropsGroupPins (", "private boolean topicEnablesPins (",
+        "private boolean dropsGroupPins (", "private boolean topicEnablesPins (", "private boolean isTopicUnknown (",
         "private static boolean isPinnedNotification (",
-        "private int dropMutedGroupPinNotifications (",
+        "private TdApi.Notification[] withoutMutedGroupPins (", "private int dropMutedGroupPinNotifications (",
+        "public void restoreState (",
     )).replace("moe.kirao.mgx.topics.XgramTopicMute", "Mute")
     drop_method = block(helper, "private int dropMutedTopicNotifications (").replace(
         "moe.kirao.mgx.topics.XgramTopicMute", "Mute")
@@ -94,6 +95,17 @@ class NotificationCacheTest(unittest.TestCase):
     def test_muted_group_drops_pins_but_keeps_mentions(self):
         self.run_case("muted-group-pins")
 
+    def test_restored_pins_of_a_muted_group_do_not_come_back(self):
+        self.run_case("restored-pins")
+
+    def test_negative_unfiltered_restore_shows_old_pins_again(self):
+        self.filter_negative("withoutMutedGroupPins(rawGroup.chatId, rawGroup.id, rawGroup.notifications, true);",
+                             "rawGroup.notifications;", "restored-pins", "restored pins of a muted group are dropped")
+
+    def test_negative_restore_that_ignores_unloaded_topics_drops_their_pins(self):
+        self.filter_negative(" && !(restored && isTopicUnknown(notification))", "", "restored-pins",
+                             "a restored pin of a topic that is not loaded yet stays")
+
     def test_unmuted_exception_and_private_chats_keep_pins(self):
         self.run_case("unmuted-group-pins")
 
@@ -102,7 +114,7 @@ class NotificationCacheTest(unittest.TestCase):
                              "muted-group-pins", "pins in a muted group are dropped")
 
     def test_negative_dropping_every_notification_silences_mentions(self):
-        self.filter_negative("if (isPinnedNotification(notification) && !topicEnablesPins(notification)) {", "if (true) {",
+        self.filter_negative("if (isPinnedNotification(notification) && !topicEnablesPins(notification) && !(restored && isTopicUnknown(notification))) {", "if (true) {",
                              "muted-group-pins", "pins in a muted group are dropped")
 
     def test_negative_ignoring_group_exceptions_drops_their_pins(self):
