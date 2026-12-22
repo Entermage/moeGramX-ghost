@@ -78,6 +78,66 @@ int main() {
         subprocess.run(["g++", "-std=c++17", "-o", str(binary), str(source)], check=True)
         subprocess.run([str(binary)], check=True)
 
+    def test_preview_reads_reactions_only_outside_ghost_mode(self):
+        method = block(self.native, "static bool is_moex_ghost_read_blocked(")
+        view = block(self.native, "Status MessagesManager::view_messages(")
+        flags = re.search(r"  bool is_dialog_history = .*?(?=  bool need_update_view_count)", view, re.S).group(0)
+        self.assertEqual(re.findall(r"if \((\w+) && remove_message_unread_(?:reactions|poll_votes)\(", view),
+                         ["need_read_reactions"] * 2)
+        harness = r'''
+#include <map>
+#include <string>
+#include <stdexcept>
+#include <iostream>
+struct OptionManager {
+  std::map<std::string,bool> flags;
+  bool get_option_boolean(const char *key) { return flags[key]; }
+};
+enum class DialogType { User, SecretChat, Chat, Channel, None };
+struct DialogId { DialogType type; bool broadcast=false; DialogType get_type() { return type; } };
+struct DialogManager { bool is_broadcast_channel(DialogId id) { return id.broadcast; } };
+struct Td { OptionManager *option_manager_; DialogManager *dialog_manager_; };
+enum class MessageSource { DialogHistory, MessageThreadHistory, ForumTopicHistory, MonoforumHistory,
+                           HistoryPreview, DialogList, Search, DialogEventLog, Other };
+#define UNREACHABLE() throw std::runtime_error("unreachable")
+__METHOD__
+bool reads_reactions(Td *td_, DialogId dialog_id, MessageSource source, bool force_read) {
+__FLAGS__
+  return need_read_reactions;
+}
+int main() {
+  OptionManager options;
+  DialogManager dialogs;
+  Td td{&options,&dialogs};
+  int count=0;
+  auto expect = [&](bool value, const char *what) { if (!value) throw std::runtime_error(what); count++; };
+  struct Scope { DialogId id; const char *key; };
+  for (auto scope : {Scope{{DialogType::User},"x_moex_ghost_read_private"}, Scope{{DialogType::Chat},"x_moex_ghost_read_groups"},
+                     Scope{{DialogType::Channel},"x_moex_ghost_read_groups"}, Scope{{DialogType::Channel,true},"x_moex_ghost_read_channels"}}) {
+    options.flags.clear();
+    expect(reads_reactions(&td,scope.id,MessageSource::HistoryPreview,false), "preview outside Ghost Mode follows TDLib");
+    options.flags[scope.key]=true;
+    expect(!reads_reactions(&td,scope.id,MessageSource::HistoryPreview,false), "preview in Ghost Mode read reactions");
+    expect(reads_reactions(&td,scope.id,MessageSource::DialogHistory,false), "opened chat must still read reactions");
+    expect(reads_reactions(&td,scope.id,MessageSource::ForumTopicHistory,false), "opened topic must still read reactions");
+    expect(!reads_reactions(&td,scope.id,MessageSource::Search,false), "search read reactions");
+  }
+  std::cout << "Preview reactions policy: " << count << " checks passed\n";
+}
+'''.replace("__METHOD__", method).replace("__FLAGS__", flags)
+        source = self.patched / "preview.cpp"
+        source.write_text(harness)
+        binary = self.patched / "preview"
+        subprocess.run(["g++", "-std=c++17", "-o", str(binary), str(source)], check=True)
+        subprocess.run([str(binary)], check=True)
+
+    def test_upload_progress_follows_the_ghost_actions_option(self):
+        # TDLib reports the progress of an upload on its own, past the check in sendChatAction
+        upload = block(self.native, "void MessagesManager::on_send_dialog_action_timeout(")
+        guard = upload.index('if (td_->option_manager_->get_option_boolean("x_moex_ghost_actions")) {')
+        self.assertLess(guard, upload.index("send_dialog_action("))
+        self.assertRegex(upload[guard:], r"^[^\n]*\n(?:\s*//[^\n]*\n)?\s*return;\n")
+
     def test_manual_token_is_exact_target_and_single_use(self):
         method = block(self.native, "static bool consume_moex_ghost_read_once(")
         harness = r'''

@@ -1748,7 +1748,6 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
         MessagesController.ReplyInfo replyInfo = controller.obtainReplyTo();
         TdApi.InputMessageReplyTo replyTo = replyInfo != null ? replyInfo.toInputMessageReply() : null;
         TdApi.MessageTopic topicId = controller.getMessageTopicId(replyInfo);
-        TdApi.MessageTopic openTopicId = controller.getMessageTopicId();
         boolean silent = controller.obtainSilentMode();
         boolean needMenu = controller.areScheduledOnly();
         // No slot behind the menu of scheduling: dismissed, it would hold what is sent after
@@ -1834,12 +1833,12 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
                 FileUtils.deleteFile(file);
                 return;
               }
-              U.toGalleryFile(file, false, galleryFile -> {
+              U.toGalleryFile(file, false, galleryFile -> afterNavigation(chatController, () -> {
                 if (galleryFile == null) {
                   FileUtils.deleteFile(file);
                   return;
                 }
-                if (!isChatOpen(chatController, chatId, openTopicId) ||
+                if (!isChatOpen(chatController, chatId) ||
                   chatController.showSlowModeRestriction(this, null) ||
                   chatController.showRestriction(this, RightId.SEND_PHOTOS)) {
                   ImageStrictCache.instance().forget(galleryFile);
@@ -1855,14 +1854,14 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
                     new MediaSpoilerSendDelegate() {
                       @Override
                       public boolean sendSelectedItems (View view, ArrayList<ImageFile> images, TdApi.MessageSendOptions options, boolean disableMarkdown, boolean asFiles, boolean showCaptionAboveMedia, boolean hasSpoiler) {
-                        return chatController.sendPhotosAndVideosCompressed(new ImageGalleryFile[] {galleryFile}, false, options, disableMarkdown, asFiles, showCaptionAboveMedia, hasSpoiler);
+                        return chatController.sendPhotosAndVideosCompressed(new ImageGalleryFile[] {galleryFile}, false, options, disableMarkdown, asFiles, showCaptionAboveMedia, hasSpoiler, replyInfo, topicId);
                       }
                     },
                     stack, chatController.areScheduledOnly()
                   ).setReceiverChatId(chatId)
                    .setFlag(MediaViewController.Args.FLAG_DELETE_FILE_ON_EXIT));
                 mediaViewController.open();
-              });
+              }));
               return;
             }
             TdApi.InputMessageContent sticker = null, photo = null;
@@ -1886,7 +1885,7 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
           }
 
           UI.post(() -> afterNavigation(chatController, () -> {
-            if (insertion.isCancelled || !isChatOpen(chatController, chatId, openTopicId)) {
+            if (insertion.isCancelled || !isChatOpen(chatController, chatId)) {
               cancel.run();
               return;
             }
@@ -1909,8 +1908,7 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
               // A GIF that can't be encoded goes as it is, after the GIFs before it
               tdlib.filegen().generateBeforeSending(keyboardGif, isSecretChat,
                 encoding -> UI.post(() -> afterNavigation(chatController, () -> {
-                  if (insertion.isCancelled ||
-                    !isChatOpen(chatController, chatId, openTopicId)) {
+                  if (insertion.isCancelled || !isChatOpen(chatController, chatId)) {
                     if (encoding != null) {
                       tdlib.filegen().discardGenerated(encoding.generated);
                     }
@@ -2007,12 +2005,12 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
     }
   }
 
-  private static boolean isChatOpen (MessagesController controller, long chatId,
-                                     @Nullable TdApi.MessageTopic topicId) {
-    // A closed chat keeps its controller for the next one: only the stack tells it's gone
+  private static boolean isChatOpen (MessagesController controller, long chatId) {
+    // A closed chat keeps its controller for the next one: only the stack tells it's gone.
+    // moe: forum tabs switch in place, so another topic doesn't drop what goes to the one it was inserted in
     NavigationStack stack = controller.context().navigation().getStack();
     return !controller.isDestroyed() && stack.indexOf(controller) != -1 &&
-      controller.compareChat(chatId, topicId);
+      controller.compareChat(chatId);
   }
 
   private static boolean isTransparentImage (Uri uri, int width, int height) {

@@ -153,7 +153,7 @@ index 9266693..97413bd 100644
    bool update_unread_mention_count(int32 count, bool is_relative);
  
 diff --git a/td/telegram/ForumTopicManager.cpp b/td/telegram/ForumTopicManager.cpp
-index 7864efa..820f107 100644
+index 7864efa..20ed24e 100644
 --- a/td/telegram/ForumTopicManager.cpp
 +++ b/td/telegram/ForumTopicManager.cpp
 @@ -27,6 +27,7 @@
@@ -164,7 +164,7 @@ index 7864efa..820f107 100644
  #include "td/telegram/StickersManager.h"
  #include "td/telegram/Td.h"
  #include "td/telegram/TdDb.h"
-@@ -637,20 +638,31 @@ void ForumTopicManager::edit_forum_topic(DialogId dialog_id, ForumTopicId forum_
+@@ -637,20 +638,35 @@ void ForumTopicManager::edit_forum_topic(DialogId dialog_id, ForumTopicId forum_
  }
  
  void ForumTopicManager::read_forum_topic_messages(DialogId dialog_id, ForumTopicId forum_topic_id,
@@ -193,13 +193,17 @@ index 7864efa..820f107 100644
      LOG(INFO) << "Send read topic history request in topic of " << forum_topic_id << " in " << dialog_id << " up to "
                << max_message_id;
 -    td_->create_handler<ReadForumTopicQuery>()->send(dialog_id, forum_topic_id, max_message_id);
-+    if (!td_->option_manager_->get_option_boolean("x_moex_ghost_read_groups")) {
++    // private chats with bots can have topics too
++    bool is_ghost_read = dialog_id.get_type() == DialogType::User
++                             ? td_->option_manager_->get_option_boolean("x_moex_ghost_read_private")
++                             : td_->option_manager_->get_option_boolean("x_moex_ghost_read_groups");
++    if (!is_ghost_read) {
 +      td_->create_handler<ReadForumTopicQuery>()->send(dialog_id, forum_topic_id, max_message_id);
 +    }
    }
    if (need_update) {
      on_forum_topic_changed(dialog_id, topic);
-@@ -673,7 +685,7 @@ void ForumTopicManager::on_update_forum_topic_unread(DialogId dialog_id, ForumTo
+@@ -673,7 +689,7 @@ void ForumTopicManager::on_update_forum_topic_unread(DialogId dialog_id, ForumTo
    if (topic->topic_->update_last_read_outbox_message_id(last_read_outbox_message_id)) {
      need_update = true;
    }
@@ -208,7 +212,7 @@ index 7864efa..820f107 100644
      need_update = true;
    }
    if (need_update) {
-@@ -1129,11 +1141,15 @@ void ForumTopicManager::on_delete_forum_topic(DialogId dialog_id, ForumTopicId f
+@@ -1129,11 +1145,15 @@ void ForumTopicManager::on_delete_forum_topic(DialogId dialog_id, ForumTopicId f
      dialog_topics->topics_.erase(forum_topic_id);
      dialog_topics->deleted_topic_ids_.insert(forum_topic_id);
    }
@@ -224,7 +228,7 @@ index 7864efa..820f107 100644
  
    auto message_thread_db = G()->td_db()->get_message_thread_db_async();
    if (message_thread_db == nullptr) {
-@@ -1258,7 +1274,13 @@ ForumTopicId ForumTopicManager::on_get_forum_topic_impl(DialogId dialog_id,
+@@ -1258,7 +1278,13 @@ ForumTopicId ForumTopicManager::on_get_forum_topic_impl(DialogId dialog_id,
          LOG(ERROR) << "Receive short forum topic";
          return ForumTopicId();
        }
@@ -239,7 +243,7 @@ index 7864efa..820f107 100644
          auto old_file_ids = get_topic_file_ids(topic);
          topic->topic_ = std::move(forum_topic_full);
          topic->need_save_to_database_ = true;  // TODO temporary
-@@ -1372,6 +1394,7 @@ ForumTopicManager::DialogTopics *ForumTopicManager::add_dialog_topics(DialogId d
+@@ -1372,6 +1398,7 @@ ForumTopicManager::DialogTopics *ForumTopicManager::add_dialog_topics(DialogId d
    auto *dialog_topics = dialog_topics_.get_pointer(dialog_id);
    if (dialog_topics == nullptr) {
      auto new_dialog_topics = make_unique<DialogTopics>();
@@ -247,7 +251,7 @@ index 7864efa..820f107 100644
      dialog_topics = new_dialog_topics.get();
      dialog_topics_.set(dialog_id, std::move(new_dialog_topics));
    }
-@@ -1389,6 +1412,16 @@ ForumTopicManager::Topic *ForumTopicManager::add_topic(DialogTopics *dialog_topi
+@@ -1389,6 +1416,16 @@ ForumTopicManager::Topic *ForumTopicManager::add_topic(DialogTopics *dialog_topi
        return nullptr;
      }
      auto new_topic = make_unique<Topic>();
@@ -264,7 +268,7 @@ index 7864efa..820f107 100644
      topic = new_topic.get();
      CHECK(forum_topic_id.is_valid());
      dialog_topics->topics_.set(forum_topic_id, std::move(new_topic));
-@@ -1483,6 +1516,15 @@ void ForumTopicManager::save_topic_to_database(DialogId dialog_id, const Topic *
+@@ -1483,6 +1520,15 @@ void ForumTopicManager::save_topic_to_database(DialogId dialog_id, const Topic *
    }
    topic->need_save_to_database_ = false;
  
@@ -453,7 +457,7 @@ index 58781b7..9b2bf29 100644
    static uint64 save_unpin_all_dialog_messages_on_server_log_event(DialogId dialog_id);
  
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
-index e9e5288..65b9bbc 100644
+index e9e5288..ee60289 100644
 --- a/td/telegram/MessagesManager.cpp
 +++ b/td/telegram/MessagesManager.cpp
 @@ -126,6 +126,7 @@
@@ -464,10 +468,30 @@ index e9e5288..65b9bbc 100644
  #include "td/utils/Slice.h"
  #include "td/utils/SliceBuilder.h"
  #include "td/utils/Time.h"
-@@ -16674,6 +16675,18 @@ Status MessagesManager::close_dialog(DialogId dialog_id) {
+@@ -16674,6 +16675,38 @@ Status MessagesManager::close_dialog(DialogId dialog_id) {
    return Status::OK();
  }
  
++static bool is_moex_ghost_read_blocked(Td *td, DialogId dialog_id) {
++  switch (dialog_id.get_type()) {
++    case DialogType::User:
++    case DialogType::SecretChat:
++      return td->option_manager_->get_option_boolean("x_moex_ghost_read_private");
++    case DialogType::Chat:
++      return td->option_manager_->get_option_boolean("x_moex_ghost_read_groups");
++    case DialogType::Channel:
++      if (td->dialog_manager_->is_broadcast_channel(dialog_id)) {
++        return td->option_manager_->get_option_boolean("x_moex_ghost_read_channels");
++      }
++      return td->option_manager_->get_option_boolean("x_moex_ghost_read_groups");
++    case DialogType::None:
++      return false;
++    default:
++      UNREACHABLE();
++      return false;
++  }
++}
++
 +static bool consume_moex_ghost_read_once(Td *td, int64 chat_id, int64 message_id) {
 +  if (chat_id == 0 || message_id <= 0) {
 +    return false;
@@ -483,7 +507,18 @@ index e9e5288..65b9bbc 100644
  Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> message_ids, MessageSource source,
                                        bool force_read) {
    CHECK(!td_->auth_manager_->is_bot());
-@@ -16953,8 +16966,9 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -16690,7 +16723,9 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+   bool is_dialog_history = source == MessageSource::DialogHistory || source == MessageSource::MessageThreadHistory ||
+                            source == MessageSource::ForumTopicHistory || source == MessageSource::MonoforumHistory;
+   bool need_read = force_read || is_dialog_history;
+-  bool need_read_reactions = need_read || source == MessageSource::HistoryPreview;
++  // A preview must leave no trace in Ghost Mode, unlike an opened chat
++  bool need_read_reactions = need_read || (source == MessageSource::HistoryPreview &&
++                                           !is_moex_ghost_read_blocked(td_, dialog_id));
+   bool need_update_view_count = is_dialog_history || source == MessageSource::HistoryPreview ||
+                                 source == MessageSource::DialogList || source == MessageSource::NewsFeed ||
+                                 source == MessageSource::Story || source == MessageSource::Other;
+@@ -16953,8 +16988,9 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
      }
    }
    if (!read_content_message_ids.empty()) {
@@ -494,7 +529,7 @@ index e9e5288..65b9bbc 100644
    }
    if (!read_reaction_message_ids.empty()) {
      td_->message_query_manager_->read_message_reactions_on_server(dialog_id, std::move(read_reaction_message_ids));
-@@ -16988,10 +17002,68 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -16988,10 +17024,68 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
      send_screenshot_taken_notification_message(d);
    }
  
@@ -563,7 +598,7 @@ index e9e5288..65b9bbc 100644
    if (source == MessageSource::MessageThreadHistory) {
      if (!top_thread_message_id.is_valid() || !max_message_id.is_valid()) {
        return Status::OK();
-@@ -17042,7 +17114,7 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -17042,7 +17136,7 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
        return Status::OK();
      }
  
@@ -572,34 +607,7 @@ index e9e5288..65b9bbc 100644
      return Status::OK();
    }
    if (source == MessageSource::MonoforumHistory) {
-@@ -17062,6 +17134,26 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
-   return Status::OK();
- }
- 
-+static bool is_moex_ghost_read_blocked(Td *td, DialogId dialog_id) {
-+  switch (dialog_id.get_type()) {
-+    case DialogType::User:
-+    case DialogType::SecretChat:
-+      return td->option_manager_->get_option_boolean("x_moex_ghost_read_private");
-+    case DialogType::Chat:
-+      return td->option_manager_->get_option_boolean("x_moex_ghost_read_groups");
-+    case DialogType::Channel:
-+      if (td->dialog_manager_->is_broadcast_channel(dialog_id)) {
-+        return td->option_manager_->get_option_boolean("x_moex_ghost_read_channels");
-+      }
-+      return td->option_manager_->get_option_boolean("x_moex_ghost_read_groups");
-+    case DialogType::None:
-+      return false;
-+    default:
-+      UNREACHABLE();
-+      return false;
-+  }
-+}
-+
- void MessagesManager::read_dialog_inbox(Dialog *d, MessageId max_message_id) {
-   if (max_message_id == MessageId()) {
-     return;
-@@ -17087,13 +17179,14 @@ void MessagesManager::read_dialog_inbox(Dialog *d, MessageId max_message_id) {
+@@ -17087,13 +17181,14 @@ void MessagesManager::read_dialog_inbox(Dialog *d, MessageId max_message_id) {
      }
    }
  
@@ -616,7 +624,7 @@ index e9e5288..65b9bbc 100644
      // call read_history_on_server after read_history_inbox to not have delay before request if all messages are read
      read_history_on_server(d, read_history_on_server_message_id);
    }
-@@ -17782,8 +17875,9 @@ class MessagesManager::ReadMessageThreadHistoryOnServerLogEvent {
+@@ -17782,8 +17877,9 @@ class MessagesManager::ReadMessageThreadHistoryOnServerLogEvent {
    }
  };
  
@@ -628,7 +636,7 @@ index e9e5288..65b9bbc 100644
      return;
    }
  
-@@ -17828,7 +17922,7 @@ void MessagesManager::read_history_on_server(Dialog *d, MessageId max_message_id
+@@ -17828,7 +17924,7 @@ void MessagesManager::read_history_on_server(Dialog *d, MessageId max_message_id
  
  void MessagesManager::read_message_thread_history_on_server(Dialog *d, MessageId top_thread_message_id,
                                                              MessageId max_message_id, MessageId last_message_id) {
@@ -637,7 +645,7 @@ index e9e5288..65b9bbc 100644
      return;
    }
  
-@@ -26666,18 +26760,23 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
+@@ -26666,18 +26762,23 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
    CHECK(m != nullptr);
    CHECK(m->message_id.is_valid());
  
@@ -672,7 +680,7 @@ index e9e5288..65b9bbc 100644
  
    CHECK(!m->notification_id.is_valid());
    if (is_message_notification_disabled(d, m)) {
-@@ -26811,13 +26910,15 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
+@@ -26811,13 +26912,15 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
      min_delay_ms = 1000;  // 1 second
    }
    auto ringtone_id = get_dialog_notification_ringtone_id(settings_dialog_id, settings_dialog);
@@ -690,7 +698,18 @@ index e9e5288..65b9bbc 100644
    return true;
  }
  
-@@ -33096,7 +33197,7 @@ void MessagesManager::force_create_dialog(DialogId dialog_id, const char *source
+@@ -29946,6 +30049,10 @@ void MessagesManager::on_send_dialog_action_timeout(DialogId dialog_id) {
+   if (action == DialogAction()) {
+     return;
+   }
++  if (td_->option_manager_->get_option_boolean("x_moex_ghost_actions")) {
++    // the upload progress is sent by TDLib itself and not through sendChatAction
++    return;
++  }
+   LOG(INFO) << "Send " << action << " in " << dialog_id;
+   td_->dialog_action_manager_->send_dialog_action(dialog_id, get_message_topic(dialog_id, m), {}, std::move(action),
+                                                   Promise<Unit>());
+@@ -33096,7 +33203,7 @@ void MessagesManager::force_create_dialog(DialogId dialog_id, const char *source
                send_closure_later(G()->notification_manager(), &NotificationManager::add_notification,
                                   notification_group_id, NotificationGroupType::SecretChat, dialog_id, date, dialog_id,
                                   false, ringtone_id, 0, notification_info->new_secret_chat_notification_id_,

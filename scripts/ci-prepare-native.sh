@@ -81,6 +81,8 @@ verify_tdjni() {
   for option in x_moex_ghost_read_private x_moex_ghost_read_groups x_moex_ghost_read_channels x_moex_ghost_read_once x_moex_ghost_online x_moex_ghost_actions x_moex_shadow_local_read; do
     grep -aqF "$option" "$library" || return 1
   done
+  # The paths of the build machine must not get into the APK
+  ! grep -aqF "$repo_root" "$library"
 }
 td_cache_valid() {
   [[ -f "$cache/td-input.sha256" && "$(< "$cache/td-input.sha256")" == "$input_hash" && -s "$cache/td-output.sha256" ]] || return 1
@@ -99,7 +101,7 @@ else
   mkdir -p "$td_build/flags/build/profiles"
   cp tdlib/source/tdlib-flags.cmake "$td_build/flags/tdlib-flags.cmake"
   gunzip -c tdlib/source/profiles/arm64-v8a.profdata.gz > "$td_build/flags/build/profiles/arm64-v8a.profdata"
-  td_flags="-ffile-prefix-map=$td_source/example/android/= -ffile-prefix-map=$repo_root/tdlib/openssl/=openssl/ -ffile-prefix-map=$ndk/=ndk/ -mbranch-protection=standard"
+  td_flags="-ffile-prefix-map=$td_source/= -ffile-prefix-map=$repo_root/tdlib/openssl/=openssl/ -ffile-prefix-map=$ndk/=ndk/ -mbranch-protection=standard"
   cmake -S "$td_source/example/android" -B "$td_build/arm64" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
     -DOPENSSL_ROOT_DIR="$openssl_root" \

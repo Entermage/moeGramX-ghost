@@ -1,10 +1,16 @@
 # moeGramX Ghost 项目说明
 
-## 1838 升级分支
+## 1838／1840 升级分支
 
-`codex/upgrade-1838` 从 `codex/upgrade-1813` 分出，先合并 moeGramX 1837（`adcc1d8b`），再合并 Telegram X 1838（`ee82d33b`），1813 分支保持不变。合并后使用 TDLib wrapper `64f80719`（源码 `d18edaa`，1.8.71）、OpenSSL 3.5.10、Gradle 9.9.3、NDK `30.0.16248370`（原生 API 33）、SDK `android-37.2`，`latest` 变体的 minSdk 升为 33。Gradle 工具链要求 JDK 25，tlottie 需要 `version.properties` 中固定的 Rust 1.99.1（`scripts/setup-rust.sh` 安装，`local.properties` 的 `rust.dir` 指向 rustup 目录）。上游取消了按 ABI 拆分的变体，改用 `-Pabi=arm64-v8a` 选择 ABI。
+`codex/upgrade-1838` 从 `codex/upgrade-1813` 分出，先合并 moeGramX 1837（`adcc1d8b`），再合并 Telegram X 1838（`ee82d33b`），之后合并 Telegram X 1840（`ec7971cf`，上游 beta）；1813 分支保持不变，分支名沿用 1838。当前使用 TDLib wrapper `2b4f90ae`（源码 `ba53e6a`，1.8.72）、OpenSSL 3.5.10、Gradle 9.9.4、NDK `30.0.16248370`（原生 API 33）、SDK `android-37.2`，`latest` 变体的 minSdk 升为 33。Gradle 工具链要求 JDK 25，tlottie 需要 `version.properties` 中固定的 Rust 1.99.1（`scripts/setup-rust.sh` 安装，`local.properties` 的 `rust.dir` 指向 rustup 目录）。上游取消了按 ABI 拆分的变体，改用 `-Pabi=arm64-v8a` 选择 ABI。
 
-合并时的取舍：Passkey 改用上游实现，删除了 moe 自带的 Passkey 页面、工具类和重复资源；Web 代理沿用上游的提示窗，其它代理仍显示 moe 的国家和延迟信息；附件发送流程改用上游实现；前台服务、GIF 收藏键和发送锁沿用上游新行为。论坛话题代码已改用新 TDLib 接口：`GetForumTopics` 不按图标或开关状态过滤，管理员的话题模式菜单有“合并消息／列表／标签／侧栏”四种，选侧栏时 `ToggleSupergroupIsForum` 设置 `has_forum_sidebar`，当前模式标签也能识别已是侧栏布局的群组；本应用的个人话题视图仍只有列表和标签，侧栏群组按列表显示。`patches/tdlib-ghost-mode.patch` 已对 `d18edaa` 重新生成，改动行与旧补丁一致，仅 `ForumTopicManager.cpp` 的 include 冲突需要手工合并。
+合并时的取舍：Passkey 改用上游实现，删除了 moe 自带的 Passkey 页面、工具类和重复资源；Web 代理沿用上游的提示窗，其它代理仍显示 moe 的国家和延迟信息；附件发送流程改用上游实现；前台服务、GIF 收藏键和发送锁沿用上游新行为。论坛话题代码已改用新 TDLib 接口：`GetForumTopics` 不按图标或开关状态过滤，管理员的话题模式菜单有“合并消息／列表／标签／侧栏”四种，选侧栏时 `ToggleSupergroupIsForum` 设置 `has_forum_sidebar`，当前模式标签也能识别已是侧栏布局的群组；本应用的个人话题视图仍只有列表和标签，侧栏群组按列表显示。`patches/tdlib-ghost-mode.patch` 已对 `ba53e6a` 重新生成，改动行与旧补丁一致；升级到 `d18edaa` 和 `ba53e6a` 时各只有一处 include 冲突（`ForumTopicManager.cpp`、`MessageQueryManager.cpp`）需要手工合并。
+
+合并 1840 时的取舍：键盘插入的贴纸、透明图片和 GIF 使用上游新的 `TdlibSendQueue`，普通照片仍先打开编辑页再发送，打开前释放队列位置和 URI 权限；“重复消息”与其它转发一样经过发送队列。回复预览先判断 Shadow Ban，再使用上游的聊天限制文字。前台服务通知改用 `TdlibNotificationUtils.newActivityIntent` 并保留点击动作。长按“添加账号”显示上游的调试选项，允许测试 DC 登录的开关仍然有效。VPN 下绕过代理的逻辑不变。
+
+键盘插入的内容按插入时的聊天、话题和回复发送：论坛标签在同一页面内切换时不丢弃（上游只核对话题，会丢掉正在编码的 GIF），离开聊天仍会取消；照片编辑页发送时使用插入时取得的回复和话题。TDLib 1.8.72 起，预览聊天也会清除未读反应和投票；对应会话类型的 Ghost 已读保护开启时，补丁让预览保持原样，打开聊天的行为不变。TDLib 自己发送的上传进度现在也受“隐藏输入和上传状态”控制；机器人私聊的话题按私聊的已读开关处理。
+
+**1840 的数据不能退回旧版本。** 1840 每次启动都会在 binlog 里追加一个未加密的换钥事件，并升级消息数据库；1838 及更早版本读不了，会丢弃其后的登录与本地状态，并清空消息缓存（含只保存在本机的 Secret Chat 记录）。覆盖安装前如需保留退路，先冷备份应用数据；退回时恢复该备份或重装后重新登录。
 
 ## 当前 1813 分支的边界
 
@@ -242,7 +248,7 @@ Emoji Status 页面进入搜索、取消表情筛选或清空筛选时不主动�
 
 功能语义参考 [AyuGram Desktop 的 Read on Interact](https://github.com/AyuGram/AyuGramDesktop/blob/dev/Telegram/SourceFiles/ayu/utils/telegram_helpers.cpp) 及其发送、反应、投票调用点；这里使用现有 TDLib 定向许可实现，并选择默认关闭、发送成功后才提交已读，以保留原有隐私行为。
 
-`SettingsMoexController` 修改 `MoexConfig` 中的开关和名单。Ghost Mode 在已读、在线状态及输入动作发送路径上决定是否把操作提交给 TDLib；频道、群组和私聊的已读保护分别配置。TDLib 仍拦截普通聊天历史的云端已读位置，但会定向提交已查看消息的未读提及和未读反应内容回执，使 `@` 与表情互动提示不会在后续同步时恢复或累积；这类内容回执不推进聊天的云端已读位置。Ghost 配置写入与 Shadow Ban 自动本地已读请求在 Java 层串行执行，并等待相关 `SetOption` 完成，避免切换开关时使用到错误的聊天类型配置。
+`SettingsMoexController` 修改 `MoexConfig` 中的开关和名单。Ghost Mode 在已读、在线状态及输入动作发送路径上决定是否把操作提交给 TDLib；TDLib 发送文件时自行上报的上传进度由原生补丁按同一开关拦截；频道、群组和私聊的已读保护分别配置。TDLib 仍拦截普通聊天历史的云端已读位置，但会定向提交已查看消息的未读提及和未读反应内容回执，使 `@` 与表情互动提示不会在后续同步时恢复或累积；这类内容回执不推进聊天的云端已读位置。Ghost 配置写入与 Shadow Ban 自动本地已读请求在 Java 层串行执行，并等待相关 `SetOption` 完成，避免切换开关时使用到错误的聊天类型配置。
 
 单条消息菜单由 `MessageView.fillMessageOptions` 构造。进入 `More` 时，常规选项依次为 `Shadow Ban`（已屏蔽时为 `Remove Shadow Ban`）、`Repeat`、`Messages from …`、`Report message`、`Details`；不适用的项目按原有条件省略，文件操作和管理员工具仍按各自条件显示。显示条件仍只接受非当前用户的用户发送者；操作通过 `MessagesController` 原有处理器修改当前账号名单并刷新消息与聊天列表。一级菜单中的 `Read until` 仍紧邻 `More` 上方。
 
@@ -392,7 +398,7 @@ git -C tdlib/source/td apply ../../../patches/tdlib-ghost-mode.patch
 ./gradlew -Pabi=arm64-v8a :app:assembleLatestRelease
 ```
 
-原生编译使用 `-ffile-prefix-map` 将源码、生成目录及 Android 工具链路径映射为相对路径或通用路径，保留断言和日志中的源码位置，同时避免在 APK 中嵌入构建主机目录。应用 JNI 由 `app/jni/CMakeLists.txt` 设置；独立构建的 FFmpeg、libvpx 由对应 Gradle 任务设置；`scripts/ci-prepare-native.sh` 为 TDLib 设置相同映射。FFmpeg 的 `FFMPEG_CONFIGURATION` 和 libvpx 的 `vpx_codec_build_config()` 在编译前替换目录元数据，实际构建路径和功能开关不变。本地手动构建 TDLib 时也必须为 C/C++ 编译传入仓库和 NDK 的路径映射，含空格的路径需在 flags 内再加引号。发布前解包扫描整个 APK，不能只检查源码文档。
+原生编译使用 `-ffile-prefix-map` 将源码、生成目录及 Android 工具链路径映射为相对路径或通用路径，保留断言和日志中的源码位置，同时避免在 APK 中嵌入构建主机目录。应用 JNI 由 `app/jni/CMakeLists.txt` 设置；独立构建的 FFmpeg、libvpx 由对应 Gradle 任务设置；`scripts/ci-prepare-native.sh` 为 TDLib 设置相同映射（映射整个 TDLib 源码根目录，与上游构建脚本一致），并拒绝仍含仓库路径的 `libtdjni.so`。FFmpeg 的 `FFMPEG_CONFIGURATION` 和 libvpx 的 `vpx_codec_build_config()` 在编译前替换目录元数据，实际构建路径和功能开关不变。本地手动构建 TDLib 时也必须为 C/C++ 编译传入仓库和 NDK 的路径映射，含空格的路径需在 flags 内再加引号。发布前解包扫描整个 APK，不能只检查源码文档。
 
 arm64 release APK 输出到 `app/build/outputs/apk/latest/release/`（1813 分支为 `latestArm64/release/`）。Linked worktree 的 `.git` 是文件，`validateGitSetup` 已接受这种情况。编译成功只证明代码和资源可打包；涉及 Intent、推送、已读和 UI 的修改还应在实际 Android 设备上安装并完成端到端操作验证。
 

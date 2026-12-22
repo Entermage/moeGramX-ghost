@@ -11384,13 +11384,20 @@ public class MessagesController extends ViewController<MessagesController.Argume
     if (files == null || files.length == 0) {
       return false;
     }
+    ReplyInfo replyInfo = obtainReplyTo();
+    return sendPhotosAndVideosCompressed(files, needGroupMedia, modifiedSendOptions, disableMarkdown, asFiles, showCaptionAboveMedia, hasSpoiler, replyInfo, getMessageTopicId(replyInfo));
+  }
+
+  /** @param replyInfo what the files answer, already taken from the reply bar */
+  public boolean sendPhotosAndVideosCompressed (final ImageGalleryFile[] files, final boolean needGroupMedia, final TdApi.MessageSendOptions modifiedSendOptions, boolean disableMarkdown, boolean asFiles, boolean showCaptionAboveMedia, boolean hasSpoiler, @Nullable ReplyInfo replyInfo, @Nullable TdApi.MessageTopic topicId) {
+    if (files == null || files.length == 0) {
+      return false;
+    }
 
     // TODO check RightId.SEND_PHOTOS / RightId.SEND_VIDEOS
 
     final long chatId = chat.id;
-    ReplyInfo replyInfo = obtainReplyTo();
     TdApi.InputMessageReplyTo replyTo = replyInfo != null ? replyInfo.toInputMessageReply() : null;
-    TdApi.MessageTopic topicId = getMessageTopicId(replyInfo);
     TdApi.MessageSendOptions finalSendOptions = Td.newSendOptions(
       modifiedSendOptions,
       getInputSuggestedPostInfo(replyInfo),
