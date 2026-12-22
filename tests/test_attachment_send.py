@@ -125,8 +125,9 @@ public class AttachmentHarness {
   void sendFiles(View v,List<String> files,List<String> names,boolean group,ReplyInfo replyTo,TdApi.FormattedText caption,TdApi.MessageSendOptions opts,List<TdApi.Function<?>> music,RunnableData<List<TdApi.Function<?>>> ready){
     pendingFiles=ready; // Read on the media thread; the test answers it.
   }
-  void executeSendMessageFunctions(List<TdApi.Function<?>> f,List<TdApi.Message> sent,boolean schedule,RunnableBool done){
+  void executeSendMessageFunctions(long target,List<TdApi.Function<?>> f,List<TdApi.Message> sent,boolean schedule,RunnableBool done){
     if(f.isEmpty()){done.runWithBool(false);return;}
+    check(target==1,"files sent to the chat opened meanwhile");
     submitted+=f.size();scheduled=schedule;
     if(networkOk||partial)sent.add(new TdApi.Message());done.runWithBool(networkOk);
   }
@@ -236,9 +237,15 @@ class AttachmentSendTest(unittest.TestCase):
 
     def test_negative_chat_switch_keeps_send_locked(self):
         source = (ROOT / SOURCE).read_text()
-        old = '            } else if (!isTimeout[0]) {\n              setIsSendingText(false);\n'
+        old = '              } else if (!isTimeout[0]) {\n                setIsSendingText(false);\n'
         self.assertEqual(source.count(old), 1)
-        self.run_source(source.replace(old, '            } else if (!isTimeout[0]) {\n'), ['stale'], expected=1)
+        self.run_source(source.replace(old, '              } else if (!isTimeout[0]) {\n'), ['stale'], expected=1)
+
+    def test_negative_files_follow_the_opened_chat(self):
+        source = (ROOT / SOURCE).read_text()
+        old = 'executeSendMessageFunctions(chatId, functions, sentMessages, isSchedule, done ->'
+        self.assertEqual(source.count(old), 1)
+        self.run_source(source.replace(old, old.replace('(chatId,', '(getChatId(),')), ['stale'], expected=1)
 
 
 if __name__ == '__main__': unittest.main()

@@ -192,8 +192,16 @@ def notification_intent_source(style_override: str = None) -> str:
     style_text = style_override or (BASE / "telegram/TdlibNotificationStyle.java").read_text(encoding="utf-8")
     summary_expr = "singleChatId != 0 ? tdlib.settings().getLocalChatId(singleChatId) : 0"
     has_guard = summary_expr in style_text
-    tnu_act = prod_block("telegram/TdlibNotificationUtils.java", "static PendingIntent newActivityIntent (")
-    tnu_bc = prod_block("telegram/TdlibNotificationUtils.java", "static PendingIntent newBroadcastIntent (")
+    # Each overload that callers use, and the one below it that catches the vendor limit
+    tnu_act = "\n".join(prod_block("telegram/TdlibNotificationUtils.java", signature) for signature in (
+        "static PendingIntent newActivityIntent (int requestCode, Intent intent, int flags) {",
+        "static PendingIntent newActivityIntent (int requestCode, Intent intent, int flags,\n",
+    ))
+    tnu_bc = "\n".join(prod_block("telegram/TdlibNotificationUtils.java", signature) for signature in (
+        "static PendingIntent newBroadcastIntent (int requestCode, Intent intent) {",
+        "static PendingIntent newBroadcastIntent (int requestCode, Intent intent, int flags) {",
+        "static PendingIntent newBroadcastIntent (int requestCode, Intent intent, int flags,\n",
+    ))
     tnu_i3 = prod_block("telegram/TdlibNotificationUtils.java", "static PendingIntent newIntent (\n    int notificationId,\n    int accountId,\n    long forLocalChatId,\n    long specificMessageId,\n    int xgramForumTopicId")
     tnu_core = prod_block("telegram/TdlibNotificationUtils.java", "static Intent newCoreIntent (")
     int_chat = prod_block("tool/Intents.java", "public static Intent valueOfLocalChatId (")
@@ -202,6 +210,7 @@ def notification_intent_source(style_override: str = None) -> str:
     return PRELUDE + f"""
 static class Context {{}}
 static class MainActivity {{}}
+interface RunnableData<T> {{ void runWithData(T arg); }}
 static class ReplyReceiver {{}}
 static class RemoveReceiver {{}}
 static class UI {{

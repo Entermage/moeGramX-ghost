@@ -1497,7 +1497,16 @@ public class TdlibUi extends Handler {
   }
 
   public void addAccount (BaseActivity context, boolean allowConfirm, boolean isDebug) {
-    final int accountId = TdlibManager.instance().newAccount(isDebug);
+    addAccount(context, allowConfirm, isDebug, false);
+  }
+
+  public void addAccount (
+    BaseActivity context,
+    boolean allowConfirm,
+    boolean isDebug,
+    boolean forceNew
+  ) {
+    final int accountId = TdlibManager.instance().newAccount(isDebug, forceNew);
     if (accountId == TdlibAccount.NO_ID) {
       return;
     }

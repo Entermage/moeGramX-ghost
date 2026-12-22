@@ -121,6 +121,7 @@ public final class ForegroundServiceHarness {
       return true;
     }
   }
+  static class TdlibNotificationUtils { static Object newActivityIntent(int id, Intent intent, int flags) { return PendingIntent.getActivity(null, id, intent, flags); } }
   static class PendingIntent { static Object getActivity(Context context, int id, Intent intent, int flags) { return null; } }
   static class NotificationCompat { static class Builder {
     Builder(Context context, String channel) { }

@@ -320,18 +320,18 @@ index 6cd3b35..9a1f775 100644
    static Topic *get_topic(DialogTopics *dialog_topics, ForumTopicId forum_topic_id);
  
 diff --git a/td/telegram/MessageQueryManager.cpp b/td/telegram/MessageQueryManager.cpp
-index a7afdec..15d353e 100644
+index 15a0373..f3153ab 100644
 --- a/td/telegram/MessageQueryManager.cpp
 +++ b/td/telegram/MessageQueryManager.cpp
-@@ -43,6 +43,7 @@
- #include "td/telegram/MessageSender.h"
+@@ -44,6 +44,7 @@
  #include "td/telegram/MessagesInfo.h"
  #include "td/telegram/MessagesManager.h"
+ #include "td/telegram/NewsFeedManager.h"
 +#include "td/telegram/OptionManager.h"
  #include "td/telegram/ReplyMarkup.h"
  #include "td/telegram/RequestedDialogType.h"
  #include "td/telegram/RichMessage.h"
-@@ -5699,36 +5700,72 @@ class MessageQueryManager::ReadMessageContentsOnServerLogEvent {
+@@ -5729,36 +5730,72 @@ class MessageQueryManager::ReadMessageContentsOnServerLogEvent {
   public:
    DialogId dialog_id_;
    vector<MessageId> message_ids_;
@@ -408,7 +408,7 @@ index a7afdec..15d353e 100644
    }
  
    auto new_promise = get_erase_log_event_promise(log_event_id, std::move(promise));
-@@ -5773,7 +5810,8 @@ void MessageQueryManager::read_message_reactions_on_server(DialogId dialog_id, v
+@@ -5803,7 +5840,8 @@ void MessageQueryManager::read_message_reactions_on_server(DialogId dialog_id, v
          send_closure(actor_id, &MessageQueryManager::on_read_message_reactions, dialog_id, std::move(message_ids),
                       std::move(result));
        });
@@ -418,7 +418,7 @@ index a7afdec..15d353e 100644
  }
  
  void MessageQueryManager::on_read_message_reactions(DialogId dialog_id, vector<MessageId> &&message_ids,
-@@ -6151,7 +6189,8 @@ void MessageQueryManager::on_binlog_events(vector<BinlogEvent> &&events) {
+@@ -6437,7 +6475,8 @@ void MessageQueryManager::on_binlog_events(vector<BinlogEvent> &&events) {
            break;
          }
  
@@ -429,10 +429,10 @@ index a7afdec..15d353e 100644
        }
        case LogEvent::HandlerType::UnpinAllDialogMessagesOnServer: {
 diff --git a/td/telegram/MessageQueryManager.h b/td/telegram/MessageQueryManager.h
-index 22510ae..58b89ad 100644
+index 58781b7..9b2bf29 100644
 --- a/td/telegram/MessageQueryManager.h
 +++ b/td/telegram/MessageQueryManager.h
-@@ -337,7 +337,8 @@ class MessageQueryManager final : public Actor {
+@@ -342,7 +342,8 @@ class MessageQueryManager final : public Actor {
                                              Promise<Unit> &&promise);
  
    void read_message_contents_on_server(DialogId dialog_id, vector<MessageId> message_ids, uint64 log_event_id,
@@ -442,7 +442,7 @@ index 22510ae..58b89ad 100644
  
    void read_message_reactions_on_server(DialogId dialog_id, vector<MessageId> message_ids);
  
-@@ -541,7 +542,8 @@ class MessageQueryManager final : public Actor {
+@@ -598,7 +599,8 @@ class MessageQueryManager final : public Actor {
    static uint64 save_read_all_dialog_poll_votes_on_server_log_event(DialogId dialog_id, ForumTopicId forum_topic_id);
  
    static uint64 save_read_message_contents_on_server_log_event(DialogId dialog_id,
@@ -453,10 +453,10 @@ index 22510ae..58b89ad 100644
    static uint64 save_unpin_all_dialog_messages_on_server_log_event(DialogId dialog_id);
  
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
-index 2a14452..1acbc64 100644
+index e9e5288..65b9bbc 100644
 --- a/td/telegram/MessagesManager.cpp
 +++ b/td/telegram/MessagesManager.cpp
-@@ -127,6 +127,7 @@
+@@ -126,6 +126,7 @@
  #include "td/utils/logging.h"
  #include "td/utils/misc.h"
  #include "td/utils/Random.h"
@@ -464,7 +464,7 @@ index 2a14452..1acbc64 100644
  #include "td/utils/Slice.h"
  #include "td/utils/SliceBuilder.h"
  #include "td/utils/Time.h"
-@@ -16584,6 +16585,18 @@ Status MessagesManager::close_dialog(DialogId dialog_id) {
+@@ -16674,6 +16675,18 @@ Status MessagesManager::close_dialog(DialogId dialog_id) {
    return Status::OK();
  }
  
@@ -483,7 +483,7 @@ index 2a14452..1acbc64 100644
  Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> message_ids, MessageSource source,
                                        bool force_read) {
    CHECK(!td_->auth_manager_->is_bot());
-@@ -16860,8 +16873,9 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -16953,8 +16966,9 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
      }
    }
    if (!read_content_message_ids.empty()) {
@@ -494,7 +494,7 @@ index 2a14452..1acbc64 100644
    }
    if (!read_reaction_message_ids.empty()) {
      td_->message_query_manager_->read_message_reactions_on_server(dialog_id, std::move(read_reaction_message_ids));
-@@ -16895,10 +16909,68 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -16988,10 +17002,68 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
      send_screenshot_taken_notification_message(d);
    }
  
@@ -563,7 +563,7 @@ index 2a14452..1acbc64 100644
    if (source == MessageSource::MessageThreadHistory) {
      if (!top_thread_message_id.is_valid() || !max_message_id.is_valid()) {
        return Status::OK();
-@@ -16949,7 +17021,7 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -17042,7 +17114,7 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
        return Status::OK();
      }
  
@@ -572,7 +572,7 @@ index 2a14452..1acbc64 100644
      return Status::OK();
    }
    if (source == MessageSource::MonoforumHistory) {
-@@ -16969,6 +17041,26 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -17062,6 +17134,26 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
    return Status::OK();
  }
  
@@ -599,7 +599,7 @@ index 2a14452..1acbc64 100644
  void MessagesManager::read_dialog_inbox(Dialog *d, MessageId max_message_id) {
    if (max_message_id == MessageId()) {
      return;
-@@ -16994,13 +17086,14 @@ void MessagesManager::read_dialog_inbox(Dialog *d, MessageId max_message_id) {
+@@ -17087,13 +17179,14 @@ void MessagesManager::read_dialog_inbox(Dialog *d, MessageId max_message_id) {
      }
    }
  
@@ -616,7 +616,7 @@ index 2a14452..1acbc64 100644
      // call read_history_on_server after read_history_inbox to not have delay before request if all messages are read
      read_history_on_server(d, read_history_on_server_message_id);
    }
-@@ -17689,8 +17782,9 @@ class MessagesManager::ReadMessageThreadHistoryOnServerLogEvent {
+@@ -17782,8 +17875,9 @@ class MessagesManager::ReadMessageThreadHistoryOnServerLogEvent {
    }
  };
  
@@ -628,7 +628,7 @@ index 2a14452..1acbc64 100644
      return;
    }
  
-@@ -17735,7 +17829,7 @@ void MessagesManager::read_history_on_server(Dialog *d, MessageId max_message_id
+@@ -17828,7 +17922,7 @@ void MessagesManager::read_history_on_server(Dialog *d, MessageId max_message_id
  
  void MessagesManager::read_message_thread_history_on_server(Dialog *d, MessageId top_thread_message_id,
                                                              MessageId max_message_id, MessageId last_message_id) {
@@ -637,7 +637,7 @@ index 2a14452..1acbc64 100644
      return;
    }
  
-@@ -26577,18 +26671,23 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
+@@ -26666,18 +26760,23 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
    CHECK(m != nullptr);
    CHECK(m->message_id.is_valid());
  
@@ -672,7 +672,7 @@ index 2a14452..1acbc64 100644
  
    CHECK(!m->notification_id.is_valid());
    if (is_message_notification_disabled(d, m)) {
-@@ -26722,13 +26821,15 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
+@@ -26811,13 +26910,15 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
      min_delay_ms = 1000;  // 1 second
    }
    auto ringtone_id = get_dialog_notification_ringtone_id(settings_dialog_id, settings_dialog);
@@ -690,7 +690,7 @@ index 2a14452..1acbc64 100644
    return true;
  }
  
-@@ -32916,7 +33017,7 @@ void MessagesManager::force_create_dialog(DialogId dialog_id, const char *source
+@@ -33096,7 +33197,7 @@ void MessagesManager::force_create_dialog(DialogId dialog_id, const char *source
                send_closure_later(G()->notification_manager(), &NotificationManager::add_notification,
                                   notification_group_id, NotificationGroupType::SecretChat, dialog_id, date, dialog_id,
                                   false, ringtone_id, 0, notification_info->new_secret_chat_notification_id_,
@@ -700,10 +700,10 @@ index 2a14452..1acbc64 100644
            }
          }
 diff --git a/td/telegram/MessagesManager.h b/td/telegram/MessagesManager.h
-index bb78b85..06dce1f 100644
+index 5eed37d..164ffa8 100644
 --- a/td/telegram/MessagesManager.h
 +++ b/td/telegram/MessagesManager.h
-@@ -2192,7 +2192,7 @@ class MessagesManager final : public Actor {
+@@ -2203,7 +2203,7 @@ class MessagesManager final : public Actor {
  
    void repair_dialog_unread_poll_vote_count(Dialog *d, Promise<Unit> &&promise, const char *source);
  
@@ -713,7 +713,7 @@ index bb78b85..06dce1f 100644
    void do_read_history_on_server(DialogId dialog_id);
  
 diff --git a/td/telegram/NotificationManager.cpp b/td/telegram/NotificationManager.cpp
-index 80b66b5..b8659a2 100644
+index 254d842..21f60e1 100644
 --- a/td/telegram/NotificationManager.cpp
 +++ b/td/telegram/NotificationManager.cpp
 @@ -881,7 +881,7 @@ void NotificationManager::add_notification(NotificationGroupId group_id, Notific
@@ -801,10 +801,10 @@ index e73f6cc..8432d11 100644
      return;
    }
 diff --git a/td/telegram/Requests.cpp b/td/telegram/Requests.cpp
-index 81b9d30..586a767 100644
+index f4b7d7d..9fa88d1 100644
 --- a/td/telegram/Requests.cpp
 +++ b/td/telegram/Requests.cpp
-@@ -5149,6 +5149,9 @@ void Requests::on_request(uint64 id, const td_api::deleteChatReplyMarkup &reques
+@@ -5275,6 +5275,9 @@ void Requests::on_request(uint64 id, const td_api::deleteChatReplyMarkup &reques
  
  void Requests::on_request(uint64 id, td_api::sendChatAction &request) {
    CREATE_OK_REQUEST_PROMISE();
