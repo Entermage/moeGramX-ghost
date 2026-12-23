@@ -13,6 +13,8 @@ public class MemoryHarness {
  static final long CHAT=ListHarness.CHAT;static int checks;
  static void check(boolean b,String m){checks++;if(!b)throw new AssertionError(m);}
  static class Row implements ForumUnreadBadges.Listener {public void onForumUnreadTopicsChanged(long c){}}
+ /** For as long as the test runs: listeners are held weakly. */
+ static final Row ROW=new Row();
 
  static String content(TdApi.ForumTopic t){return "unread "+t.unreadCount+", last "+(t.lastMessage==null?null:t.lastMessage.id+(t.lastMessage.sendingState!=null?" "+t.lastMessage.sendingState.getClass().getSimpleName():""))+(t.isPinned?", pinned ":", ")+t.info.name;}
  /** RecyclerView: shows what its adapter told it, which has to be what there is whenever it is laid out. A row isn't made again by itself. */
@@ -334,8 +336,40 @@ public class MemoryHarness {
   t.release();f.tdlib.clock.advance(60000);f.tdlib.calls.clear();t=new TabsScreen(f).show(0);check(t.list.size()==60,"another chat screen of the forum");t.settle();check(f.pages()==1,"asked once, "+f.pages());
   t.release();f.tdlib.calls.clear();TopicsScreen s=open(f);check(s.list.size()==60&&!s.needAsynchronousAnimation(),"and its topic list");
  }
+ static int badgeOf(Forum f){TdApi.Chat c=new TdApi.Chat();c.id=CHAT;return ForumUnreadBadges.badgeCount(f.tdlib,c);}
+ static void incoming(Forum f,int topic){TdApi.Message m=f.message(topic,false);all(f,null,x->x.onNewMessage(m));}
+ /** All messages read, as messages, in the first tab or elsewhere: TDLib tells the position in the chat, and nothing of the topics. */
+ static void readAll(Forum f){for(TdApi.ForumTopic t:f.topics.values()){t.unreadCount=0;t.lastReadInboxMessageId=t.lastMessage.id;}all(f,x->x.onChatReadInbox(CHAT,f.nextMessage,0,false),null);}
+ static TabsScreen allTabs(Forum f){TabsScreen t=new TabsScreen(f).show(0).settle();t.adapter.visible=100000;t.checkLoadMore();t.settle();check(t.list.size()==60&&t.list.isEndReached(),"setup: all tabs, "+t.list.size());return t;}
+ static Forum shown(int count){Forum f=new Forum(count,0);ForumUnreadBadges.attach(f.tdlib,CHAT,ROW);f.tdlib.clock.advance(1000);return f;}
+ static void known(ForumTopicList l,String m){for(int id=2;id<6;id++)check(l.find(id)!=null&&l.find(id).unreadCount==0,m+": topic "+id);}
+ // Read in the All tab: the badge knows as soon as without the tabs, which fetch their unread topics meanwhile, and also once they are closed.
+ static void reads(){
+  for(int stay:new int[]{1000,2100,30000}){
+   Forum f=shown(60);TabsScreen t=allTabs(f);for(int id=2;id<6;id++)incoming(f,id);t.settle();check(badgeOf(f)==4,"setup: unread topics "+badgeOf(f));
+   f.delay=300;readAll(f);f.tdlib.clock.advance(stay);t.release();f.tdlib.clock.advance(Math.max(0,2310-stay));check(badgeOf(f)==0,"the badge after a read in All, left after "+stay+": "+badgeOf(f));
+   f.tdlib.clock.advance(60000);check(badgeOf(f)==0,"for good");t=new TabsScreen(f).show(0);known(t.list,"opened again, left after "+stay);if(stay==30000)check(t.list.size()==60,"all tabs known, "+t.list.size());t.settle();t.release();
+  }
+ }
+ // Read while the forum is viewed as messages: its topic list opens before the server is told that it is one again.
+ static void readsMessages(){
+  Forum f=shown(30);TopicsScreen s=open(f).focus();s.toEnd();for(int id=2;id<6;id++)incoming(f,id);s.settle().close();check(badgeOf(f)==4,"setup: unread topics "+badgeOf(f));
+  Tdlib.topicsView=false;readAll(f);f.tdlib.clock.advance(20000);s=open(f);Tdlib.topicsView=true;known(s.list,"the first frame of the topic list");check(badgeOf(f)==0,"the badge, "+badgeOf(f));
+ }
+ // Messages came in a gap the server doesn't fill in: neither the badge nor the tabs know of them until the page after a read.
+ static void readsGap(){
+  Forum f=shown(60);TabsScreen t=allTabs(f);for(int id=2;id<5;id++)f.message(id,false);incoming(f,5);t.settle();check(badgeOf(f)==1,"setup: a gap, "+badgeOf(f));
+  TdApi.ForumTopic r=f.topics.get(5);r.unreadCount=0;r.lastReadInboxMessageId=r.lastMessage.id;all(f,x->x.onChatReadInbox(CHAT,f.nextMessage,3,false),null);
+  f.tdlib.clock.advance(20000);t.release();f.tdlib.clock.advance(60000);check(badgeOf(f)==3,"topics unread since a gap, "+badgeOf(f));
+ }
+ // A message came after the badge asked for its page and before the tabs opened, which take the same answer: only the badge knows of it.
+ static void readsBetween(){
+  Forum f=new Forum(60,0);f.delay=1500;ForumUnreadBadges.attach(f.tdlib,CHAT,ROW);f.tdlib.clock.advance(500);incoming(f,50);TabsScreen t=allTabs(f);
+  check(f.tdlib.calls.size()>0&&badgeOf(f)==1&&t.list.find(50).unreadCount==0,"setup: they disagree, "+badgeOf(f));
+  f.delay=100;readAll(f);f.tdlib.clock.advance(30000);t.release();f.tdlib.clock.advance(60000);check(badgeOf(f)==0,"nothing is unread, "+badgeOf(f));
+ }
  public static void main(String[] args){
-  switch("@CASE@"){case "badge":badge();break;case "closed":closed();break;case "gap":gap();break;case "gone":gone();break;case "sending":sending();break;case "deleted":deleted();break;case "covered":covered();break;case "back":back();break;case "place":place();break;case "gestures":gestures();break;case "ends":ends();break;case "refused":refused();break;case "pins":pins();break;case "offline":offline();break;
+  switch("@CASE@"){case "reads":reads();break;case "readsMessages":readsMessages();break;case "readsGap":readsGap();break;case "readsBetween":readsBetween();break;case "badge":badge();break;case "closed":closed();break;case "gap":gap();break;case "gone":gone();break;case "sending":sending();break;case "deleted":deleted();break;case "covered":covered();break;case "back":back();break;case "place":place();break;case "gestures":gestures();break;case "ends":ends();break;case "refused":refused();break;case "pins":pins();break;case "offline":offline();break;
    case "copies":copies();break;case "bounds":bounds();break;case "account":account();break;case "general":general();break;case "tabs":tabs();break;default:throw new AssertionError();}
   System.out.println("Topic memory: "+checks+" checks passed");
  }
@@ -367,6 +401,10 @@ class ForumTopicMemoryTest(unittest.TestCase):
         files[package % "XgramForums"] = forums.replace("static boolean isInTopic", """static final int TAB_ALL=0;static boolean hasForumTabs(Tdlib t,TdApi.Chat c){return false;}
  static boolean canCreateTopics(Tdlib t,TdApi.Chat c){return false;}
  static boolean isInTopic""", 1)
+        tdlib = "org/thunderdog/challegram/telegram/Tdlib.java"
+        chat = "public TdApi.Chat chat(long c){return new TdApi.Chat();}"
+        self.assertEqual(files[tdlib].count(chat), 1)
+        files[tdlib] = files[tdlib].replace(chat, "public static boolean topicsView=true;public TdApi.Chat chat(long c){TdApi.Chat x=new TdApi.Chat();x.viewAsTopics=topicsView;return x;}")
         for real in ("ForumUnreadBadges", "ForumUnreadTopics"):
             files[package % real] = (TOPICS / (real + ".java")).read_text(encoding="utf-8")
         harness = HARNESS.replace("@CASE@", case)
@@ -387,6 +425,31 @@ class ForumTopicMemoryTest(unittest.TestCase):
         result = self.run_case(case, change, name)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(message, result.stderr)
+
+    def test_read_in_the_all_tab(self):
+        self.passes("reads")
+
+    def test_read_as_messages(self):
+        self.passes("readsMessages")
+
+    def test_read_after_a_gap(self):
+        self.passes("readsGap")
+
+    def test_read_of_a_topic_only_the_badge_counts(self):
+        self.passes("readsBetween")
+
+    # A page less for a read, as the topic list fetches its unread topics too or the badge isn't shown: something is told by that page only.
+    READ_PAGE = "if (topics.isLoaded() || loading == this) {"
+
+    def test_negative_no_page_beside_the_tabs(self):
+        skipped = (self.READ_PAGE, "if (!ForumTopicList.isFullyLoaded(tdlib, chatId) && (topics.isLoaded() || loading == this)) {")
+        for case, message in (("reads", "the badge after a read in All, left after 1000: 4"), ("readsGap", "topics unread since a gap, 0"), ("readsBetween", "nothing is unread, 1")):
+            with self.subTest(case):
+                self.fails(case, message, skipped, "ForumUnreadBadges")
+
+    def test_negative_no_page_as_messages(self):
+        self.fails("readsMessages", "the first frame of the topic list: topic 2",
+                   (self.READ_PAGE, "if (usesTopics(tdlib, chatId) && (topics.isLoaded() || loading == this)) {"), "ForumUnreadBadges")
 
     def test_topics_of_the_badge(self):
         self.passes("badge")

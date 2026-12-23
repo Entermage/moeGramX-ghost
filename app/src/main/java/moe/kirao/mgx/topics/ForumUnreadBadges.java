@@ -143,7 +143,7 @@ public final class ForumUnreadBadges {
     Forum forum = find(tdlib, chatId);
     if (forum != null && !forum.destroyed && !isTopicDeleted(tdlib, chatId, topic.info.forumTopicId) &&
         forum.topics.putTopic(topic) && forum.topics.isLoaded()) {
-      forum.publish();
+      forum.publishSoon();
     }
   }
 
@@ -414,7 +414,7 @@ public final class ForumUnreadBadges {
     long lastShown, retryAfter, lastChatReadInboxMessageId;
     /** Counts the reloads asked for; a page answers those asked for before it was sent. */
     int invalidation, loadingInvalidation;
-    boolean queued, stale, pendingOverflow, destroyed;
+    boolean queued, stale, pendingOverflow, destroyed, publishPosted;
     final Runnable reload = () -> {
       invalidation++;
       stale = true;
@@ -438,6 +438,20 @@ public final class ForumUnreadBadges {
       for (Listener listener : listeners) {
         listener.onForumUnreadTopicsChanged(chatId);
       }
+    }
+
+    /** For topics that come one by one in one UI thread task: one recount and redraw for all of them, right after it. */
+    void publishSoon () {
+      if (publishPosted) {
+        return;
+      }
+      publishPosted = true;
+      tdlib.ui().post(() -> {
+        publishPosted = false;
+        if (!destroyed) {
+          publish();
+        }
+      });
     }
 
     void clearPending () {
@@ -564,6 +578,8 @@ public final class ForumUnreadBadges {
           return;
         }
         lastChatReadInboxMessageId = lastReadInboxMessageId;
+        // Also with the topic list on screen, which fetches its unread topics by itself: the page tells of topics that
+        // neither of them knows as unread, is what the forum opens with next, and still comes if the list is closed.
         // Not a read of its topics, even with nothing unread left in the chat: TDLib reads none of them for a read of
         // the whole forum (MessagesManager::mark_dialog_as_read). The page tells about its own; topics past it are
         // read by their own update or once fetched.

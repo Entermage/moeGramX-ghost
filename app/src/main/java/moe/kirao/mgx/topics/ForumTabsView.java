@@ -33,6 +33,7 @@ import org.thunderdog.challegram.R;
 import org.thunderdog.challegram.component.emoji.AnimatedEmojiDrawable;
 import org.thunderdog.challegram.component.sticker.TGStickerObj;
 import org.thunderdog.challegram.core.Lang;
+import org.thunderdog.challegram.loader.gif.GifFile;
 import org.thunderdog.challegram.navigation.ViewController;
 import org.thunderdog.challegram.support.RippleSupport;
 import org.thunderdog.challegram.support.ViewSupport;
@@ -548,7 +549,8 @@ public final class ForumTabsView extends RecyclerView implements ForumTopicList.
           AnimatedEmojiDrawable drawable = new AnimatedEmojiDrawable(this);
           // A decorative topic icon plays once; an idle list must not redraw at display refresh rate.
           if (!isAttached) drawable.detach();
-          drawable.setSticker(new TGStickerObj(tdlib, entry.value, null, entry.value.fullType), true);
+          // The size of an emoji, not of a sticker: it is drawn at 20 or 30 dp.
+          drawable.setSticker(new TGStickerObj(tdlib, entry.value, null, entry.value.fullType).setPreviewOptimizationMode(GifFile.OptimizationMode.EMOJI_PREVIEW), true);
           if (isAttached) {
             drawable.attach();
           }

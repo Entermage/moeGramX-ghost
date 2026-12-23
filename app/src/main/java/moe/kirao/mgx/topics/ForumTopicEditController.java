@@ -334,10 +334,7 @@ public final class ForumTopicEditController extends RecyclerViewController<Forum
     }
 
     void performDestroy () {
-      if (emoji != null) {
-        emoji.performDestroy();
-        emoji = null;
-      }
+      setEmoji(0, null); // also when its sticker is still to come
     }
 
     @Override
@@ -451,6 +448,14 @@ public final class ForumTopicEditController extends RecyclerViewController<Forum
         view.setTag(emojiId);
         view.setEmoji(emojiId, sticker);
         view.setSelectedIcon(customEmojiId == emojiId);
+      }
+    }
+
+    @Override
+    public void onViewRecycled (@NonNull Holder holder) {
+      // One made ahead of a scroll that never got on screen decodes too: no detach stops it, and the pool drops views.
+      if (holder.itemView instanceof IconView) {
+        ((IconView) holder.itemView).performDestroy();
       }
     }
   }

@@ -74,6 +74,8 @@ public final class TGForumTopic implements Counter.Callback, ContentPreview.Refr
   private TextEntity[] textEntities;
   private IntList textIconIds;
   private int textLeft, textIconsPadding;
+  /** The width of the counters the text was last laid out beside. UI thread, as the whole layout. */
+  private int lastCounterAddWidth;
   private ContentPreview currentPreview;
 
   public TGForumTopic (ViewController<?> context, long chatId, TdApi.ForumTopic topic) {
@@ -142,9 +144,10 @@ public final class TGForumTopic implements Counter.Callback, ContentPreview.Refr
     if (!iconMatches(topic.info)) {
       buildIcon(topic.info);
     }
-    setCounter(animated);
     int width = currentWidth;
     currentWidth = 0; // off the screen, the row is laid out when it comes back
+    // After the width went, so that its callbacks don't lay out the old text first.
+    setCounter(animated);
     if (width > 0 && isViewAttached) {
       checkLayout(width);
     }
@@ -228,7 +231,8 @@ public final class TGForumTopic implements Counter.Callback, ContentPreview.Refr
 
   @Override
   public void onCounterAppearanceChanged (Counter counter, boolean sizeChanged) {
-    if (sizeChanged && currentWidth > 0) {
+    // Each frame of the appearance counts as another size, also those that leave the text as wide as it is.
+    if (sizeChanged && currentWidth > 0 && getCounterAddWidth() != lastCounterAddWidth) {
       layoutText();
     }
     currentViews.invalidate();
@@ -462,7 +466,8 @@ public final class TGForumTopic implements Counter.Callback, ContentPreview.Refr
   }
 
   private void layoutText () {
-    int avail = currentWidth - ForumTopicView.getTextLeft() - ForumTopicView.getRightPaddingPx() - getCounterAddWidth();
+    lastCounterAddWidth = getCounterAddWidth();
+    int avail = currentWidth - ForumTopicView.getTextLeft() - ForumTopicView.getRightPaddingPx() - lastCounterAddWidth;
     textLeft = ForumTopicView.getTextLeft();
     if (prefix != null) {
       avail -= prefix.getWidth();

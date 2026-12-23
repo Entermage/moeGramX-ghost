@@ -39,7 +39,10 @@ STUBS = {
     public class TdlibUi {
     static class Task {long at; Runnable r; Task(long a,Runnable x){at=a;r=x;}}
     public final ArrayList<Task> delayed=new ArrayList<>();
-    public void post(Runnable r){r.run();}
+    // Runs at once, unless a check is about what comes in one task.
+    public boolean queued; public final ArrayList<Runnable> posted=new ArrayList<>();
+    public void post(Runnable r){if(queued)posted.add(r);else r.run();}
+    public void runPosted(){for(Runnable r:new ArrayList<>(posted)){posted.remove(0);r.run();}}
     public void postDelayed(Runnable r,long ms){delayed.add(new Task(android.os.SystemClock.now+ms,r));}
     public void removeCallbacks(Runnable r){delayed.removeIf(t->t.r==r);}
     public void advance(long ms){android.os.SystemClock.now+=ms; for(Task t:new ArrayList<>(delayed)) if(t.at<=android.os.SystemClock.now&&delayed.remove(t)) t.r.run();}}''',
@@ -584,6 +587,41 @@ public class OutsideHarness {
 }
 '''
 
+REDRAW_HARNESS = r'''
+package moe.kirao.mgx.topics;
+import org.drinkless.tdlib.TdApi;
+import org.thunderdog.challegram.telegram.Tdlib;
+
+public class RedrawHarness {
+  static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
+  static class Row implements ForumUnreadBadges.Listener { int changes; public void onForumUnreadTopicsChanged(long c) { changes++; } }
+  static TdApi.ForumTopic t(int id, int unread, long read, long last) {
+    TdApi.ForumTopic t = new TdApi.ForumTopic(); t.info.forumTopicId = id; t.unreadCount = unread; t.lastReadInboxMessageId = read;
+    TdApi.Message m = new TdApi.Message(); m.id = last; t.lastMessage = m; return t;
+  }
+
+  public static void run() {
+    Tdlib d = new Tdlib(); Row row = new Row();
+    TdApi.Chat c = new TdApi.Chat(); c.id = 100; c.unreadCount = 9; c.viewAsTopics = true; d.chats.put(100L, c); d.forums.add(100L);
+    ForumUnreadBadges.attach(d, 100, row); ForumRequests.reply(0, new TdApi.ForumTopics(t(5, 1, 400, 500), t(6, 0, 600, 600)), null);
+    check(ForumUnreadBadges.badgeCount(d, c) == 1, "setup: the page of the badge");
+    // The topic list tells of a page topic by topic, all in one task.
+    d.ui.queued = true; int before = row.changes;
+    for (int i = 0; i < 20; i++) ForumUnreadBadges.onTopicLoaded(d, 100, t(30 + i, 1, 0, 1000 + i));
+    d.ui.runPosted();
+    check(row.changes == before + 1, "a page of topics redrew the row " + (row.changes - before) + " times");
+    check(ForumUnreadBadges.badgeCount(d, c) == 21, "topics of the list not counted, " + ForumUnreadBadges.badgeCount(d, c));
+    ForumUnreadBadges.onTopicLoaded(d, 100, t(30, 0, 1000, 1000)); d.ui.runPosted();
+    check(row.changes == before + 2 && ForumUnreadBadges.badgeCount(d, c) == 20, "the next topic of the list not counted");
+    ForumUnreadBadges.onTopicLoaded(d, 100, t(30, 0, 1000, 1000));
+    check(d.ui.posted.isEmpty(), "a topic as it was redraws the row");
+    ForumUnreadBadges.onTopicLoaded(d, 100, t(31, 0, 1001, 1001)); ForumUnreadBadges.forgetAccount(d); d.ui.runPosted();
+    check(row.changes == before + 2, "a closed account redrew its row");
+    System.out.println("forum unread badge redraw checks passed");
+  }
+}
+'''
+
 MAIN = 'public class Harness { public static void main(String[] a) { CLASS.run(); } }'
 
 
@@ -618,6 +656,9 @@ class ForumUnreadBadgeTest(unittest.TestCase):
     def outside(self, **edits):
         return self.run_harness(OUTSIDE_HARNESS, 'OutsideHarness', **edits)
 
+    def redraw(self, **edits):
+        return self.run_harness(REDRAW_HARNESS, 'RedrawHarness', **edits)
+
     def rejected(self, run, message, **edits):
         r = run(**edits)
         self.assertNotEqual(r.returncode, 0, r.stdout)
@@ -642,6 +683,17 @@ class ForumUnreadBadgeTest(unittest.TestCase):
         r = self.outside()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('forum unread badge outside-page checks passed', r.stdout)
+
+    def test_production_redraw(self):
+        r = self.redraw()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('forum unread badge redraw checks passed', r.stdout)
+
+    def test_redraw_per_topic_rejected(self):
+        self.rejected(self.redraw, 'a page of topics redrew the row 20 times', badges_edit=('forum.publishSoon();', 'forum.publish();'))
+
+    def test_redraw_only_once_rejected(self):
+        self.rejected(self.redraw, 'the next topic of the list not counted', badges_edit=('        publishPosted = false;\n', ''))
 
     def test_page_clearing_known_topics_rejected(self):
         self.rejected(self.topics, 'known unread topic past an incomplete page erased',

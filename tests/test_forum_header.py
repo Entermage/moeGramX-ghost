@@ -19,6 +19,7 @@ public class HeaderHarness {
   static class MessageTopicForum extends MessageTopic {int forumTopicId;MessageTopicForum(int i){forumTopicId=i;}}
   static class ForumTopicInfo {long chatId;int forumTopicId;String name;ForumTopicInfo(long c,int i,String n){chatId=c;forumTopicId=i;name=n;}}
   static class ForumTopic {ForumTopicInfo info;Object draftMessage;ForumTopic(ForumTopicInfo i){info=i;}}
+  static class Error {int code=400;}
   static class GetForumTopic {long chatId;int id;GetForumTopic(long c,int i){chatId=c;id=i;}}
  }
  static class Td {static boolean isEmpty(Object x){return x==null;}}
@@ -50,7 +51,7 @@ public class HeaderHarness {
  static class ForumTopicCounters {static TdApi.ForumTopic copy(TdApi.ForumTopic t){return t;}static TdApi.ForumTopic mergeSnapshot(TdApi.ForumTopic a,TdApi.ForumTopic b,boolean changed){return b;}}
  static class XgramTopicReadOutbox {static void set(Tdlib t,long c,TdApi.ForumTopic f){}}
  static class XgramTopicMute {static void onSettings(Tdlib t,long c,TdApi.ForumTopic f){}}
- interface Response {void result(TdApi.ForumTopic topic,Object error);}
+ interface Response {void result(TdApi.ForumTopic topic,TdApi.Error error);}
  static class ForumRequests {static List<Response> pending=new ArrayList<>();static void send(Tdlib t,Object o,TdApi.GetForumTopic q,Response r){pending.add(r);}}
  static class XgramForums {
   static String topicTitle(TdApi.ForumTopicInfo i){return i.name;}
@@ -67,7 +68,7 @@ public class HeaderHarness {
   Object messageThread;TdApi.MessageTopic messageTopicId;int previewMode;String xgramTopicTitle;
   ChatHeaderView headerCell=new ChatHeaderView();Icon xgramTopicIcon;Manager manager=new Manager();
   TdApi.ForumTopic xgramForumTopic;long xgramTopicCounterRevision,xgramTopicBindingGeneration;
-  boolean xgramTopicClosedForMe,xgramTopicLoading,xgramTopicUpdateMissed;long xgramTopicRefreshAgainDelay=-1;
+  boolean xgramTopicClosedForMe,xgramTopicLoading,xgramTopicUpdateMissed,xgramTopicRecheckMissed;boolean xgramIsInBackground(){return false;}long xgramTopicRefreshAgainDelay=-1;
   boolean xgramInForumTopic(){return messageThread==null&&messageTopicId instanceof TdApi.MessageTopicForum;}
   int xgramCurrentTab(){return xgramInForumTopic()?((TdApi.MessageTopicForum)messageTopicId).forumTopicId:0;}
   Icon xgramTopicIcon(){if(xgramTopicIcon==null)xgramTopicIcon=new Icon();return xgramTopicIcon;}
@@ -95,7 +96,7 @@ public class HeaderHarness {
   c.messageTopicId=(TdApi.MessageTopic)a.messageTopicId;c.xgramTopicTitle=a.forumTopicTitle;
   ForumTopicList.cached=null;c.xgramBindTopicHeader();
   check(c.headerCell.title.equals("Selected topic"),"released list cannot erase selected title");
-  ForumRequests.pending.get(0).result(null,new Object());c.tdlib.topics.pending.get(0).result(new Entry(null),true);
+  ForumRequests.pending.get(0).result(null,new TdApi.Error());c.tdlib.topics.pending.get(0).result(new Entry(null),true);
   check(c.headerCell.title.equals("Selected topic"),"metadata failure retains selected title");
   c.xgramLoadTopic();ForumRequests.pending.get(1).result(topic(7,9,"Refreshed name"),null);
   check(c.headerCell.title.equals("Refreshed name"),"successful main metadata refresh must update header");

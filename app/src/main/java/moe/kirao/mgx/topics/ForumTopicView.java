@@ -28,6 +28,7 @@ import org.thunderdog.challegram.component.emoji.AnimatedEmojiDrawable;
 import org.thunderdog.challegram.component.sticker.TGStickerObj;
 import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.loader.ComplexReceiver;
+import org.thunderdog.challegram.loader.gif.GifFile;
 import org.thunderdog.challegram.support.RippleSupport;
 import org.thunderdog.challegram.telegram.Tdlib;
 import org.thunderdog.challegram.theme.ColorId;
@@ -41,11 +42,12 @@ import org.thunderdog.challegram.util.text.Text;
 import org.thunderdog.challegram.widget.SparseDrawableView;
 
 import me.vkryl.core.collection.IntList;
+import me.vkryl.core.lambda.Destroyable;
 
 /**
  * One row of the forum topic list: topic icon, name, time, "Sender: last message" preview and badges.
  */
-public final class ForumTopicView extends SparseDrawableView {
+public final class ForumTopicView extends SparseDrawableView implements Destroyable {
   public static int getViewHeight () {
     return Screen.dp(64f);
   }
@@ -177,7 +179,8 @@ public final class ForumTopicView extends SparseDrawableView {
         AnimatedEmojiDrawable drawable = new AnimatedEmojiDrawable(this);
         // A decorative topic icon plays once; an idle list must not redraw at display refresh rate.
         if (!isAttached) drawable.detach();
-        drawable.setSticker(new TGStickerObj(tdlib, entry.value, null, entry.value.fullType), true);
+        // The size of an emoji, not of a sticker: it is drawn at 30 dp.
+        drawable.setSticker(new TGStickerObj(tdlib, entry.value, null, entry.value.fullType).setPreviewOptimizationMode(GifFile.OptimizationMode.EMOJI_PREVIEW), true);
         if (isAttached) {
           drawable.attach();
         }
@@ -208,6 +211,11 @@ public final class ForumTopicView extends SparseDrawableView {
     }
   }
 
+  /**
+   * For the rows on screen when the list closes: RecyclerView neither detaches nor recycles them, and the decoder and
+   * bitmaps of an animated icon stay for good while it has a receiver, even one nothing refers to any more.
+   */
+  @Override
   public void performDestroy () {
     setTopic(null);
     textMediaReceiver.performDestroy();
