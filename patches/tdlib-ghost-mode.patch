@@ -457,7 +457,7 @@ index 58781b7..9b2bf29 100644
    static uint64 save_unpin_all_dialog_messages_on_server_log_event(DialogId dialog_id);
  
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
-index e9e5288..ee60289 100644
+index e9e5288..7a334ac 100644
 --- a/td/telegram/MessagesManager.cpp
 +++ b/td/telegram/MessagesManager.cpp
 @@ -126,6 +126,7 @@
@@ -468,7 +468,67 @@ index e9e5288..ee60289 100644
  #include "td/utils/Slice.h"
  #include "td/utils/SliceBuilder.h"
  #include "td/utils/Time.h"
-@@ -16674,6 +16675,38 @@ Status MessagesManager::close_dialog(DialogId dialog_id) {
+@@ -1033,17 +1034,20 @@ class GetAllScheduledMessagesQuery final : public Td::ResultHandler {
+   Promise<Unit> promise_;
+   DialogId dialog_id_;
+   uint32 generation_;
++  vector<ScheduledServerMessageId> known_server_message_ids_;
+ 
+  public:
+   explicit GetAllScheduledMessagesQuery(Promise<Unit> &&promise) : promise_(std::move(promise)) {
+   }
+ 
+-  void send(DialogId dialog_id, int64 hash, uint32 generation) {
++  void send(DialogId dialog_id, int64 hash, uint32 generation,
++            vector<ScheduledServerMessageId> &&known_server_message_ids) {
+     auto input_peer = td_->dialog_manager_->get_input_peer(dialog_id, AccessRights::Read);
+     CHECK(input_peer != nullptr);
+ 
+     dialog_id_ = dialog_id;
+     generation_ = generation;
++    known_server_message_ids_ = std::move(known_server_message_ids);
+ 
+     send_query(
+         G()->net_query_creator().create(telegram_api::messages_getScheduledHistory(std::move(input_peer), hash)));
+@@ -1056,11 +1060,12 @@ class GetAllScheduledMessagesQuery final : public Td::ResultHandler {
+     }
+ 
+     if (result_ptr.ok()->get_id() == telegram_api::messages_messagesNotModified::ID) {
+-      td_->messages_manager_->on_get_scheduled_server_messages(dialog_id_, generation_, Auto(), true);
++      td_->messages_manager_->on_get_scheduled_server_messages(dialog_id_, generation_, Auto(), true,
++                                                               known_server_message_ids_);
+     } else {
+       auto info = get_messages_info(td_, dialog_id_, result_ptr.move_as_ok(), "GetAllScheduledMessagesQuery");
+       td_->messages_manager_->on_get_scheduled_server_messages(dialog_id_, generation_, std::move(info.messages),
+-                                                               false);
++                                                               false, known_server_message_ids_);
+     }
+ 
+     promise_.set_value(Unit());
+@@ -7771,7 +7776,8 @@ void MessagesManager::on_get_dialog_message_count(DialogId dialog_id, MessageSea
+ 
+ void MessagesManager::on_get_scheduled_server_messages(DialogId dialog_id, uint32 generation,
+                                                        vector<tl_object_ptr<telegram_api::Message>> &&messages,
+-                                                       bool is_not_modified) {
++                                                       bool is_not_modified,
++                                                       const vector<ScheduledServerMessageId> &known_server_message_ids) {
+   Dialog *d = get_dialog(dialog_id);
+   CHECK(d != nullptr);
+   if (generation < d->scheduled_messages_sync_generation) {
+@@ -7810,6 +7816,12 @@ void MessagesManager::on_get_scheduled_server_messages(DialogId dialog_id, uint3
+       has_scheduled_server_messages = true;
+     }
+   }
++  // a message that was added after the request had been sent can be absent in the response, but still exists
++  if (table_remove_if(old_server_message_ids, [&known_server_message_ids](const auto &it) {
++        return !td::contains(known_server_message_ids, it.first);
++      })) {
++    has_scheduled_server_messages = true;
++  }
+   on_update_dialog_has_scheduled_server_messages(dialog_id, has_scheduled_server_messages);
+ 
+   for (const auto &it : old_server_message_ids) {
+@@ -16674,6 +16686,38 @@ Status MessagesManager::close_dialog(DialogId dialog_id) {
    return Status::OK();
  }
  
@@ -507,7 +567,7 @@ index e9e5288..ee60289 100644
  Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> message_ids, MessageSource source,
                                        bool force_read) {
    CHECK(!td_->auth_manager_->is_bot());
-@@ -16690,7 +16723,9 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -16690,7 +16734,9 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
    bool is_dialog_history = source == MessageSource::DialogHistory || source == MessageSource::MessageThreadHistory ||
                             source == MessageSource::ForumTopicHistory || source == MessageSource::MonoforumHistory;
    bool need_read = force_read || is_dialog_history;
@@ -518,7 +578,7 @@ index e9e5288..ee60289 100644
    bool need_update_view_count = is_dialog_history || source == MessageSource::HistoryPreview ||
                                  source == MessageSource::DialogList || source == MessageSource::NewsFeed ||
                                  source == MessageSource::Story || source == MessageSource::Other;
-@@ -16953,8 +16988,9 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -16953,8 +16999,9 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
      }
    }
    if (!read_content_message_ids.empty()) {
@@ -529,7 +589,7 @@ index e9e5288..ee60289 100644
    }
    if (!read_reaction_message_ids.empty()) {
      td_->message_query_manager_->read_message_reactions_on_server(dialog_id, std::move(read_reaction_message_ids));
-@@ -16988,10 +17024,68 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -16988,10 +17035,68 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
      send_screenshot_taken_notification_message(d);
    }
  
@@ -598,7 +658,7 @@ index e9e5288..ee60289 100644
    if (source == MessageSource::MessageThreadHistory) {
      if (!top_thread_message_id.is_valid() || !max_message_id.is_valid()) {
        return Status::OK();
-@@ -17042,7 +17136,7 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -17042,7 +17147,7 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
        return Status::OK();
      }
  
@@ -607,7 +667,7 @@ index e9e5288..ee60289 100644
      return Status::OK();
    }
    if (source == MessageSource::MonoforumHistory) {
-@@ -17087,13 +17181,14 @@ void MessagesManager::read_dialog_inbox(Dialog *d, MessageId max_message_id) {
+@@ -17087,13 +17192,14 @@ void MessagesManager::read_dialog_inbox(Dialog *d, MessageId max_message_id) {
      }
    }
  
@@ -624,7 +684,7 @@ index e9e5288..ee60289 100644
      // call read_history_on_server after read_history_inbox to not have delay before request if all messages are read
      read_history_on_server(d, read_history_on_server_message_id);
    }
-@@ -17782,8 +17877,9 @@ class MessagesManager::ReadMessageThreadHistoryOnServerLogEvent {
+@@ -17782,8 +17888,9 @@ class MessagesManager::ReadMessageThreadHistoryOnServerLogEvent {
    }
  };
  
@@ -636,7 +696,7 @@ index e9e5288..ee60289 100644
      return;
    }
  
-@@ -17828,7 +17924,7 @@ void MessagesManager::read_history_on_server(Dialog *d, MessageId max_message_id
+@@ -17828,7 +17935,7 @@ void MessagesManager::read_history_on_server(Dialog *d, MessageId max_message_id
  
  void MessagesManager::read_message_thread_history_on_server(Dialog *d, MessageId top_thread_message_id,
                                                              MessageId max_message_id, MessageId last_message_id) {
@@ -645,7 +705,25 @@ index e9e5288..ee60289 100644
      return;
    }
  
-@@ -26666,18 +26762,23 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
+@@ -20008,8 +20115,16 @@ void MessagesManager::load_dialog_scheduled_messages(DialogId dialog_id, bool fr
+           }));
+     }
+   } else {
++    vector<ScheduledServerMessageId> known_server_message_ids;
++    const Dialog *d = get_dialog(dialog_id);
++    CHECK(d != nullptr);
++    if (d->scheduled_messages != nullptr) {
++      for (const auto &it : d->scheduled_messages->scheduled_message_date_) {
++        known_server_message_ids.push_back(it.first);
++      }
++    }
+     td_->create_handler<GetAllScheduledMessagesQuery>(std::move(promise))
+-        ->send(dialog_id, hash, scheduled_messages_sync_generation_);
++        ->send(dialog_id, hash, scheduled_messages_sync_generation_, std::move(known_server_message_ids));
+   }
+ }
+ 
+@@ -26666,18 +26781,23 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
    CHECK(m != nullptr);
    CHECK(m->message_id.is_valid());
  
@@ -680,7 +758,7 @@ index e9e5288..ee60289 100644
  
    CHECK(!m->notification_id.is_valid());
    if (is_message_notification_disabled(d, m)) {
-@@ -26811,13 +26912,15 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
+@@ -26811,13 +26931,15 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
      min_delay_ms = 1000;  // 1 second
    }
    auto ringtone_id = get_dialog_notification_ringtone_id(settings_dialog_id, settings_dialog);
@@ -698,7 +776,7 @@ index e9e5288..ee60289 100644
    return true;
  }
  
-@@ -29946,6 +30049,10 @@ void MessagesManager::on_send_dialog_action_timeout(DialogId dialog_id) {
+@@ -29946,6 +30068,10 @@ void MessagesManager::on_send_dialog_action_timeout(DialogId dialog_id) {
    if (action == DialogAction()) {
      return;
    }
@@ -709,7 +787,7 @@ index e9e5288..ee60289 100644
    LOG(INFO) << "Send " << action << " in " << dialog_id;
    td_->dialog_action_manager_->send_dialog_action(dialog_id, get_message_topic(dialog_id, m), {}, std::move(action),
                                                    Promise<Unit>());
-@@ -33096,7 +33203,7 @@ void MessagesManager::force_create_dialog(DialogId dialog_id, const char *source
+@@ -33096,7 +33222,7 @@ void MessagesManager::force_create_dialog(DialogId dialog_id, const char *source
                send_closure_later(G()->notification_manager(), &NotificationManager::add_notification,
                                   notification_group_id, NotificationGroupType::SecretChat, dialog_id, date, dialog_id,
                                   false, ringtone_id, 0, notification_info->new_secret_chat_notification_id_,
@@ -719,10 +797,20 @@ index e9e5288..ee60289 100644
            }
          }
 diff --git a/td/telegram/MessagesManager.h b/td/telegram/MessagesManager.h
-index 5eed37d..164ffa8 100644
+index 5eed37d..1150167 100644
 --- a/td/telegram/MessagesManager.h
 +++ b/td/telegram/MessagesManager.h
-@@ -2203,7 +2203,7 @@ class MessagesManager final : public Actor {
+@@ -214,7 +214,8 @@ class MessagesManager final : public Actor {
+   void on_get_dialog_message_count(DialogId dialog_id, MessageSearchFilter filter, int32 total_count);
+ 
+   void on_get_scheduled_server_messages(DialogId dialog_id, uint32 generation,
+-                                        vector<tl_object_ptr<telegram_api::Message>> &&messages, bool is_not_modified);
++                                        vector<tl_object_ptr<telegram_api::Message>> &&messages, bool is_not_modified,
++                                        const vector<ScheduledServerMessageId> &known_server_message_ids);
+ 
+   MessageFullId on_get_message(DialogId dialog_id, telegram_api::object_ptr<telegram_api::Message> message_ptr,
+                                bool from_update, bool is_scheduled, const char *source);
+@@ -2203,7 +2204,7 @@ class MessagesManager final : public Actor {
  
    void repair_dialog_unread_poll_vote_count(Dialog *d, Promise<Unit> &&promise, const char *source);
  

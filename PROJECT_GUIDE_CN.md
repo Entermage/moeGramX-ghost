@@ -126,7 +126,7 @@ flowchart LR
 - `app/src/main/java/moe/kirao/mgx/MoexConfig.java`：moeGramX 与本分支功能配置，使用应用私有目录中的 LevelDB。
 - `app/src/main/java/moe/kirao/mgx/ui/SettingsMoexController.java`：Ghost Mode、过滤和 Shadow Ban 等设置入口。
 - `tdlib/`：TDLib Java API、原生源码和构建配置。
-- `patches/tdlib-ghost-mode.patch`：相对 `tdlib/source/td` 的原生定制，包含 Ghost Mode 的已读、在线状态、未读提及和反应内容回执逻辑，以及临时推送通知向完整消息通知的交接。
+- `patches/tdlib-ghost-mode.patch`：相对 `tdlib/source/td` 的原生定制，包含 Ghost Mode 的已读、在线状态、未读提及和反应内容回执逻辑，临时推送通知向完整消息通知的交接，以及刚设的定时消息不被晚到的服务器列表删掉。
 - `tgcalls/`：Telegram 通话相关模块。
 - `vkryl/`：UI、核心工具和 LevelDB 等基础模块。
 - `extension/`：按构建配置选用的扩展实现。
@@ -235,6 +235,12 @@ FCM 到达后，TDLib 可以先用部分消息数据发布临时 `NewPushMessage
 这项修改保存在 `patches/tdlib-ghost-mode.patch`，与现有原生定制一起应用和编译。`tests/test_notification_handoff.py` 使用生产原生方法进行替换、更新合并和普通延迟回归检查；它使用运行环境替身，不能替代手机上的 FCM、厂商后台限制和悬浮提示验证。
 
 Java 通知层以 TDLib 的 `UpdateNotificationGroup.totalCount=0` 为整组清空依据：`TdlibNotificationGroup.updateGroup` 清除所有缓存项并回传移除对象，`TdlibNotificationHelper` 同步清理全局通知列表，再通过已有样式层取消 Android 通知。即使删除 ID 未列出此前保留的旧通知，也不会在后续刷新时重新显示它。非零组继续保留原有的划掉消息展示选项、隐藏边界和推送替换语义。`tests/test_notification_cache.py` 运行生产 Java 方法，验证残留旧项、全局缓存、隐藏状态及后续新通知；Android 发布、FCM 和厂商后台策略仍须设备验证。
+
+### 刚设的定时消息不被晚到的列表删掉
+
+TDLib 每次同步差异（启动、重连）后，第一次打开定时消息或“提醒”页都会向服务器请求完整列表，并删除本地有、答复里没有的消息。应用在发送定时消息的同时打开该页，两个请求几乎同时在途：服务器可能在新消息入库前就生成了答复，而答复在发送成功之后才到。这时刚发出的消息会从本地删除，页面变空或自动关闭；消息在服务器上仍会按时发出，重启后又能看到。
+
+`GetAllScheduledMessagesQuery` 现在记下发出请求时本地已有的服务器消息，`MessagesManager::on_get_scheduled_server_messages` 只删除其中答复里没有的；请求发出之后才出现的消息保留。请求前就有、服务器已删的消息仍照常删除。修改保存在 `patches/tdlib-ghost-mode.patch`，`tests/test_scheduled_messages.py` 编译生产方法，覆盖晚到的空答复、部分答复、正常删除和改期，并以去掉判断的版本作负面对照。
 
 ### Ghost Mode、过滤与 Shadow Ban
 
