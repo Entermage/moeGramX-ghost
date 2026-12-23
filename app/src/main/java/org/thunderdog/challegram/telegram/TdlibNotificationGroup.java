@@ -263,6 +263,16 @@ public class TdlibNotificationGroup implements Iterable<TdlibNotification> {
     return count;
   }
 
+  public int countWithout (@Nullable int[] removedNotificationIds) {
+    int count = notifications.size();
+    if (removedNotificationIds != null) {
+      for (int notificationId : removedNotificationIds) {
+        if (indexOfNotification(notificationId) != -1) count--;
+      }
+    }
+    return count;
+  }
+
   public TdlibNotification removeNotification (int notificationId) {
     int i = 0;
     for (TdlibNotification notification : notifications) {

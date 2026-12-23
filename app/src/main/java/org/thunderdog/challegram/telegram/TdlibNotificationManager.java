@@ -150,6 +150,7 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
   private static final int UPDATE_CALL_CHANNEL_SETTINGS = 26;
   private static final int DELETE_STALE_CHANNELS = 27;
   private static final int RESET_CALL_CHANNELS = 28;
+  private static final int ON_HIDDEN_USERS_CHANGED = 29;
 
   @SuppressWarnings("DeprecatedIsStillUsed")
   @Deprecated
@@ -557,6 +558,10 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
         }
         case ON_RESTART: {
           ((TdlibNotificationManager) object).onRestartImpl();
+          break;
+        }
+        case ON_HIDDEN_USERS_CHANGED: {
+          ((TdlibNotificationManager) object).onHiddenUsersChangedImpl();
           break;
         }
         case REMOVE_NOTIFICATIONS: {
@@ -3246,6 +3251,12 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
     sendLocked(ON_REBUILD_NOTIFICATIONS_SPECIFIC, chatId);
   }
 
+  /** Shadow Ban or Telegram's block list changed. */
+  @AnyThread
+  public void onHiddenUsersChanged () {
+    queue.send(ON_HIDDEN_USERS_CHANGED, this);
+  }
+
   @AnyThread
   public void onDropNotificationData (boolean hideAll) {
     queue.send(ON_DROP_NOTIFICATION_DATA, hideAll ? 1 : 0, 0, this);
@@ -3367,6 +3378,11 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
   @NotificationThread
   private void onDropNotificationDataImpl (boolean hideAll) {
     notification.onDropNotificationData(hideAll);
+  }
+
+  @NotificationThread
+  private void onHiddenUsersChangedImpl () {
+    notification.onHiddenUsersChanged();
   }
 
   @NotificationThread

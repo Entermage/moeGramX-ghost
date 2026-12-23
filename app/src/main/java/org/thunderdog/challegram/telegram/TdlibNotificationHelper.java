@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Set;
 
 import me.vkryl.core.util.FilteredIterator;
+import moe.kirao.mgx.MoexMessageFilter;
 import tgx.td.ChatId;
 import tgx.td.Td;
 
@@ -150,9 +151,9 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
       if (accept(rawGroup.type)) {
         // TDLib may still store pins from before their group was muted, or from before they were filtered.
         // Without this they come back on every start.
-        final TdApi.Notification[] kept = withoutMutedGroupPins(rawGroup.chatId, rawGroup.id, rawGroup.notifications, true);
-        rawGroup.totalCount = Math.max(0, rawGroup.totalCount - (rawGroup.notifications.length - kept.length));
-        rawGroup.notifications = kept;
+        rawGroup.notifications = withoutHiddenUsers(rawGroup.id, rawGroup.notifications);
+        rawGroup.notifications = withoutMutedGroupPins(rawGroup.chatId, rawGroup.id, rawGroup.notifications, true);
+        rawGroup.totalCount = withoutDropped(rawGroup.id, rawGroup.chatId, rawGroup.totalCount, rawGroup.notifications.length);
         TdlibNotificationGroup group = new TdlibNotificationGroup(tdlib, rawGroup);
         if (!group.isEmpty()) {
           groups.put(rawGroup.id, group);
@@ -176,6 +177,92 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
 
   private boolean haveRebuilt;
 
+  // Unread messages whose notification was dropped here, by notification group.
+  private final Map<Integer, Set<Long>> droppedMessageIds = new HashMap<>();
+
+  private void drop (int notificationGroupId, int notificationId, TdApi.NotificationType type) {
+    final long messageId = type instanceof TdApi.NotificationTypeNewMessage ? ((TdApi.NotificationTypeNewMessage) type).message.id :
+      type instanceof TdApi.NotificationTypeNewPushMessage ? ((TdApi.NotificationTypeNewPushMessage) type).messageId : 0;
+    if (messageId != 0) {
+      Set<Long> messageIds = droppedMessageIds.get(notificationGroupId);
+      if (messageIds == null) {
+        droppedMessageIds.put(notificationGroupId, messageIds = new HashSet<>());
+      }
+      messageIds.add(messageId);
+    }
+    tdlib.client().send(new TdApi.RemoveNotification(notificationGroupId, notificationId), tdlib.silentHandler());
+  }
+
+  // TDLib's total is the number of unread messages: a dropped one is counted until it is read, not only until its
+  // notification is removed. Counting it here would show the chat's other notifications again, with a wrong number.
+  private int withoutDropped (int notificationGroupId, long chatId, int totalCount, int shownCount) {
+    final Set<Long> messageIds = droppedMessageIds.get(notificationGroupId);
+    if (messageIds == null) return totalCount;
+    final TdApi.Chat chat = tdlib.chat(chatId);
+    if (totalCount == 0) {
+      messageIds.clear();
+    } else if (chat != null) {
+      final Iterator<Long> iterator = messageIds.iterator();
+      while (iterator.hasNext()) {
+        if (iterator.next() <= chat.lastReadInboxMessageId) iterator.remove();
+      }
+    }
+    if (messageIds.isEmpty()) {
+      droppedMessageIds.remove(notificationGroupId);
+      return totalCount;
+    }
+    return Math.max(shownCount, totalCount - messageIds.size());
+  }
+
+  // Messages of somebody hidden by Shadow Ban or by Telegram's block list aren't shown in chats, so they don't notify.
+  // Calls and new secret chats aren't messages.
+  private boolean isFromHiddenUser (TdApi.NotificationType type) {
+    final TdApi.MessageSender senderId;
+    switch (type.getConstructor()) {
+      case TdApi.NotificationTypeNewMessage.CONSTRUCTOR:
+        senderId = ((TdApi.NotificationTypeNewMessage) type).message.senderId;
+        break;
+      case TdApi.NotificationTypeNewPushMessage.CONSTRUCTOR:
+        senderId = ((TdApi.NotificationTypeNewPushMessage) type).senderId;
+        break;
+      default:
+        return false;
+    }
+    return senderId instanceof TdApi.MessageSenderUser &&
+      MoexMessageFilter.hidesNotificationsFrom(tdlib, ((TdApi.MessageSenderUser) senderId).userId);
+  }
+
+  // Returns the notifications to keep.
+  private TdApi.Notification[] withoutHiddenUsers (int notificationGroupId, TdApi.Notification[] notifications) {
+    List<TdApi.Notification> kept = new ArrayList<>(notifications.length);
+    for (TdApi.Notification notification : notifications) {
+      if (isFromHiddenUser(notification.type)) {
+        drop(notificationGroupId, notification.id, notification.type);
+      } else {
+        kept.add(notification);
+      }
+    }
+    return kept.size() == notifications.length ? notifications : kept.toArray(new TdApi.Notification[0]);
+  }
+
+  // Returns how many of the added notifications were dropped.
+  private int dropHiddenUserNotifications (TdApi.UpdateNotificationGroup update) {
+    if (update.addedNotifications == null) return 0;
+    final int addedCount = update.addedNotifications.length;
+    update.addedNotifications = withoutHiddenUsers(update.notificationGroupId, update.addedNotifications);
+    return addedCount - update.addedNotifications.length;
+  }
+
+  // Somebody was hidden just now: what they sent before goes too. TDLib's answer takes it from the lists here and
+  // from the screen.
+  public void onHiddenUsersChanged () {
+    for (TdlibNotification notification : notifications) {
+      if (isFromHiddenUser(notification.getNotificationContent())) {
+        drop(notification.group().getId(), notification.getId(), notification.getNotificationContent());
+      }
+    }
+  }
+
   // Topic settings are separate from the chat mute state used by this TDLib's local notifications.
   // Returns how many of the added notifications were dropped.
   private int dropMutedTopicNotifications (TdApi.UpdateNotificationGroup update) {
@@ -191,7 +278,7 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
           kept = new ArrayList<>();
           for (int j = 0; j < i; j++) kept.add(update.addedNotifications[j]);
         }
-        tdlib.client().send(new TdApi.RemoveNotification(update.notificationGroupId, notification.id), tdlib.silentHandler());
+        drop(update.notificationGroupId, notification.id, notification.type);
       } else if (kept != null) {
         kept.add(notification);
       }
@@ -242,7 +329,7 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
     List<TdApi.Notification> kept = new ArrayList<>(notifications.length);
     for (TdApi.Notification notification : notifications) {
       if (isPinnedNotification(notification) && !topicEnablesPins(notification) && !(restored && isTopicUnknown(notification))) {
-        tdlib.client().send(new TdApi.RemoveNotification(notificationGroupId, notification.id), tdlib.silentHandler());
+        drop(notificationGroupId, notification.id, notification.type);
       } else {
         kept.add(notification);
       }
@@ -261,11 +348,13 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
   public void updateGroup (TdApi.UpdateNotificationGroup update) {
     if (!accept(update.type))
       return;
-    final int droppedCount = dropMutedTopicNotifications(update) + dropMutedGroupPinNotifications(update);
-    if (droppedCount > 0) {
-      // TDLib still counts the dropped notifications until it handles their RemoveNotification.
-      update.totalCount = Math.max(0, update.totalCount - droppedCount);
+    final int droppedCount = dropHiddenUserNotifications(update) + dropMutedTopicNotifications(update) + dropMutedGroupPinNotifications(update);
+    TdlibNotificationGroup group = findNotificationGroup(update.notificationGroupId);
+    int shownCount = update.addedNotifications != null ? update.addedNotifications.length : 0;
+    if (group != null) {
+      shownCount += group.countWithout(update.removedNotificationIds);
     }
+    update.totalCount = withoutDropped(update.notificationGroupId, update.chatId, update.totalCount, shownCount);
     // Nothing that was added is left to alert about: no sound, no re-shown dismissed group.
     boolean isSilent = update.notificationSoundId == 0 || (droppedCount > 0 && update.addedNotifications.length == 0);
     if (!isSilent && update.notificationSettingsChatId != 0 && ChatId.isUserChat(update.notificationSettingsChatId) && tdlib.settings().needMuteNonContacts()) {
@@ -275,7 +364,6 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
         isSilent = true;
       }
     }
-    TdlibNotificationGroup group = findNotificationGroup(update.notificationGroupId);
     if (group != null) {
       List<TdlibNotification> addedNotifications, removedNotifications;
       if (update.addedNotifications != null && update.addedNotifications.length > 0) {
@@ -605,6 +693,7 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
       }
       groups.clear();
       notifications.clear();
+      droppedMessageIds.clear();
     }
     tdlib.settings().deleteHiddenNotificationIds();
     if (!hideAll && update) {

@@ -52,6 +52,11 @@ public final class MoexMessageFilter {
       MoexShadowUnreadManager.isMainBlocked(tdlib, userId);
   }
 
+  public static boolean hidesNotificationsFrom (Tdlib tdlib, long userId) {
+    return isShadowBannedUser(tdlib, userId) ||
+      tdlib != null && userId != 0 && MoexShadowUnreadManager.isInSavedMainList(tdlib, userId);
+  }
+
   public static boolean matches (Tdlib tdlib, TdApi.Message message) {
     return isShadowBanned(tdlib, message) || matchesRegex(message);
   }

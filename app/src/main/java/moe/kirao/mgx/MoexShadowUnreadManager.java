@@ -72,6 +72,19 @@ public final class MoexShadowUnreadManager {
     return tdlib.chatFullyBlocked(tgx.td.ChatId.fromUserId(userId));
   }
 
+  /**
+   * The list this login had last time, as long as nothing has asked for the current one: a push that starts the app
+   * brings a notification before that. Starts no request.
+   */
+  public static boolean isInSavedMainList (@NonNull Tdlib tdlib, long userId) {
+    AccountState state = accountState(tdlib);
+    synchronized (state) {
+      if (state.hiddenUsersReady || state.blockOverrides.containsKey(userId)) return false;
+    }
+    long[] userIds = MoexConfig.instance().getMainBlockedUsers(tdlib.id(), tdlib.myUserId(true));
+    return userIds != null && java.util.Arrays.binarySearch(userIds, userId) >= 0; // saved in order
+  }
+
   public static boolean areHiddenUsersReady (@NonNull Tdlib tdlib) {
     AccountState state = accountState(tdlib);
     synchronized (state) { return state.hiddenUsersReady; }
@@ -244,6 +257,7 @@ public final class MoexShadowUnreadManager {
       revision = state.hiddenUsersRevision;
       listeners = new ArrayList<>(state.hiddenUsersListeners);
     }
+    tdlib.notifications().onHiddenUsersChanged();
     tdlib.ui().post(() -> {
       for (HiddenUsersListener listener : listeners) {
         synchronized (state) {

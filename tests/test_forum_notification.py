@@ -32,6 +32,7 @@ public class NotificationHarness {
   static boolean lastMentionGroup;
   static class Mute {static boolean dropsNotification(Tdlib t,TdApi.Message m,boolean mentionGroup){lastMentionGroup=mentionGroup;return m.muted;}}
   final Tdlib tdlib=new Tdlib();
+  void drop(int group,int id,Object type){tdlib.client().send(new TdApi.RemoveNotification(group,id),tdlib.silentHandler());}
   METHOD
   static void check(boolean b,String m){if(!b)throw new AssertionError(m);}
   static TdApi.Notification message(int id,boolean muted){return new TdApi.Notification(id,new TdApi.NotificationTypeNewMessage(muted));}

@@ -6,25 +6,29 @@ public class NotificationCacheHarness {
   static class Type { final int value; Type(int v) { value=v; } int getConstructor() { return value; } }
   static class TdApi {
     static class ChatNotificationSettings { boolean useDefaultMuteFor=true, useDefaultDisablePinnedMessageNotifications=true; int muteFor; }
-    static class Chat { long id; final ChatNotificationSettings notificationSettings=new ChatNotificationSettings(); Chat(long id) { this.id=id; } }
+    static class Chat { long id, lastReadInboxMessageId; final ChatNotificationSettings notificationSettings=new ChatNotificationSettings(); Chat(long id) { this.id=id; } }
     static class NotificationSettingsScope {}
     static class NotificationSettingsScopeGroupChats extends NotificationSettingsScope {}
     static class NotificationGroupType extends Type { NotificationGroupType() { super(0); } }
     static class NotificationGroupTypeMentions extends NotificationGroupType { }
+    static class NotificationType extends Type { NotificationType(int v) { super(v); } }
+    static class MessageSender {}
+    static class MessageSenderUser extends MessageSender { final long userId; MessageSenderUser(long id) { userId=id; } }
+    static class MessageSenderChat extends MessageSender {}
     static class RemoveNotification { final int group, id; RemoveNotification(int g,int i) { group=g; id=i; } }
-    static class NotificationTypeNewMessage extends Type {
+    static class NotificationTypeNewMessage extends NotificationType {
       static final int CONSTRUCTOR=1; Message message;
       NotificationTypeNewMessage(Message m) { super(CONSTRUCTOR); message=m; }
     }
-    static class NotificationTypeNewPushMessage extends Type {
-      static final int CONSTRUCTOR=2; long messageId; Object senderId, content;
-      NotificationTypeNewPushMessage(long id) { super(CONSTRUCTOR); messageId=id; senderId=7L; }
+    static class NotificationTypeNewPushMessage extends NotificationType {
+      static final int CONSTRUCTOR=2; long messageId; MessageSender senderId; Object content;
+      NotificationTypeNewPushMessage(long id) { super(CONSTRUCTOR); messageId=id; senderId=ORDINARY; }
     }
-    static class Message { long id, chatId=123; Object senderId=7L, content; boolean topicMuted, topicPinsEnabled, topicUnknown; Message(long i) { id=i; } }
+    static class Message { long id, chatId=123; MessageSender senderId=ORDINARY; Object content; boolean topicMuted, topicPinsEnabled, topicUnknown; Message(long i) { id=i; } }
     static class FormattedText { TextEntity[] entities; }
     static class TextEntity { Type type; }
     static class User { boolean isContact=true; }
-    static class Notification { int id; Type type; Notification(int i,Type t) { id=i; type=t; } }
+    static class Notification { int id; NotificationType type; Notification(int i,NotificationType t) { id=i; type=t; } }
     static class NotificationGroup {
       int id, totalCount; long chatId; NotificationGroupType type; Notification[] notifications;
       NotificationGroup(int i,NotificationGroupType t,long c,int count,Notification... n) { id=i; type=t; chatId=c; totalCount=count; notifications=n; }
@@ -63,8 +67,8 @@ public class NotificationCacheHarness {
     boolean needNotificationAppVersionUpdate(int accountId) { return false; }
   }
   static class Client {
-    final List<Integer> removed=new ArrayList<>();
-    void send(TdApi.RemoveNotification query,Object handler) { removed.add(query.id); }
+    final List<Integer> removed=new ArrayList<>(), removedFrom=new ArrayList<>();
+    void send(TdApi.RemoveNotification query,Object handler) { removed.add(query.id); removedFrom.add(query.group); }
   }
   // Topic settings double; XgramTopicMute's own decision has a production-class suite (test_forum_notification).
   static class Mute {
@@ -73,11 +77,17 @@ public class NotificationCacheHarness {
     static boolean enablesPins(Tdlib tdlib,TdApi.Message message) { return message.topicPinsEnabled; }
   }
   static final Object PIN=new Object();
+  static final TdApi.MessageSenderUser ORDINARY=new TdApi.MessageSenderUser(7), HIDDEN=new TdApi.MessageSenderUser(666);
+  // Who is hidden is decided by production classes in test_shadow_membership.
+  static class MoexMessageFilter {
+    static boolean hidesNotificationsFrom(Tdlib tdlib,long userId) { return tdlib.hiddenUsers.contains(userId); }
+  }
   static class Tdlib {
     // Chat 123 is a group, 55 is a private chat.
+    final Set<Long> hiddenUsers=new HashSet<>(); long lastRead;
     int scopeMuteFor; boolean useDefaultMuteFor=true, useDefaultPins=true; int chatMuteFor;
     TdApi.Chat chat(long id) {
-      TdApi.Chat chat=new TdApi.Chat(id);
+      TdApi.Chat chat=new TdApi.Chat(id); chat.lastReadInboxMessageId=lastRead;
       chat.notificationSettings.useDefaultMuteFor=useDefaultMuteFor; chat.notificationSettings.muteFor=chatMuteFor;
       chat.notificationSettings.useDefaultDisablePinnedMessageNotifications=useDefaultPins;
       return chat;
@@ -106,9 +116,10 @@ public class NotificationCacheHarness {
   static class TdlibNotification implements Comparable<TdlibNotification> {
     final TdApi.Notification raw; final TdlibNotificationGroup group; final int id;
     TdlibNotification(Tdlib tdlib,TdApi.Notification raw,TdlibNotificationGroup group) { this.raw=raw; this.group=group; this.id=raw.id; }
-    int getId() { return raw.id; }
+    TdlibNotification(int id) { this.raw=null; this.group=null; this.id=id; }
+    int getId() { return id; }
     long getChatId() { return group.chatId; }
-    Type getNotificationContent() { return raw.type; }
+    TdApi.NotificationType getNotificationContent() { return raw.type; }
     TdlibNotificationGroup group() { return group; }
     void markAsEdited(boolean display) {}
     public int compareTo(TdlibNotification other) { return Integer.compare(getId(),other.getId()); }
@@ -275,6 +286,11 @@ public class NotificationCacheHarness {
     check(group.notifications().size()==1 && helper.notifications.size()==1,"cache keeps only real notifications");
     helper.updateGroup(update(1,null,4523,4524)); // TDLib's answer to RemoveNotification
     check(helper.displays==0 && helper.hides==0 && group.notifications().size()==1,"the later TDLib removal changes nothing visible");
+    // The total is the number of unread messages: TDLib keeps the dropped ones in it.
+    helper=new Helper(); group=fixture(helper,4,1,message(4522,111));
+    helper.updateGroup(sounding(3,new TdApi.Notification[]{mutedTopic(4523,112),mutedTopic(4524,113)}));
+    helper.updateGroup(update(3,null,4523,4524));
+    check(helper.displays==0 && helper.hides==0 && group.getTotalCount()==1,"unread messages without a notification show nothing again");
   }
   static void filteredHidden() {
     Helper helper=new Helper(); TdlibNotificationGroup group=fixture(helper,4,2,message(4521,110),message(4522,111));
@@ -385,6 +401,62 @@ public class NotificationCacheHarness {
     topicLevel.updateGroup(u);
     check(topicLevel.tdlib.client.removed.equals(List.of(53)) && topicLevel.displayedIds.equals(List.of(52)),"a topic that enables pins keeps them; other pins drop");
   }
+  static TdApi.Notification from(TdApi.MessageSender sender,TdApi.Notification n) {
+    if (n.type instanceof TdApi.NotificationTypeNewMessage) ((TdApi.NotificationTypeNewMessage) n.type).message.senderId=sender;
+    else ((TdApi.NotificationTypeNewPushMessage) n.type).senderId=sender;
+    return n;
+  }
+  static Helper hiding() { Helper h=new Helper(); h.tdlib.hiddenUsers.add(666L); return h; }
+  static void hiddenUser() {
+    Helper h=hiding();
+    h.updateGroup(sounding(1,new TdApi.Notification[]{from(HIDDEN,push(60,600))}));
+    check(h.alerts==0 && h.displays==0 && h.groups.isEmpty() && !h.tdlib.pending,"a push from a hidden user shows nothing");
+    h.updateGroup(sounding(1,new TdApi.Notification[]{from(HIDDEN,message(61,600))},60));
+    check(h.alerts==0 && h.displays==0 && h.groups.isEmpty() && h.tdlib.client.removed.equals(List.of(60,61)),"nor does the message that replaces it");
+    TdApi.UpdateNotificationGroup mention=sounding(1,new TdApi.Notification[]{from(HIDDEN,message(62,601))});
+    mention.type=new TdApi.NotificationGroupTypeMentions(); mention.notificationGroupId=9;
+    h.updateGroup(mention);
+    check(h.alerts==0 && h.displays==0 && h.tdlib.client.removedFrom.equals(List.of(4,4,9)),"a mention by a hidden user doesn't notify either");
+    h.updateGroup(sounding(3,new TdApi.Notification[]{from(HIDDEN,message(63,602)),message(64,603)}));
+    check(h.alerts==1 && h.displayedIds.equals(List.of(64)),"the next message of somebody else notifies");
+    check(h.groups.get(4).getTotalCount()==1,"messages of hidden users aren't counted");
+    h.updateGroup(update(3,null,63));
+    check(h.displays==1 && h.groups.get(4).getTotalCount()==1,"TDLib's removal doesn't show the chat again");
+    h.updateGroup(sounding(4,new TdApi.Notification[]{from(HIDDEN,message(65,604))})); h.updateGroup(update(4,null,65));
+    check(h.displays==1 && h.alerts==1,"a later message of a hidden user leaves the notification alone");
+    h.updateGroup(sounding(5,new TdApi.Notification[]{from(new TdApi.MessageSenderChat(),message(66,605))}));
+    check(h.alerts==2 && h.groups.get(4).getTotalCount()==2,"a chat as the sender is never a hidden user");
+    h.tdlib.lastRead=604; // everything up to here was read
+    h.updateGroup(update(1,null,64));
+    check(h.groups.get(4).getTotalCount()==1 && h.displayedIds.equals(List.of(66)),"read messages aren't left out of the count twice");
+    h.updateGroup(sounding(2,new TdApi.Notification[]{message(67,606)}));
+    check(h.groups.get(4).getTotalCount()==2 && !h.droppedMessageIds.containsKey(4),"nothing is remembered about read messages");
+    h.updateGroup(update(0,null,66,67));
+    check(h.groups.isEmpty() && h.notifications.isEmpty() && h.hides==1,"a read chat is hidden as before");
+  }
+  static void hiddenUserRestored() {
+    Helper h=hiding(); TdApi.NotificationGroupType messages=new TdApi.NotificationGroupType();
+    h.restoreState(new TdApi.UpdateActiveNotifications(
+      new TdApi.NotificationGroup(4,messages,123,3,from(HIDDEN,message(70,700)),message(71,701),from(HIDDEN,push(72,702))),
+      new TdApi.NotificationGroup(5,messages,55,1,from(HIDDEN,message(73,703)))));
+    check(h.tdlib.client.removed.equals(List.of(70,72,73)) && h.tdlib.client.removedFrom.equals(List.of(4,4,5)),"stored notifications of a hidden user don't come back");
+    check(h.groups.keySet().equals(Set.of(4)) && h.groups.get(4).getTotalCount()==1 && h.notifications.size()==1,"what is left is restored and counted");
+    h.updateGroup(update(3,null,70,72));
+    check(h.displays==0 && h.groups.get(4).getTotalCount()==1,"TDLib's removal changes nothing after a restart either");
+  }
+  static void hiddenLater() {
+    Helper h=new Helper();
+    TdlibNotificationGroup mixed=fixture(h,4,3,from(HIDDEN,message(80,800)),message(81,801),from(HIDDEN,push(82,802)));
+    fixture(h,5,1,from(HIDDEN,message(83,803))); fixture(h,6,1,message(84,804));
+    h.onHiddenUsersChanged();
+    check(h.tdlib.client.removed.isEmpty(),"nobody hidden: nothing goes");
+    h.tdlib.hiddenUsers.add(666L); h.onHiddenUsersChanged();
+    check(h.tdlib.client.removed.equals(List.of(80,82,83)) && h.tdlib.client.removedFrom.equals(List.of(4,4,5)),"only what the hidden user sent goes, from its own group");
+    h.updateGroup(update(3,null,80)); h.updateGroup(update(3,null,82));
+    TdApi.UpdateNotificationGroup last=update(1,null,83); last.notificationGroupId=5; h.updateGroup(last);
+    check(h.alerts==0 && h.hides==1 && !h.groups.containsKey(5),"a chat left without notifications disappears silently");
+    check(h.displayedIds.equals(List.of(81)) && mixed.getTotalCount()==1 && h.notifications.size()==2,"the others stay with the right count");
+  }
   public static void main(String[] args) {
     switch(args[0]) {
       case "stale-and-current": staleAndCurrent(); break;
@@ -402,6 +474,9 @@ public class NotificationCacheHarness {
       case "restored-pins": restoredPins(); break;
       case "unmuted-group-pins": unmutedGroupPins(); break;
       case "own-pin-settings": ownPinSettings(); break;
+      case "hidden-user": hiddenUser(); break;
+      case "hidden-user-restored": hiddenUserRestored(); break;
+      case "hidden-later": hiddenLater(); break;
       default: throw new AssertionError("unknown scenario: "+args[0]);
     }
     System.out.println("Notification cache production-method scenario passed: "+args[0]);

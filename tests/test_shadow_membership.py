@@ -14,7 +14,7 @@ LOADER = JAVA / "org/thunderdog/challegram/component/chat/MessagesLoader.java"
 def membership_sources():
     methods = "\n".join(block(SHADOW, name) for name in (
         "public interface Callback", "public interface HiddenUsersCallback", "public interface HiddenUsersListener",
-        "public static boolean isMainBlocked (", "public static boolean areHiddenUsersReady (",
+        "public static boolean isMainBlocked (", "public static boolean isInSavedMainList (", "public static boolean areHiddenUsersReady (",
         "public static long hiddenUsersRevision (", "public static void ensureHiddenUsers (",
         "public static void refreshHiddenUsers (", "public static long blockListGeneration (",
         "public static void onBlockListResult (", "private static void deliverHiddenUsers (", "public static void cancelHiddenUsers (",
@@ -125,6 +125,8 @@ public class Tdlib {
   public int id(){return account;} public boolean isSelfUserId(long u){return u==999;}
   public boolean chatFullyBlocked(long c){return cachedBlocked.contains(c);}
   public Dispatcher ui(){return dispatcher;}
+  /** The notification manager: how often it was told to look for hidden users. */
+  public int notificationChecks; public Tdlib notifications(){return this;} public void onHiddenUsersChanged(){notificationChecks++;}
   public interface Handler {void result(TdApi.MessageSenders s,TdApi.Error e);}
   public static class Request {public TdApi.GetBlockedMessageSenders f; public Handler h; Request(TdApi.GetBlockedMessageSenders f,Handler h){this.f=f;this.h=h;} }
   public void send(TdApi.GetBlockedMessageSenders f,Handler h){sends++;pending.add(new Request(f,h));}
@@ -162,10 +164,12 @@ class ShadowMembershipTest(unittest.TestCase):
     check(a.cachedBlocked.isEmpty()&&MoexMessageFilter.shouldHideInChat(a,new TdApi.Message(42),false),"server blocked user hidden without private chat cache");
     check(!MoexMessageFilter.shouldHideInChat(a,new TdApi.Message(44),false),"ordinary sender remains visible");
     check(!MoexMessageFilter.isShadowBannedUser(b,42),"other account isolated");
+    check(a.notificationChecks==1&&b.notificationChecks==0,"notifications are looked through when the list arrives, only for this account");
     int sends=a.sends;ensureHiddenUsers(a,cb);cancelHiddenUsers(a,cb);a.ui().flush();
     check(success==1&&a.sends==sends,"ready fast-path cancellation is effective and does not reload");
     MoexConfig.instance().set(7,42,55);a.ui().flush();
     check(a.sends==sends&&areHiddenUsersReady(a),"manual edit retains ready server snapshot without refetch");
+    check(a.notificationChecks==2&&MoexMessageFilter.hidesNotificationsFrom(a,55)&&!MoexMessageFilter.hidesNotificationsFrom(a,44),"a manual ban hides that user's notifications at once");
     long unreadGeneration=accountState(a).generation;
     onBlockListChanged(a,42,false);a.ui().flush();
     check(MoexMessageFilter.isShadowBannedUser(a,42),"manual ban survives server unblock");
@@ -226,6 +230,11 @@ class ShadowMembershipTest(unittest.TestCase):
     MoexConfig config=MoexConfig.instance();int[] ready={0},changes={0};
     Tdlib a=new Tdlib(7);a.myUserId=500;ensureHiddenUsers(a,r->ready[0]+=r?1:0);a.ui().flush();a.answer(42,43);a.ui().flush();
     check(Arrays.equals(config.getMainBlockedUsers(7,500),new long[]{42,43}),"the complete list is saved");
+    Tdlib woken=new Tdlib(7);woken.myUserId=500;
+    check(MoexMessageFilter.hidesNotificationsFrom(woken,42)&&!MoexMessageFilter.hidesNotificationsFrom(woken,44)&&!MoexMessageFilter.hidesNotificationsFrom(woken,500),"an app started by a push knows the saved list");
+    check(woken.pending.isEmpty()&&woken.sends==0&&!areHiddenUsersReady(woken),"without asking the server or claiming to have the list");
+    onBlockListChanged(woken,42,false);check(!MoexMessageFilter.hidesNotificationsFrom(woken,42),"an unblock is newer than the saved list");
+    woken=new Tdlib(7);woken.myUserId=501;check(!MoexMessageFilter.hidesNotificationsFrom(woken,42),"the list of another login isn't used");
     Tdlib b=new Tdlib(7);b.myUserId=500;addHiddenUsersListener(b,r->changes[0]++);
     ensureHiddenUsers(b,r->ready[0]+=r?1:0);b.ui().flush();
     check(ready[0]==2&&isMainBlocked(b,42)&&b.pending.size()==1,"the next start filters at once and still asks the server");

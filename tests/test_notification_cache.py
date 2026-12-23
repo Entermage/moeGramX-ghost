@@ -16,6 +16,7 @@ BASE = ROOT / "app/src/main/java/org/thunderdog/challegram/telegram"
 GROUP = BASE / "TdlibNotificationGroup.java"
 HELPER = BASE / "TdlibNotificationHelper.java"
 NOTIFICATION = BASE / "TdlibNotification.java"
+DROPPED = "private final Map<Integer, Set<Long>> droppedMessageIds = new HashMap<>();\n"
 
 
 def source_for(group=GROUP, helper=HELPER):
@@ -26,19 +27,22 @@ def source_for(group=GROUP, helper=HELPER):
         "public boolean isHidden ()", "public boolean isHidden (int notificationId)",
         "private void setNotificationData (", "private void increaseHiddenNotificationId (",
         "public void markAsVisible ()", "private void restoreData ()",
+        "public int countWithout (", "private int indexOfNotification (",
     ))
     helper_methods = "\n".join(block(helper, signature) for signature in (
         "public void updateGroup (", "private void onGroupChanged (",
         "private boolean dropsGroupPins (", "private boolean topicEnablesPins (", "private boolean isTopicUnknown (",
         "private static boolean isPinnedNotification (",
         "private TdApi.Notification[] withoutMutedGroupPins (", "private int dropMutedGroupPinNotifications (",
-        "public void restoreState (",
+        "public void restoreState (", "private void drop (", "private int withoutDropped (",
+        "private boolean isFromHiddenUser (", "private TdApi.Notification[] withoutHiddenUsers (",
+        "private int dropHiddenUserNotifications (", "public void onHiddenUsersChanged (",
     )).replace("moe.kirao.mgx.topics.XgramTopicMute", "Mute")
     drop_method = block(helper, "private int dropMutedTopicNotifications (").replace(
         "moe.kirao.mgx.topics.XgramTopicMute", "Mute")
     return (ROOT / "tests/NotificationCacheHarness.java").read_text().replace(
         "/* GROUP_METHODS */", group_methods).replace(
-        "/* HELPER_METHODS */", helper_methods).replace("/* DROP_METHOD */", drop_method).replace(
+        "/* HELPER_METHODS */", DROPPED + helper_methods).replace("/* DROP_METHOD */", drop_method).replace(
         "/* NOTIFICATION_HIDDEN_METHOD */", block(NOTIFICATION, "public boolean isHidden ()"))
 
 
@@ -155,13 +159,39 @@ class NotificationCacheTest(unittest.TestCase):
             "deletion plus filtered message keeps a dismissed group hidden")
 
     def test_negative_filter_without_count_adjustment(self):
-        self.filter_negative("update.totalCount = Math.max(0, update.totalCount - droppedCount);", "",
+        self.filter_negative("update.totalCount = withoutDropped(update.notificationGroupId, update.chatId, update.totalCount, shownCount);", "",
                              "filtered-partial", "count excludes only the filtered notification")
+
+    def test_negative_dropped_messages_leave_the_count_only_once(self):
+        # As before: subtracted from the update that brought them, back again with TDLib's next total.
+        self.filter_negative("update.totalCount = withoutDropped(update.notificationGroupId, update.chatId, update.totalCount, shownCount);",
+                             "update.totalCount = Math.max(0, update.totalCount - droppedCount);",
+                             "filtered-all", "unread messages without a notification show nothing again")
+
+    def test_hidden_user_never_notifies(self):
+        self.run_case("hidden-user")
+
+    def test_hidden_user_stays_away_after_a_restart(self):
+        self.run_case("hidden-user-restored")
+
+    def test_hiding_a_user_removes_what_is_shown(self):
+        self.run_case("hidden-later")
+
+    def test_negative_without_hidden_user_filter_pushes_alert(self):
+        self.filter_negative("dropHiddenUserNotifications(update) + ", "", "hidden-user",
+                             "a push from a hidden user shows nothing")
+
+    def test_negative_restore_without_hidden_user_filter(self):
+        self.filter_negative("rawGroup.notifications = withoutHiddenUsers(rawGroup.id, rawGroup.notifications);", "",
+                             "hidden-user-restored", "stored notifications of a hidden user don't come back")
+
+    def test_negative_read_messages_left_out_of_the_count(self):
+        self.filter_negative("if (iterator.next() <= chat.lastReadInboxMessageId) iterator.remove();", "iterator.next();",
+                             "hidden-user", "nothing is remembered about read messages")
 
     def test_negative_previous_filter_rings_for_filtered_burst(self):
         text = HELPER.read_text()
-        old = ("if (droppedCount > 0) {\n      // TDLib still counts the dropped notifications until it handles their RemoveNotification.\n"
-               "      update.totalCount = Math.max(0, update.totalCount - droppedCount);\n    }")
+        old = "update.totalCount = withoutDropped(update.notificationGroupId, update.chatId, update.totalCount, shownCount);"
         self.assertEqual(text.count(old), 1)
         with tempfile.TemporaryDirectory(prefix="notification-filter-previous-") as tmp:
             previous = Path(tmp) / HELPER.name
