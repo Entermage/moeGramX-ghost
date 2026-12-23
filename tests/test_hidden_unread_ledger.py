@@ -28,6 +28,14 @@ public class LedgerHarness {
     exact++;
     if(count!=truth)throw new AssertionError("wrong count "+count+" instead of "+truth+" "+when);
   }
+  static int singles;
+  /** No answer, but the newest message is the only unread one: a visible one starts the ledger again. */
+  static void single(MoexHiddenUnreadLedger ledger,Chat chat,String when){
+    Msg top=chat.all.get(chat.top);
+    if(chat.unread!=1||top==null||top.out||top.hidden||top.id<=chat.read||ledger.count(chat.read,chat.top,1)!=MoexHiddenUnreadLedger.UNKNOWN)return;
+    singles++;ledger.startWithOnlyVisible(chat.read,chat.top);
+    if(ledger.count(chat.read,chat.top,1)!=0)throw new AssertionError("a visible message alone is no state "+when);
+  }
   public static void main(String[] args){
     run(false);int answers=exact,open=unknown;exact=unknown=0;
     run(true);
@@ -43,6 +51,7 @@ public class LedgerHarness {
     MoexHiddenUnreadLedger later=new MoexHiddenUnreadLedger();later.start(10,20,5,Arrays.asList(15L));before=later.startScan(16);later.onMessagesDeleted(new long[]{12});
     if(later.deletions()!=before)throw new AssertionError("a message read since the last state spoils the scan");
     if(later.count(16,20,2)!=MoexHiddenUnreadLedger.UNKNOWN)throw new AssertionError("the old state must not answer any more");
+    if(singles==0)throw new AssertionError("a single visible message never helped");
     // Ordinary days: new messages and reading, every question after the updates of one message are complete.
     if(unknown*20>exact)throw new AssertionError("too rarely an answer: "+exact+" of "+(exact+unknown));
     System.out.println("Hidden unread ledger: "+answers+" exact, "+open+" unknown, none wrong; ordinary use "+exact+" exact, "+unknown+" unknown");
@@ -94,6 +103,7 @@ public class LedgerHarness {
           default: break;
         }
         if(chat.unread>0)ask(ledger,chat,chat.unread,chat.top,chat.hidden().size(),when);
+        if(seed%2==0)single(ledger,chat,when);
       }
     }
   }

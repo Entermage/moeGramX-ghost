@@ -18,6 +18,7 @@ import java.io.FileNotFoundException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import me.vkryl.core.MathUtils;
@@ -78,6 +79,7 @@ public class MoexConfig {
   public static final String KEY_FILTER_PATTERNS = "filter_patterns";
   private static final String KEY_SHADOW_BANNED_USERS_PREFIX = "shadow_banned_users_";
   private static final String KEY_MAIN_BLOCKED_USERS_PREFIX = "main_blocked_users_";
+  private static final String KEY_MAIN_BLOCKED_USERS_HEAD_PREFIX = "main_blocked_users_head_";
 
   public static final String KEY_ROUND_VIDEOS = "round_videos";
   public static final String KEY_DISABLE_PROXY_ON_VPN = "disable_proxy_on_vpn";
@@ -378,14 +380,36 @@ public class MoexConfig {
       shadowBannedUsersKey(accountId).equals(key);
   }
 
-  public synchronized boolean isShadowBanned (int accountId, long userId) {
+  /**
+   * The manual lists by account: asked for with every message and chat row. Read without a lock, but written only while
+   * holding this object's monitor, like the database, so that a list read before a change can't replace the new one.
+   * The arrays never leave this class.
+   */
+  private final ConcurrentHashMap<Integer, long[]> shadowBannedUsers = new ConcurrentHashMap<>();
+
+  public boolean isShadowBanned (int accountId, long userId) {
     if (userId == 0) return false;
-    long[] userIds = getLongArray(shadowBannedUsersKey(accountId));
-    if (userIds == null) return false;
+    long[] userIds = shadowBannedUsers.get(accountId);
+    if (userIds == null) userIds = loadShadowBannedUsers(accountId);
     for (long storedUserId : userIds) {
       if (storedUserId == userId) return true;
     }
     return false;
+  }
+
+  private synchronized long[] loadShadowBannedUsers (int accountId) {
+    long[] userIds = shadowBannedUsers.get(accountId);
+    if (userIds == null) {
+      userIds = getShadowBannedUsers(accountId);
+      shadowBannedUsers.put(accountId, userIds);
+    }
+    return userIds;
+  }
+
+  /** Before anybody is told: who hears of the change asks {@link #isShadowBanned} again. */
+  private synchronized void saveShadowBannedUsers (int accountId, String key, long[] userIds) {
+    putLongArray(key, userIds);
+    shadowBannedUsers.put(accountId, userIds.clone());
   }
 
   public synchronized void setShadowBanned (int accountId, long userId, boolean banned) {
@@ -409,7 +433,7 @@ public class MoexConfig {
       System.arraycopy(oldUserIds, 0, newUserIds, 0, index);
       System.arraycopy(oldUserIds, index + 1, newUserIds, index, oldUserIds.length - index - 1);
     }
-    putLongArray(key, newUserIds);
+    saveShadowBannedUsers(accountId, key, newUserIds);
     MoexShadowUnreadManager.invalidateAccount(accountId);
     notifyClientListeners(key, newUserIds, oldUserIds);
   }
@@ -423,7 +447,7 @@ public class MoexConfig {
     String key = shadowBannedUsersKey(accountId);
     long[] oldUserIds = getShadowBannedUsers(accountId);
     long[] newUserIds = userIds != null ? userIds : new long[0];
-    putLongArray(key, newUserIds);
+    saveShadowBannedUsers(accountId, key, newUserIds);
     MoexShadowUnreadManager.invalidateAccount(accountId);
     notifyClientListeners(key, newUserIds, oldUserIds);
   }
@@ -434,21 +458,39 @@ public class MoexConfig {
     return saved != null && saved.length > 0 && saved[0] == myUserId ? Arrays.copyOfRange(saved, 1, saved.length) : null;
   }
 
-  public void setMainBlockedUsers (int accountId, long myUserId, long[] userIds) {
-    long[] value = new long[userIds.length + 1];
-    value[0] = myUserId;
-    System.arraycopy(userIds, 0, value, 1, userIds.length);
+  /** How the server began that very list, or null if it isn't known. */
+  public @Nullable long[] getMainBlockedUsersHead (int accountId, long myUserId) {
+    long[] saved = getLongArray(KEY_MAIN_BLOCKED_USERS_HEAD_PREFIX + accountId);
+    return saved != null && saved.length > 0 && saved[0] == myUserId ? Arrays.copyOfRange(saved, 1, saved.length) : null;
+  }
+
+  /** The head is never next to another list than its own, even if the process ends in between. */
+  public void setMainBlockedUsers (int accountId, long myUserId, long[] userIds, @Nullable long[] head) {
     String key = KEY_MAIN_BLOCKED_USERS_PREFIX + accountId;
-    if (!Arrays.equals(value, getLongArray(key))) putLongArray(key, value);
+    String headKey = KEY_MAIN_BLOCKED_USERS_HEAD_PREFIX + accountId;
+    long[] value = withUserId(myUserId, userIds);
+    boolean changed = !Arrays.equals(value, getLongArray(key));
+    if ((changed || head == null) && getLongArray(headKey) != null) remove(headKey);
+    if (changed) putLongArray(key, value);
+    if (head != null) putLongArray(headKey, withUserId(myUserId, head));
+  }
+
+  private static long[] withUserId (long myUserId, long[] values) {
+    long[] result = new long[values.length + 1];
+    result[0] = myUserId;
+    System.arraycopy(values, 0, result, 1, values.length);
+    return result;
   }
 
   /** Only for a real logout or data reset: the local slot's next login may be a different user. */
   public synchronized void clearAccountData (int accountId) {
+    remove(KEY_MAIN_BLOCKED_USERS_HEAD_PREFIX + accountId);
     remove(KEY_MAIN_BLOCKED_USERS_PREFIX + accountId);
     String key = shadowBannedUsersKey(accountId);
     long[] oldUserIds = getLongArray(key);
     if (oldUserIds == null) return;
     remove(key);
+    shadowBannedUsers.remove(accountId);
     MoexShadowUnreadManager.invalidateAccount(accountId);
     notifyClientListeners(key, new long[0], oldUserIds);
   }
@@ -703,6 +745,7 @@ public class MoexConfig {
   }
 
   public void setKeepAliveServiceStarted (boolean started) {
+    if (started == wasKeepAliveServiceStarted()) return; // asked for at every start, mostly without a change
     if (started) {
       putBoolean(KEY_KEEP_ALIVE_SERVICE_STARTED, true);
     } else {

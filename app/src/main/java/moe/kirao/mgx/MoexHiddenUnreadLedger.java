@@ -1,6 +1,7 @@
 package moe.kirao.mgx;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.NavigableMap;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -46,6 +47,16 @@ final class MoexHiddenUnreadLedger {
     hidden.clear();
     hidden.addAll(hiddenIds);
     newMessages.headMap(topId, true).clear();
+  }
+
+  /**
+   * The newest message is the only unread one, and visible. An exact state is kept if this may only be its old total
+   * next to a newer message: the new total comes later, and is counted from that state. Not so if it ends at this very
+   * message (then it began before the message was counted), nor if it was read further since.
+   */
+  void startWithOnlyVisible (long lastReadId, long messageId) {
+    if (known && topId != messageId && lastReadId <= this.lastReadId) return;
+    start(lastReadId, messageId, 1, Collections.emptyList());
   }
 
   void onNewMessage (long messageId, boolean fromHiddenUser) {

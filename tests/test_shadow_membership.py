@@ -1,5 +1,6 @@
 """Production blacklist methods + filter with deterministic TDLib/UI doubles (not Android E2E)."""
 from pathlib import Path
+import re
 import unittest
 from test_chat_navigation import block
 from test_preview_filter import run_java
@@ -21,7 +22,8 @@ def membership_sources():
         "public static void addHiddenUsersListener (", "public static void removeHiddenUsersListener (",
         "private static void notifyHiddenUsersChanged (", "public static void invalidateAccount (",
         "private static boolean syncManualUsers (", "private static void rebuildHiddenUsers (",
-        "private static void clearUnreadRequests (", "public static void invalidate (@NonNull Tdlib",
+        "private static void clearUnreadRequests (", "private static Set<Long> unfinishedChecksLocked (",
+        "public static void invalidate (@NonNull Tdlib",
         "public static void onBlockListChanged (", "private static void onBlockListChanged (", "private static AccountState accountState (",
         "private static void restoreHiddenUsers (", "private static void saveHiddenUsers (", "private static void startWaitingRequests (",
         "private static int deriveHiddenUnreadCountLocked (", "private static MoexHiddenUnreadLedger ledgerLocked (",
@@ -36,6 +38,7 @@ def membership_sources():
         "private static boolean isCurrent (AccountState accountState, long generation)",
         "private static final class AccountState", "private static final class ChatRequest",
         "private static final class IncompleteScan", "private static long hiddenUsersRefreshInterval (",
+        "private static long[] readHead (", "private static HashSet<Long> unchangedMainUsers (",
     ))
     source = r"""
 package moe.kirao.mgx;
@@ -45,8 +48,10 @@ import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.telegram.Tdlib;
 import java.util.*;
 import java.util.regex.*;
+import tgx.td.Td;
 public final class MoexShadowUnreadManager {
   private static final int PAGE_SIZE=100, MAX_BLOCKED_USERS_PAGES=40;
+  __CONSTANTS__
   private static final long HIDDEN_USERS_REFRESH_INTERVAL_MS=60000, LONG_HIDDEN_USERS_REFRESH_INTERVAL_MS=10*60000, SCAN_INCOMPLETE_BACKOFF_MS=60000;
   public static final int UNKNOWN_HIDDEN_UNREAD_COUNT=-1;
   private static final long SCAN_FAILURE_COOLDOWN_MS=15000, SCAN_REQUEST_TIMEOUT_MS=30000, SCAN_PAGE_GAP_MS=250;
@@ -56,11 +61,14 @@ public final class MoexShadowUnreadManager {
   private static class LocalReadRequest {}
   private static void scheduleScanPump(Tdlib t,AccountState s) {}
   private static void enqueueScanRequest(Tdlib t,AccountState s,ChatRequest r) {}
+  public static void scheduleForChat(Tdlib t,long chatId) {}
   private static void deliver(Tdlib t,Callback c,boolean success,int n) {t.ui().post(()->c.onResult(success,n));}
 __METHODS__
 __HARNESS__
 }
-""".replace("__METHODS__", methods)
+""".replace("__METHODS__", methods).replace("__CONSTANTS__", "\n  ".join(
+        re.search(r"private static final (?:int|long) " + name + r"\s*=\s*[^;]+;", SHADOW.read_text()).group()
+        for name in ("MAX_SCAN_REQUESTS", "FULL_HIDDEN_USERS_LOAD_INTERVAL_MS")))
     return {
         "moe/kirao/mgx/MoexShadowUnreadManager.java": source,
         "moe/kirao/mgx/MoexHiddenUnreadLedger.java": LEDGER.read_text(),
@@ -68,7 +76,7 @@ __HARNESS__
         "androidx/annotation/NonNull.java": "package androidx.annotation; public @interface NonNull {}",
         "android/os/SystemClock.java": "package android.os; public class SystemClock { public static long now; public static long uptimeMillis(){return now;} }",
         "tgx/td/ChatId.java": "package tgx.td; public class ChatId { public static long fromUserId(long u){return u;} }",
-        "tgx/td/Td.java": "package tgx.td; import org.drinkless.tdlib.TdApi; public class Td { public static long getSenderUserId(TdApi.Message m){return m.userId;} public static TdApi.FormattedText textOrCaption(Object s){return new TdApi.FormattedText((String)s);} }",
+        "tgx/td/Td.java": "package tgx.td; import org.drinkless.tdlib.TdApi; public class Td { public static long getSenderUserId(TdApi.Message m){return m.userId;} public static long getSenderId(TdApi.MessageSender s){return s instanceof TdApi.MessageSenderUser?((TdApi.MessageSenderUser)s).userId:((TdApi.MessageSenderChat)s).chatId;} public static TdApi.FormattedText textOrCaption(Object s){return new TdApi.FormattedText((String)s);} }",
         "org/drinkless/tdlib/TdApi.java": r"""
 package org.drinkless.tdlib;
 public class TdApi {
@@ -85,7 +93,8 @@ public class TdApi {
   public static class GetBlockedMessageSenders { public int offset,limit; public GetBlockedMessageSenders(BlockListMain b,int o,int l){offset=o;limit=l;} }
   public static class MessageSender { public int getConstructor(){return 0;} }
   public static class MessageSenderUser extends MessageSender { public static final int CONSTRUCTOR=1; public long userId; public MessageSenderUser(long u){userId=u;} public int getConstructor(){return CONSTRUCTOR;} }
-  public static class MessageSenders { public int totalCount; public MessageSender[] senders; public MessageSenders(long... ids){ totalCount=ids.length==100?10000:ids.length; senders=new MessageSender[ids.length];for(int i=0;i<ids.length;i++)senders[i]=new MessageSenderUser(ids[i]); } }
+  public static class MessageSenderChat extends MessageSender { public static final int CONSTRUCTOR=2; public long chatId; public MessageSenderChat(long c){chatId=c;} public int getConstructor(){return CONSTRUCTOR;} }
+  public static class MessageSenders { public int totalCount; public MessageSender[] senders; public MessageSenders(long... ids){ totalCount=ids.length==100?10000:ids.length; senders=new MessageSender[ids.length];for(int i=0;i<ids.length;i++)senders[i]=ids[i]<0?new MessageSenderChat(ids[i]):new MessageSenderUser(ids[i]); } }
   public static class MessageVoiceNote {}
   public static class MessageVideoNote {}
   public static class MessageLiveLocation {}
@@ -105,7 +114,10 @@ public class MoexConfig {
   public Runnable afterSnapshot;
   public final Map<String,long[]> blocked=new HashMap<>(); public int blockedWrites;
   public long[] getMainBlockedUsers(int a,long me){long[] ids=blocked.get(a+"/"+me);return ids!=null?ids.clone():null;}
-  public void setMainBlockedUsers(int a,long me,long[] ids){blockedWrites++;blocked.put(a+"/"+me,ids.clone());}
+  /** What else is saved with it: when it was loaded, the number of entries and the first page. */
+  public final Map<String,long[]> heads=new HashMap<>();
+  public long[] getMainBlockedUsersHead(int a,long me){long[] head=heads.get(a+"/"+me);return head!=null?head.clone():null;}
+  public void setMainBlockedUsers(int a,long me,long[] ids,long[] head){blockedWrites++;blocked.put(a+"/"+me,ids.clone());if(head!=null)heads.put(a+"/"+me,head.clone());else heads.remove(a+"/"+me);}
   public long[] getShadowBannedUsers(int a){long[] ids=manual.getOrDefault(a,new long[0]).clone();Runnable r=afterSnapshot;afterSnapshot=null;if(r!=null)r.run();return ids;}
   public boolean isShadowBanned(int a,long u){for(long id:manual.getOrDefault(a,new long[0]))if(id==u)return true;return false;}
   public void set(int a,long... ids){manual.put(a,ids);MoexShadowUnreadManager.invalidateAccount(a);}

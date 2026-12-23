@@ -105,7 +105,8 @@ public class Td {
         "public void setFilterEnabled (", "public void setFilterInChats (",
         "public void setFilterCaseInsensitive (", "public void setFilterPatterns (",
         "private static String shadowBannedUsersKey (", "public static boolean isMessageFilterSetting (",
-        "public synchronized boolean isShadowBanned (", "public synchronized void setShadowBanned (",
+        "public boolean isShadowBanned (", "private synchronized long[] loadShadowBannedUsers (",
+        "private synchronized void saveShadowBannedUsers (", "public synchronized void setShadowBanned (",
         "public synchronized long[] getShadowBannedUsers (", "public synchronized void setShadowBannedUsers (",
     ))
     sources["moe/kirao/mgx/MoexConfig.java"] = r'''
@@ -119,6 +120,7 @@ public class MoexConfig {
   public static final String KEY_FILTER_ENABLED="filter_enabled", KEY_FILTER_IN_CHATS="filter_in_chats",
     KEY_FILTER_CASE_INSENSITIVE="filter_case_insensitive", KEY_FILTER_PATTERNS="filter_patterns",
     KEY_SHADOW_BANNED_USERS_PREFIX="shadow_banned_users_";
+  private final java.util.concurrent.ConcurrentHashMap<Integer, long[]> shadowBannedUsers=new java.util.concurrent.ConcurrentHashMap<>();
   Map<String,Object> db=new HashMap<>();
   public interface Listener { void changed(String k,Object n,Object o); }
   public List<Listener> listeners=new ArrayList<>();

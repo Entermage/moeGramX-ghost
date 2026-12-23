@@ -30,6 +30,7 @@ public final class MoexShadowUnreadManager {
   public static final int UNKNOWN_HIDDEN_UNREAD_COUNT = -1;
   private static final int PAGE_SIZE = 100;
   private static final int MAX_SCAN_REQUESTS = 40;
+  /** Or twice the pages a list should take by its total, if that is more: a list of any length has to end. */
   private static final int MAX_BLOCKED_USERS_PAGES = 40;
   private static final long CHAT_STATE_DEBOUNCE_MS = 150L;
   private static final long SCAN_REQUEST_GAP_MS = 500L;
@@ -38,11 +39,15 @@ public final class MoexShadowUnreadManager {
   private static final long SCAN_FAILURE_COOLDOWN_MS = 15_000L;
   private static final long SCAN_REQUEST_TIMEOUT_MS = 30_000L;
   // Blocking somebody elsewhere arrives as an update only if their profile or a private chat with them is known here:
-  // the list is asked for again now and then. A long one takes a request per 100 users, so less often.
+  // the list is asked for again now and then. A long one may take a request per 100 users, so less often.
   private static final long HIDDEN_USERS_REFRESH_INTERVAL_MS = 60_000L;
   private static final long LONG_HIDDEN_USERS_REFRESH_INTERVAL_MS = 10 * 60_000L;
+  /** After this the next refresh loads a long list completely, even if its first page is the same. */
+  private static final long FULL_HIDDEN_USERS_LOAD_INTERVAL_MS = 24 * 60 * 60_000L;
   /** A chat whose unread messages could not all be found isn't scanned again for every new message. */
   private static final long SCAN_INCOMPLETE_BACKOFF_MS = 60_000L;
+  /** The pause doubles up to this while every further scan can only take more requests than there are. */
+  private static final long SCAN_TOO_LONG_MAX_BACKOFF_MS = 60 * 60_000L;
   private static final long LOCAL_READ_DEDUP_DELAY_MS = 1500L;
   private static final Pattern RETRY_AFTER_PATTERN = Pattern.compile(
     "(?i)(?:retry(?:_|\\s+)after\\s*[:=_]?\\s*|flood(?:_[a-z]+)*_wait_)(\\d+)");
@@ -140,14 +145,17 @@ public final class MoexShadowUnreadManager {
     }
     long[] userIds = MoexConfig.instance().getMainBlockedUsers(tdlib.id(), myUserId);
     if (userIds == null) return;
+    long[] head = MoexConfig.instance().getMainBlockedUsersHead(tdlib.id(), myUserId);
     syncManualUsers(tdlib, state, false);
     List<ChatRequest> pendingRequests = new ArrayList<>();
     synchronized (state) {
       if (state.hiddenUsersReady || state.hiddenUsersGeneration != generation) return;
       for (long userId : userIds) state.mainUserIds.add(userId);
+      state.mainListHead = head;
       for (Map.Entry<Long, Boolean> override : state.blockOverrides.entrySet()) {
-        if (override.getValue()) state.mainUserIds.add(override.getKey());
-        else state.mainUserIds.remove(override.getKey());
+        boolean changed = override.getValue() ? state.mainUserIds.add(override.getKey()) :
+          state.mainUserIds.remove(override.getKey());
+        if (changed) state.mainListHead = null;
       }
       rebuildHiddenUsers(state);
       state.hiddenUsersReady = true;
@@ -161,18 +169,20 @@ public final class MoexShadowUnreadManager {
     scheduleHiddenUsersLoad(tdlib, state);
   }
 
+  /** Only on the TDLib thread, where every change and every list arrives: the newest one is saved last. */
   private static void saveHiddenUsers (Tdlib tdlib, AccountState state) {
     final long myUserId = tdlib.myUserId(true);
     if (myUserId == 0) return;
-    final long[] userIds;
+    final long[] userIds, head;
     synchronized (state) {
       if (!state.hiddenUsersReady) return;
+      head = state.mainListHead;
       userIds = new long[state.mainUserIds.size()];
       int index = 0;
       for (long userId : state.mainUserIds) userIds[index++] = userId;
     }
     java.util.Arrays.sort(userIds);
-    MoexConfig.instance().setMainBlockedUsers(tdlib.id(), myUserId, userIds);
+    MoexConfig.instance().setMainBlockedUsers(tdlib.id(), myUserId, userIds, head);
   }
 
   private static void startWaitingRequests (AccountState state, List<ChatRequest> startedRequests) {
@@ -189,11 +199,15 @@ public final class MoexShadowUnreadManager {
     return state.mainUserIds.size() < PAGE_SIZE ? HIDDEN_USERS_REFRESH_INTERVAL_MS : LONG_HIDDEN_USERS_REFRESH_INTERVAL_MS;
   }
 
-  /** Reconcile other-client changes without discarding an already usable snapshot. */
+  /**
+   * Reconcile other-client changes without discarding an already usable snapshot.
+   * @param force now, and the whole list whatever its first page says
+   */
   public static void refreshHiddenUsers (@NonNull Tdlib tdlib, boolean force) {
     if (!(tdlib.authorizationState() instanceof TdApi.AuthorizationStateReady)) return;
     AccountState state = accountState(tdlib);
     synchronized (state) {
+      if (force) state.hiddenUsersFullLoadRequired = true; // also for a load that is on its way already
       if (state.hiddenUsersLoading || state.hiddenUsersLoadScheduled || state.hiddenUsersRefreshPending) return;
       long now = SystemClock.uptimeMillis();
       if (!force && (!state.hiddenUsersReady || now < state.nextHiddenUsersRefreshUptimeMillis)) return;
@@ -276,6 +290,7 @@ public final class MoexShadowUnreadManager {
     SUCCESS,
     TRANSIENT_FAILURE,
     INCOMPLETE,
+    TOO_LONG, // not started
     SUPERSEDED
   }
 
@@ -475,9 +490,10 @@ public final class MoexShadowUnreadManager {
     }
     int rawUnreadCount = chat.unreadCount;
     long lastReadInboxMessageId = chat.lastReadInboxMessageId;
-    long actualTopMessageId = chat.lastMessage != null ? chat.lastMessage.id : 0;
-    long historyTopMessageId = chat.lastMessage != null && chat.lastMessage.sendingState == null ?
-      chat.lastMessage.id : 0;
+    TdApi.Message topMessage = chat.lastMessage; // once: another thread may replace it
+    long actualTopMessageId = topMessage != null ? topMessage.id : 0;
+    long historyTopMessageId = topMessage != null && topMessage.sendingState == null ?
+      topMessage.id : 0;
     long privateUserId = org.thunderdog.challegram.data.TD.getUserId(chat);
     int chatType = chat.type.getConstructor();
     TdApi.Supergroup supergroup = chatType == TdApi.ChatTypeSupergroup.CONSTRUCTOR ?
@@ -519,10 +535,9 @@ public final class MoexShadowUnreadManager {
       return;
     }
 
-    TdApi.Message topMessage = chat.lastMessage;
-    if (rawUnreadCount == 1 && topMessage != null && !topMessage.isOutgoing &&
-        topMessage.sendingState == null && topMessage.id > lastReadInboxMessageId &&
-        MoexMessageFilter.isShadowBanned(tdlib, topMessage)) {
+    boolean isOnlyUnread = rawUnreadCount == 1 && topMessage != null && !topMessage.isOutgoing &&
+      topMessage.sendingState == null && topMessage.id > lastReadInboxMessageId;
+    if (isOnlyUnread && MoexMessageFilter.isShadowBanned(tdlib, topMessage)) {
       // With exactly one inbox unread, a hidden incoming top message is the complete unread range.
       // Avoid queueing a history request that can lag behind unrelated folder-row scans.
       Log.i("Shadow single unread fast path chatId:%d lastRead:%d top:%d marked:%b scope:%d",
@@ -532,7 +547,16 @@ public final class MoexShadowUnreadManager {
     }
 
     request(tdlib, chat.id, rawUnreadCount, lastReadInboxMessageId,
-      historyTopMessageId, resultCallback, highPriority);
+      historyTopMessageId, isOnlyUnread ? topMessage : null, resultCallback, highPriority);
+  }
+
+  /** The only unread message is the newest one: if it is visible, the count follows without a scan. */
+  private static int countOnlyUnreadLocked (AccountState accountState, long chatId,
+                                            long lastReadInboxMessageId, TdApi.Message message) {
+    if (!accountState.hiddenUsersReady ||
+        accountState.hiddenUserIds.contains(Td.getSenderUserId(message))) return UNKNOWN_HIDDEN_UNREAD_COUNT;
+    ledgerLocked(accountState, chatId).startWithOnlyVisible(lastReadInboxMessageId, message.id);
+    return 0;
   }
 
   private static void markAllUnreadHiddenLocally (Tdlib tdlib, long chatId, int rawUnreadCount,
@@ -602,11 +626,12 @@ public final class MoexShadowUnreadManager {
   public static void request (@NonNull Tdlib tdlib, long chatId, int rawUnreadCount,
                               long lastReadInboxMessageId, long topMessageId,
                               @NonNull Callback callback) {
-    request(tdlib, chatId, rawUnreadCount, lastReadInboxMessageId, topMessageId, callback, false);
+    request(tdlib, chatId, rawUnreadCount, lastReadInboxMessageId, topMessageId, null, callback, false);
   }
 
+  /** @param onlyUnreadMessage the newest message if it is the only unread one, else null */
   private static void request (@NonNull Tdlib tdlib, long chatId, int rawUnreadCount,
-                               long lastReadInboxMessageId, long topMessageId,
+                               long lastReadInboxMessageId, long topMessageId, TdApi.Message onlyUnreadMessage,
                                @NonNull Callback callback, boolean highPriority) {
     if (chatId == 0 || rawUnreadCount <= 0) {
       deliver(tdlib, callback, true, 0);
@@ -614,6 +639,7 @@ public final class MoexShadowUnreadManager {
     }
 
     AccountState accountState = accountState(tdlib);
+    restoreHiddenUsers(tdlib, accountState); // a push may have started the app: no chat list has asked for them yet
     ChatRequest chatRequest;
     Integer cachedResult = null;
     boolean cachedFailure = false;
@@ -649,6 +675,9 @@ public final class MoexShadowUnreadManager {
         }
         int derivedCount = deriveHiddenUnreadCountLocked(accountState, chatId, rawUnreadCount,
           lastReadInboxMessageId, topMessageId);
+        if (derivedCount == UNKNOWN_HIDDEN_UNREAD_COUNT && onlyUnreadMessage != null) {
+          derivedCount = countOnlyUnreadLocked(accountState, chatId, lastReadInboxMessageId, onlyUnreadMessage);
+        }
         boolean continuesScan = false;
         if (!sameSnapshot) {
           if (chatRequest != null) {
@@ -678,11 +707,15 @@ public final class MoexShadowUnreadManager {
           chatRequest.failureRetryUptimeMillis = 0;
         }
         IncompleteScan incomplete = accountState.incompleteScans.get(chatId);
-        if (incomplete != null && !incomplete.covers(now, rawUnreadCount, lastReadInboxMessageId)) incomplete = null;
+        if (incomplete != null && !incomplete.covers(now, rawUnreadCount, lastReadInboxMessageId,
+            ledgerLocked(accountState, chatId).deletions())) incomplete = null;
         if (incomplete != null && !sameSnapshot && highPriority) chatRequest.incompleteRetryUsed = true; // this is the retry
         if (derivedCount != UNKNOWN_HIDDEN_UNREAD_COUNT) {
           cachedResult = derivedCount;
           derivedCallbacks = completeDerivedLocked(accountState, chatRequest, derivedCount);
+        } else if (!chatRequest.started && !continuesScan && isScanTooLongLocked(accountState, rawUnreadCount)) {
+          chatRequest.failed = true; // for no longer than the numbers stay like this
+          cachedFailure = true;
         } else if (incomplete != null && (!highPriority || incomplete.retried) &&
             !chatRequest.started && !continuesScan) {
           chatRequest.failed = true;
@@ -726,6 +759,19 @@ public final class MoexShadowUnreadManager {
     if (enqueueRequest) {
       enqueueScanRequest(tdlib, accountState, chatRequest);
     }
+  }
+
+  /**
+   * A scan takes a request for every 100 unread messages or at least one for every hidden user, whichever is less.
+   * Nothing is remembered: it starts as soon as the numbers allow it.
+   */
+  private static boolean isScanTooLongLocked (AccountState accountState, int rawUnreadCount) {
+    return accountState.hiddenUsersReady && Math.min(historyPageEstimate(rawUnreadCount),
+      accountState.hiddenUserIds.size()) > MAX_SCAN_REQUESTS;
+  }
+
+  private static long historyPageEstimate (int rawUnreadCount) {
+    return (rawUnreadCount + PAGE_SIZE - 1L) / PAGE_SIZE;
   }
 
   /** The request needs no scan (any more). Returns who waited for it. */
@@ -837,9 +883,11 @@ public final class MoexShadowUnreadManager {
     }
     synchronized (state) {
       if (revision != state.manualUsersRevision) return false;
-      state.manualUserIds.clear();
-      state.manualUserIds.addAll(users);
-      rebuildHiddenUsers(state);
+      if (!state.manualUserIds.equals(users)) {
+        state.manualUserIds.clear();
+        state.manualUserIds.addAll(users);
+        rebuildHiddenUsers(state);
+      }
       if (invalidateUnread) {
         clearUnreadRequests(state);
         state.hiddenUsersRevision++;
@@ -848,10 +896,11 @@ public final class MoexShadowUnreadManager {
     }
   }
 
+  /** After every change of one of the two sets, under the same lock: whoever changes neither has nothing to do. */
   private static void rebuildHiddenUsers (AccountState state) {
-    state.hiddenUserIds.clear();
-    state.hiddenUserIds.addAll(state.mainUserIds);
-    state.hiddenUserIds.addAll(state.manualUserIds);
+    HashSet<Long> hiddenUserIds = new HashSet<>(state.mainUserIds);
+    hiddenUserIds.addAll(state.manualUserIds);
+    state.hiddenUserIds = hiddenUserIds;
   }
 
   private static void clearUnreadRequests (AccountState state) {
@@ -864,6 +913,19 @@ public final class MoexShadowUnreadManager {
     state.ledgers.clear();
     state.incompleteScans.clear();
     state.localReadRequests.clear();
+  }
+
+  /**
+   * The chats {@link #scheduleForChat} is not done with: {@link #clearUnreadRequests} forgets them, and a chat without
+   * a row or an open screen has nobody else to ask again.
+   */
+  private static Set<Long> unfinishedChecksLocked (AccountState state) {
+    Set<Long> chatIds = new HashSet<>(state.scheduledChecks.keySet());
+    for (ChatRequest request : state.chatRequests.values()) {
+      if (request.highPriority && !request.valid && !request.failed) chatIds.add(request.chatId);
+    }
+    chatIds.addAll(state.localReadRequests.keySet());
+    return chatIds;
   }
 
   /** Authorization teardown only; a different login must never inherit the previous snapshot. */
@@ -915,7 +977,10 @@ public final class MoexShadowUnreadManager {
         state.hiddenUsersLoadRetryCount = 0;
       } else {
         changed = blocked ? state.mainUserIds.add(userId) : state.mainUserIds.remove(userId);
-        rebuildHiddenUsers(state);
+        if (changed) {
+          state.mainListHead = null;
+          rebuildHiddenUsers(state);
+        }
       }
       if (changed) {
         clearUnreadRequests(state);
@@ -953,7 +1018,8 @@ public final class MoexShadowUnreadManager {
       state.hiddenUsersRevision++;
       state.manualUsersRevision++;
       state.mainUserIds.clear();
-      state.hiddenUserIds.clear();
+      state.mainListHead = null; // the saved one stays, like the saved list: the same login may come back
+      state.hiddenUserIds = new HashSet<>();
       state.manualUserIds.clear();
       state.blockOverrides.clear();
       state.scheduledChecks.clear();
@@ -1045,9 +1111,42 @@ public final class MoexShadowUnreadManager {
     loadBlockedUsersPage(tdlib, accountState, generation, 0, 0, null, new HashSet<>());
   }
 
+  /**
+   * How the server begins its list: the time, the number of all entries, and those of the first page in their order,
+   * channels and groups included.
+   */
+  private static long[] readHead (TdApi.MessageSenders firstPage) {
+    int count = firstPage.senders != null ? firstPage.senders.length : 0;
+    long[] head = new long[2 + count];
+    head[0] = System.currentTimeMillis();
+    head[1] = firstPage.totalCount;
+    for (int i = 0; i < count; i++) head[2 + i] = Td.getSenderId(firstPage.senders[i]);
+    return head;
+  }
+
+  /**
+   * The known users if the server begins its list like the last time all of it was loaded, else null. One more or one
+   * less changes the number, and who was blocked last comes first. Should the server ever order them in another way, as
+   * many new ones as removed ones could go unnoticed: therefore not for longer than a day.
+   */
+  private static HashSet<Long> unchangedMainUsers (AccountState state, long[] head) {
+    synchronized (state) {
+      long[] known = state.mainListHead;
+      if (known == null || !state.hiddenUsersReady || state.hiddenUsersFullLoadRequired ||
+          known.length != head.length) return null;
+      long ageMillis = head[0] - known[0];
+      if (ageMillis < 0 || ageMillis >= FULL_HIDDEN_USERS_LOAD_INTERVAL_MS) return null;
+      for (int i = 1; i < head.length; i++) {
+        if (known[i] != head[i]) return null;
+      }
+      return new HashSet<>(state.mainUserIds);
+    }
+  }
+
+  /** @param head of the list this page belongs to, or null if there is none or the list changed meanwhile */
   private static void loadBlockedUsersPage (Tdlib tdlib, AccountState accountState, long generation,
                                             int offset, int pageCount,
-                                            HashSet<Long> manualUserIds,
+                                            long[] head,
                                             HashSet<Long> hiddenUserIds) {
     long cooldownDelayMillis;
     synchronized (accountState) {
@@ -1057,7 +1156,7 @@ public final class MoexShadowUnreadManager {
     }
     if (cooldownDelayMillis > 0) {
       tdlib.ui().postDelayed(() -> loadBlockedUsersPage(tdlib, accountState, generation,
-        offset, pageCount, manualUserIds, hiddenUserIds), cooldownDelayMillis);
+        offset, pageCount, head, hiddenUserIds), cooldownDelayMillis);
       return;
     }
     long reservedPageAttemptId;
@@ -1080,7 +1179,7 @@ public final class MoexShadowUnreadManager {
     }
     if (recheckedCooldownDelayMillis > 0) {
       tdlib.ui().postDelayed(() -> loadBlockedUsersPage(tdlib, accountState, generation,
-        offset, pageCount, manualUserIds, hiddenUserIds), recheckedCooldownDelayMillis);
+        offset, pageCount, head, hiddenUserIds), recheckedCooldownDelayMillis);
       return;
     }
     long pageAttemptId = reservedPageAttemptId;
@@ -1097,11 +1196,14 @@ public final class MoexShadowUnreadManager {
           return;
         }
         if (error != null || messageSenders == null) {
-          if (transientFailure) {
-            completeHiddenUsersLoad(tdlib, accountState, generation, null, null, true);
-          } else {
-            completeHiddenUsersLoad(tdlib, accountState, generation, null, null, false);
-          }
+          completeHiddenUsersLoad(tdlib, accountState, generation, null, null, false, transientFailure);
+          return;
+        }
+        long[] nextHead = offset == 0 ? readHead(messageSenders) :
+          head != null && head[1] == messageSenders.totalCount ? head : null;
+        HashSet<Long> knownUserIds = offset == 0 ? unchangedMainUsers(accountState, nextHead) : null;
+        if (knownUserIds != null) {
+          completeHiddenUsersLoad(tdlib, accountState, generation, null, knownUserIds, false, false);
           return;
         }
         int receivedCount = messageSenders.senders != null ? messageSenders.senders.length : 0;
@@ -1116,23 +1218,25 @@ public final class MoexShadowUnreadManager {
           }
         }
         int nextOffset = offset + receivedCount;
+        long[] completeHead = offset != 0 ? nextHead : null; // of no use if the first page is the whole list
         if (receivedCount > 0 && messageSenders.totalCount > 0 && nextOffset >= messageSenders.totalCount) {
-          completeHiddenUsersLoad(tdlib, accountState, generation, manualUserIds, hiddenUserIds,
-            false);
+          completeHiddenUsersLoad(tdlib, accountState, generation, completeHead, hiddenUserIds,
+            true, false);
         } else if (receivedCount > 0) {
-          if (nextOffset <= offset || pageCount + 1 >= MAX_BLOCKED_USERS_PAGES) {
-            completeHiddenUsersLoad(tdlib, accountState, generation, null, null, false);
+          if (nextOffset <= offset || pageCount + 1 >= Math.max(MAX_BLOCKED_USERS_PAGES,
+              2 * (messageSenders.totalCount / PAGE_SIZE + 1))) {
+            completeHiddenUsersLoad(tdlib, accountState, generation, null, null, false, false);
           } else {
             tdlib.ui().postDelayed(() ->
               loadBlockedUsersPage(tdlib, accountState, generation, nextOffset, pageCount + 1,
-                manualUserIds, hiddenUserIds), SCAN_PAGE_GAP_MS);
+                nextHead, hiddenUserIds), SCAN_PAGE_GAP_MS);
           }
         } else if (messageSenders.totalCount > offset) {
           // A known incomplete page is not an empty authoritative blacklist.
-          completeHiddenUsersLoad(tdlib, accountState, generation, null, null, true);
+          completeHiddenUsersLoad(tdlib, accountState, generation, null, null, false, true);
         } else {
-          completeHiddenUsersLoad(tdlib, accountState, generation, manualUserIds, hiddenUserIds,
-            false);
+          completeHiddenUsersLoad(tdlib, accountState, generation, completeHead, hiddenUserIds,
+            true, false);
         }
       });
   }
@@ -1184,19 +1288,25 @@ public final class MoexShadowUnreadManager {
       applyScanErrorCooldown(accountState, null);
       failAccountWaiters(tdlib, accountState);
       if (current) {
-        completeHiddenUsersLoad(tdlib, accountState, generation, null, null, true);
+        completeHiddenUsersLoad(tdlib, accountState, generation, null, null, false, true);
       } else {
         resumeAccountWork(tdlib, accountState);
       }
     }
   }
 
+  /**
+   * @param head how the list begins, or null if a later first page can't be compared with it
+   * @param hiddenUserIds the whole list, or null after a failure
+   * @param loadedAll false if only its first page was asked for, or after a failure
+   */
   private static void completeHiddenUsersLoad (Tdlib tdlib, AccountState accountState, long generation,
-                                               Set<Long> manualUserIds, Set<Long> hiddenUserIds,
-                                               boolean retryableFailure) {
+                                               long[] head, Set<Long> hiddenUserIds,
+                                               boolean loadedAll, boolean retryableFailure) {
     List<ChatRequest> pendingRequests = new ArrayList<>();
     List<Callback> failedCallbacks = new ArrayList<>();
     Map<HiddenUsersCallback, Long> membershipCallbacks = new HashMap<>();
+    Set<Long> lostChecks = java.util.Collections.emptySet();
     boolean retryLoad = false;
     boolean membershipChanged = false;
     synchronized (accountState) {
@@ -1240,18 +1350,28 @@ public final class MoexShadowUnreadManager {
           }
         }
       } else {
+        boolean overridden = false; // most profiles that arrive meanwhile only say what the list says too
         for (Map.Entry<Long, Boolean> override : accountState.blockOverrides.entrySet()) {
-          if (override.getValue()) {
-            hiddenUserIds.add(override.getKey());
-          } else {
+          overridden |= override.getValue() ? hiddenUserIds.add(override.getKey()) :
             hiddenUserIds.remove(override.getKey());
-          }
         }
         membershipChanged = !accountState.hiddenUsersReady || !accountState.mainUserIds.equals(hiddenUserIds);
-        if (accountState.hiddenUsersReady && membershipChanged) clearUnreadRequests(accountState);
-        accountState.mainUserIds.clear();
-        accountState.mainUserIds.addAll(hiddenUserIds);
-        rebuildHiddenUsers(accountState);
+        if (accountState.hiddenUsersReady && membershipChanged) {
+          lostChecks = unfinishedChecksLocked(accountState);
+          clearUnreadRequests(accountState);
+        }
+        if (membershipChanged) {
+          accountState.mainUserIds.clear();
+          accountState.mainUserIds.addAll(hiddenUserIds);
+          rebuildHiddenUsers(accountState);
+        }
+        if (loadedAll) {
+          accountState.hiddenUsersFullLoadRequired = false;
+          // While there are few enough users for a scan to ask for each of them, TDLib has to be given all of them.
+          accountState.mainListHead = !overridden && hiddenUserIds.size() > MAX_SCAN_REQUESTS ? head : null;
+        } else if (accountState.hiddenUsersFullLoadRequired) { // since the first page was compared
+          accountState.hiddenUsersRefreshPending = retryLoad = true;
+        }
         membershipCallbacks.putAll(accountState.hiddenUsersCallbacks);
         accountState.blockOverrides.clear();
         accountState.hiddenUsersReady = true;
@@ -1261,8 +1381,9 @@ public final class MoexShadowUnreadManager {
         startWaitingRequests(accountState, pendingRequests);
       }
     }
-    if (hiddenUserIds != null) saveHiddenUsers(tdlib, accountState);
+    if (loadedAll) saveHiddenUsers(tdlib, accountState);
     if (membershipChanged) notifyHiddenUsersChanged(tdlib, accountState);
+    for (long chatId : lostChecks) scheduleForChat(tdlib, chatId);
     for (Map.Entry<HiddenUsersCallback, Long> callback : membershipCallbacks.entrySet()) {
       deliverHiddenUsers(tdlib, accountState, callback.getKey(), callback.getValue(), generation,
         hiddenUserIds != null);
@@ -1281,12 +1402,16 @@ public final class MoexShadowUnreadManager {
 
   private static void executeRequest (Tdlib tdlib, AccountState accountState, ChatRequest request) {
     HashSet<Long> hiddenUserIds = null;
+    boolean isTooLong = false;
     synchronized (accountState) {
       if (isCurrentLocked(accountState, request) && accountState.hiddenUsersReady) {
         request.sentRequestCount = 0;
+        request.possibleUnreadCount = 0;
+        request.searchesUsers = false;
         request.hiddenMessageIds.clear();
         request.ledgerDeletions = ledgerLocked(accountState, request.chatId).startScan(request.lastReadInboxMessageId);
-        hiddenUserIds = new HashSet<>(accountState.hiddenUserIds);
+        hiddenUserIds = accountState.hiddenUserIds;
+        isTooLong = isScanTooLongLocked(accountState, request.rawUnreadCount);
       }
     }
     if (hiddenUserIds == null) {
@@ -1297,9 +1422,12 @@ public final class MoexShadowUnreadManager {
       completeRequest(tdlib, accountState, request, ScanOutcome.SUCCESS, 0);
       return;
     }
+    if (isTooLong) { // it waited for the hidden users, or behind another scan of this chat
+      completeRequest(tdlib, accountState, request, ScanOutcome.TOO_LONG, 0);
+      return;
+    }
 
-    long historyPageEstimate = (request.rawUnreadCount + PAGE_SIZE - 1L) / PAGE_SIZE;
-    if (historyPageEstimate <= hiddenUserIds.size()) {
+    if (historyPageEstimate(request.rawUnreadCount) <= hiddenUserIds.size()) {
       loadHistoryPage(tdlib, accountState, request, hiddenUserIds,
         0, true, 0, 0);
     } else {
@@ -1308,6 +1436,8 @@ public final class MoexShadowUnreadManager {
       for (long userId : hiddenUserIds) {
         userIds[index++] = userId;
       }
+      request.possibleUnreadCount = userIds.length * PAGE_SIZE; // with so few, the history is gone through instead
+      request.searchesUsers = true;
       searchNextUser(tdlib, accountState, request, hiddenUserIds, userIds, 0, 0);
     }
   }
@@ -1490,6 +1620,7 @@ public final class MoexShadowUnreadManager {
             }
           }
         }
+        request.possibleUnreadCount = newCheckedUnreadCount;
         if (newCheckedUnreadCount >= request.rawUnreadCount) {
           completeRequest(tdlib, accountState, request, ScanOutcome.SUCCESS,
             newHiddenUnreadCount);
@@ -1641,12 +1772,24 @@ public final class MoexShadowUnreadManager {
       } else if (outcome == ScanOutcome.INCOMPLETE && accountState.generation == request.generation &&
           (request.sentRequestCount >= MAX_SCAN_REQUESTS || request.ledgerDeletions == ledgerLocked(accountState, request.chatId).deletions())) {
         // Too long, or not because messages were deleted meanwhile: the next scan would end the same.
-        IncompleteScan incomplete = new IncompleteScan(now + SCAN_INCOMPLETE_BACKOFF_MS,
-          request.highPriority && request.incompleteRetryUsed, request.rawUnreadCount, request.lastReadInboxMessageId);
+        boolean isTooLong = request.sentRequestCount >= MAX_SCAN_REQUESTS;
+        long tooLongPauseMillis = 0;
+        if (isTooLong && request.searchesUsers) {
+          IncompleteScan previous = accountState.incompleteScans.get(request.chatId);
+          if (previous != null && request.lastReadInboxMessageId <= previous.lastReadInboxMessageId) {
+            tooLongPauseMillis = now < previous.tooLongUntilUptimeMillis ? previous.tooLongPauseMillis :
+              Math.min(2 * previous.tooLongPauseMillis, SCAN_TOO_LONG_MAX_BACKOFF_MS);
+          }
+          tooLongPauseMillis = Math.max(tooLongPauseMillis, SCAN_INCOMPLETE_BACKOFF_MS);
+        }
+        IncompleteScan incomplete = new IncompleteScan(now, request.highPriority && request.incompleteRetryUsed,
+          request.rawUnreadCount, request.lastReadInboxMessageId, isTooLong ? request.possibleUnreadCount : 0,
+          tooLongPauseMillis, request.ledgerDeletions);
         accountState.incompleteScans.put(request.chatId, incomplete);
         ChatRequest newer = accountState.chatRequests.get(request.chatId);
         if (newer != request && newer != null) newer.incompleteRetryUsed = true; // or every new message would try twice
-        if (newer != request && newer != null && newer.queued && (!newer.highPriority || incomplete.retried)) {
+        if (newer != request && newer != null && newer.queued && (!newer.highPriority || incomplete.retried) &&
+            incomplete.covers(now, newer.rawUnreadCount, newer.lastReadInboxMessageId, incomplete.deletions)) {
           accountState.scanQueue.remove(newer);
           newer.queued = newer.started = false;
           newer.failed = true;
@@ -1677,8 +1820,8 @@ public final class MoexShadowUnreadManager {
             request.failureRetryUptimeMillis = Math.max(
               accountState.scanRetryAfterUptimeMillis, now + SCAN_FAILURE_COOLDOWN_MS);
           }
-        } else if (outcome == ScanOutcome.INCOMPLETE) {
-          if (request.highPriority && !request.incompleteRetryUsed) {
+        } else if (outcome == ScanOutcome.INCOMPLETE || outcome == ScanOutcome.TOO_LONG) {
+          if (outcome == ScanOutcome.INCOMPLETE && request.highPriority && !request.incompleteRetryUsed) {
             request.incompleteRetryUsed = true;
             retryRequest = true;
             retryDelayMillis = SCAN_INCOMPLETE_RETRY_DELAY_MS;
@@ -1687,7 +1830,7 @@ public final class MoexShadowUnreadManager {
             request.callbacks.clear();
             request.started = false;
             request.failed = true;
-            request.failureRetryUptimeMillis = now + SCAN_FAILURE_COOLDOWN_MS;
+            request.failureRetryUptimeMillis = outcome == ScanOutcome.TOO_LONG ? 0 : now + SCAN_FAILURE_COOLDOWN_MS;
           }
         }
       }
@@ -1772,6 +1915,13 @@ public final class MoexShadowUnreadManager {
     private long hiddenUsersRevision;
     private long manualUsersRevision;
     private final HashSet<Long> mainUserIds = new HashSet<>();
+    /**
+     * How the server began the list when mainUserIds was loaded, see {@link #readHead}, or null if anything changed
+     * since. Guarded by this object like mainUserIds, the array never changes.
+     */
+    private long[] mainListHead;
+    /** Guarded by this object. Until a complete load succeeds, whatever else happens before. */
+    private boolean hiddenUsersFullLoadRequired;
     private long nextHiddenUsersCallbackId;
     private final HashMap<HiddenUsersCallback, Long> hiddenUsersCallbacks = new HashMap<>();
     private final HashSet<HiddenUsersListener> hiddenUsersListeners = new HashSet<>();
@@ -1782,7 +1932,8 @@ public final class MoexShadowUnreadManager {
     private boolean hiddenUsersDemandPending;
     private boolean hiddenUsersRefreshPending;
     private long nextHiddenUsersRefreshUptimeMillis;
-    private final HashSet<Long> hiddenUserIds = new HashSet<>();
+    /** Both lists. The reference is guarded by this object, the set never changes: a scan reads its own without a lock. */
+    private HashSet<Long> hiddenUserIds = new HashSet<>();
     private final HashSet<Long> manualUserIds = new HashSet<>();
     private final HashMap<Long, Boolean> blockOverrides = new HashMap<>();
     private final HashMap<Long, Long> scheduledChecks = new HashMap<>();
@@ -1835,24 +1986,43 @@ public final class MoexShadowUnreadManager {
     }
   }
 
-  /** The unread messages of a chat could not all be found: not tried again until then. */
+  /** The unread messages of a chat could not all be found: not tried again for a while. */
   private static final class IncompleteScan {
     final long untilUptimeMillis;
     final boolean retried; // an urgent scan was tried twice
     final int rawUnreadCount;
     final long lastReadInboxMessageId;
+    final int possibleUnreadCount; // for how many unread messages all its requests would have been enough, or 0
+    final long tooLongPauseMillis; // 0 unless it used up all its requests while it searched for each hidden user
+    final long tooLongUntilUptimeMillis;
+    final int deletions; // when it started
 
-    IncompleteScan (long untilUptimeMillis, boolean retried, int rawUnreadCount, long lastReadInboxMessageId) {
-      this.untilUptimeMillis = untilUptimeMillis;
+    IncompleteScan (long now, boolean retried, int rawUnreadCount, long lastReadInboxMessageId,
+                    int possibleUnreadCount, long tooLongPauseMillis, int deletions) {
+      this.untilUptimeMillis = now + SCAN_INCOMPLETE_BACKOFF_MS;
       this.retried = retried;
       this.rawUnreadCount = rawUnreadCount;
       this.lastReadInboxMessageId = lastReadInboxMessageId;
+      this.possibleUnreadCount = possibleUnreadCount;
+      this.tooLongPauseMillis = tooLongPauseMillis;
+      this.tooLongUntilUptimeMillis = now + tooLongPauseMillis;
+      this.deletions = deletions;
     }
 
-    /** With at most half as many left to read, a scan is much shorter and may well find them all. */
-    boolean covers (long now, int rawUnreadCount, long lastReadInboxMessageId) {
-      return now < untilUptimeMillis &&
-        (lastReadInboxMessageId <= this.lastReadInboxMessageId || rawUnreadCount > this.rawUnreadCount / 2);
+    /**
+     * With at most half as many left to read, a scan is much shorter and may well find them all. So it may with no
+     * more left than the last one had enough requests for.
+     */
+    boolean covers (long now, int rawUnreadCount, long lastReadInboxMessageId, int deletions) {
+      return now < untilUptimeMillis && rawUnreadCount > possibleUnreadCount &&
+        (lastReadInboxMessageId <= this.lastReadInboxMessageId || rawUnreadCount > this.rawUnreadCount / 2) ||
+        isStillTooLong(now, rawUnreadCount, lastReadInboxMessageId, deletions);
+    }
+
+    /** Nothing was read or deleted since: the hidden users have at least as many messages to be found as then. */
+    private boolean isStillTooLong (long now, int rawUnreadCount, long lastReadInboxMessageId, int deletions) {
+      return now < tooLongUntilUptimeMillis && lastReadInboxMessageId <= this.lastReadInboxMessageId &&
+        rawUnreadCount >= this.rawUnreadCount && deletions == this.deletions;
     }
   }
 
@@ -1873,6 +2043,9 @@ public final class MoexShadowUnreadManager {
     private int transientRetryCount;
     private boolean incompleteRetryUsed;
     private boolean replaced;
+    // Only the running scan touches these three, one step after the other, each handed on through a queue.
+    private int possibleUnreadCount;
+    private boolean searchesUsers;
     private final List<Long> hiddenMessageIds = new ArrayList<>();
     private int ledgerDeletions;
     private long activeAttemptId;

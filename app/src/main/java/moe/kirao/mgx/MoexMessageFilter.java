@@ -4,8 +4,9 @@ import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.telegram.Tdlib;
 
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -17,9 +18,56 @@ import tgx.td.Td;
  * This implementation is native to moegramX/TDLib and shares no Telegram UI code.
  */
 public final class MoexMessageFilter {
-  private static volatile List<Pattern> compiledPatterns;
+  private static volatile CompiledPatterns compiledPatterns;
 
   private MoexMessageFilter () { }
+
+  /** With what they said about the last texts: every row and list a message is in asks about it again. */
+  private static final class CompiledPatterns {
+    private static final int MAX_RESULTS = 64;
+    private static final int MAX_TEXT_LENGTH = 4096;
+
+    private final List<Pattern> patterns;
+    /** Guarded by itself, the one asked for longest ago first. */
+    private final LinkedHashMap<String, Boolean> results = new LinkedHashMap<String, Boolean>(16, 0.75f, true) {
+      @Override
+      protected boolean removeEldestEntry (Map.Entry<String, Boolean> eldest) {
+        return size() > MAX_RESULTS;
+      }
+    };
+
+    private CompiledPatterns (List<Pattern> patterns) {
+      this.patterns = patterns;
+    }
+
+    private boolean isEmpty () {
+      return patterns.isEmpty();
+    }
+
+    private boolean find (String text) {
+      if (patterns.isEmpty()) return false;
+      boolean remember = text.length() <= MAX_TEXT_LENGTH;
+      if (remember) {
+        synchronized (results) {
+          Boolean known = results.get(text);
+          if (known != null) return known;
+        }
+      }
+      boolean found = false; // not under the lock: another thread would wait for a slow pattern
+      for (Pattern pattern : patterns) {
+        if (pattern.matcher(text).find()) {
+          found = true;
+          break;
+        }
+      }
+      if (remember) {
+        synchronized (results) {
+          results.put(text, found);
+        }
+      }
+      return found;
+    }
+  }
 
   private static final java.util.concurrent.atomic.AtomicLong configRevision = new java.util.concurrent.atomic.AtomicLong();
 
@@ -41,10 +89,7 @@ public final class MoexMessageFilter {
     if (!MoexConfig.filterEnabled || message == null) return false;
     TdApi.FormattedText text = Td.textOrCaption(message.content);
     if (text == null || text.text == null || text.text.isEmpty()) return false;
-    for (Pattern pattern : patterns()) {
-      if (pattern.matcher(text.text).find()) return true;
-    }
-    return false;
+    return patterns().find(text.text);
   }
 
   public static boolean mayHideRegexInChat (boolean isChannel) {
@@ -87,8 +132,8 @@ public final class MoexMessageFilter {
       shouldHideInChat(tdlib, message, isChannel);
   }
 
-  private static List<Pattern> patterns () {
-    List<Pattern> result = compiledPatterns;
+  private static CompiledPatterns patterns () {
+    CompiledPatterns result = compiledPatterns;
     if (result != null) return result;
     synchronized (MoexMessageFilter.class) {
       result = compiledPatterns;
@@ -106,7 +151,7 @@ public final class MoexMessageFilter {
           built.add(Pattern.compile(expression, flags));
         } catch (PatternSyntaxException ignored) { }
       }
-      compiledPatterns = result = Collections.unmodifiableList(built);
+      compiledPatterns = result = new CompiledPatterns(built);
       return result;
     }
   }

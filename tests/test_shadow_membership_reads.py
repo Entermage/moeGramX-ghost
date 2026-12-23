@@ -3,6 +3,7 @@
 Keep UI delivery separate from the TDLib local-read validator. A completed group
 scan can otherwise mark newly unblocked messages as read after its cache clears.
 """
+import subprocess
 import unittest
 
 from test_chat_navigation import block
@@ -10,27 +11,41 @@ from test_preview_filter import run_java
 from test_shadow_membership import membership_sources, SHADOW
 
 KEY = "moe/kirao/mgx/MoexShadowUnreadManager.java"
+LEDGER_KEY = "moe/kirao/mgx/MoexHiddenUnreadLedger.java"
 
 
 def read_sources():
     sources = membership_sources()
-    methods = "\n".join(block(SHADOW, name) for name in (
-        "private enum ScanOutcome",
+    api = "org/drinkless/tdlib/TdApi.java"
+    sources[api] = sources[api].replace(
+        'public java.lang.Object content="ordinary";',
+        'public java.lang.Object content="ordinary"; public boolean isOutgoing; public Object sendingState;',
+    )
+    return chat_sources(sources, (
+        "private enum ScanOutcome", "private static int countOnlyUnreadLocked (",
+        "private static boolean isScanTooLongLocked (", "private static long historyPageEstimate (",
+        "private static void request (@NonNull Tdlib", "private static void completeRequest (",
+        "private static boolean isCurrentLocked (", "private static boolean isScanCurrentLocked (",
+        "public static void onFirstUnreadMessage (",
+    ), """
+  private static final long SCAN_INCOMPLETE_RETRY_DELAY_MS=1000, SCAN_REQUEST_GAP_MS=250, SCAN_TOO_LONG_MAX_BACKOFF_MS=3600000;
+""")
+
+
+def chat_sources(sources, methods, constants):
+    """Adds chats, the requests for them and their local reads to the doubles of the other modules."""
+    methods = constants + "\n".join(block(SHADOW, name) for name in methods + (
         "private static void requestForChat (",
-        "private static void request (@NonNull Tdlib",
-        "private static void completeRequest (",
         "private static void markAllUnreadHiddenLocally (",
         "private static void readMessagesLocally (",
         "private static void finishLocalReadRequest (",
         "private static boolean isLocalReadRequestCurrent (",
-        "private static boolean isCurrentLocked (", "private static boolean isScanCurrentLocked (",
     ))
     sources[KEY] = sources[KEY].replace(
         "private static class LocalReadRequest {}",
         block(SHADOW, "private static final class LocalReadRequest"),
     ).replace("__HARNESS__", r"""
-  private static final long LOCAL_READ_DEDUP_DELAY_MS=2000,
-    SCAN_INCOMPLETE_RETRY_DELAY_MS=1000, SCAN_REQUEST_GAP_MS=250, MAX_SCAN_REQUESTS=40;
+  private static final long LOCAL_READ_DEDUP_DELAY_MS=2000;
   private static class Log {static void i(String f,java.lang.Object... args){}}
 __READ_METHODS__
 __HARNESS__
@@ -42,9 +57,6 @@ __HARNESS__
     ).replace(
         "public static class Error extends Object {",
         "public static class Error extends Object { public static final int CONSTRUCTOR=9; public int getConstructor(){return CONSTRUCTOR;}",
-    ).replace(
-        'public java.lang.Object content="ordinary";',
-        'public java.lang.Object content="ordinary"; public boolean isOutgoing; public Object sendingState;',
     ).replace("public class TdApi {", r"""
 public class TdApi {
   public static class ChatType {public int getConstructor(){return 0;}}
@@ -167,6 +179,60 @@ class ShadowMembershipReadsTest(unittest.TestCase):
 ''').replace("__MORE_CHECKS__", MORE_CHECKS)
         sources[KEY] = sources[KEY].replace("__HARNESS__", harness)
         run_java(sources, "moe.kirao.mgx.MoexShadowUnreadManager")
+
+    SINGLE = r"""
+  static int checks,results,last;
+  static void check(boolean value,String reason){checks++;if(!value)throw new AssertionError(reason);}
+  static ChatRequest ask(Tdlib t,long user,int unread){
+    if(t.currentChat==null)t.currentChat=new TdApi.Chat();
+    t.currentChat.unreadCount=unread;t.currentChat.lastMessage.userId=user;results=0;last=-1;
+    requestForChat(t,t.currentChat,(success,count)->{results++;last=success?count:-1;},false);t.ui().flush();
+    return accountState(t).chatRequests.get(t.currentChat.id);
+  }
+  static Tdlib ready(int account){Tdlib t=new Tdlib(account);ensureHiddenUsers(t,r->{});t.ui().flush();t.answer(42);t.ui().flush();return t;}
+  public static void main(String[] args){
+    Tdlib t=ready(200);ChatRequest visible=ask(t,44,1);
+    check(results==1&&last==0&&visible.valid,"the only unread message is the visible one shown: nothing is hidden");
+    MoexHiddenUnreadLedger ledger=accountState(t).ledgers.get(-100L);ledger.onNewMessage(13,true);
+    check(ledger.count(10,13,2)==1,"and later messages are counted from there");
+    check(ask(ready(201),42,1)==null&&results==1&&last==1,"a hidden one is the whole unread range");
+    ChatRequest two=ask(ready(202),44,2);check(results==0&&!two.valid,"with two, only a scan tells");
+    Tdlib own=ready(203);own.currentChat=new TdApi.Chat();own.currentChat.lastMessage.isOutgoing=true;
+    check(!ask(own,44,1).valid&&results==0,"nor does an own message say which one is unread");
+    Tdlib early=new Tdlib(204);check(!ask(early,42,1).valid&&results==0,"before the list is there nobody is known to be visible");
+
+    // Two messages arrive, and the total follows later: after a difference, or while the chat is open.
+    Tdlib behind=ready(205);ask(behind,44,1);ledger=accountState(behind).ledgers.get(-100L);
+    ledger.onNewMessage(13,true);ledger.onNewMessage(14,false);behind.currentChat.lastMessage.id=14;
+    check(ask(behind,44,1).valid&&results==1&&last==0,"one unread message can only be the newest one, needs no scan either");
+    check(ask(behind,44,3).valid&&results==1&&last==1,"the late total is counted from what was known before");
+
+    // The chat had its newest message before the total: what is known began one message too late.
+    Tdlib open=ready(206);open.currentChat=new TdApi.Chat();open.currentChat.unreadCount=1;open.currentChat.lastMessage.userId=44;
+    onFirstUnreadMessage(open,open.currentChat,10);
+    check(ask(open,44,1).valid&&results==1&&last==0,"the only one is visible");
+    accountState(open).ledgers.get(-100L).onNewMessage(13,true);open.currentChat.lastMessage.id=13;
+    check(ask(open,42,2).valid&&results==1&&last==1,"the hidden one after it is counted at once");
+    System.out.println("Single unread message: "+checks+" production checks passed");
+  }
+"""
+
+    def run_single(self, change=None):
+        sources = read_sources()
+        if change:
+            self.assertEqual(sources[LEDGER_KEY].count(change[0]), 1)
+            sources[LEDGER_KEY] = sources[LEDGER_KEY].replace(*change)
+        sources[KEY] = sources[KEY].replace("__HARNESS__", self.SINGLE)
+        run_java(sources, "moe.kirao.mgx.MoexShadowUnreadManager")
+
+    def test_single_unread_message_needs_no_scan(self):
+        self.run_single()
+
+    def test_negative_single_message_and_the_state_known_before(self):
+        for change in (("if (known && topId != messageId", "if (false && topId != messageId"), (" && topId != messageId", "")):
+            with self.subTest(change[1]), self.assertRaises(subprocess.CalledProcessError) as caught:
+                self.run_single(change)
+            self.assertEqual(caught.exception.cmd[0], "java")
 
     def test_negative_control_reproduces_stale_read_without_generation_bump(self):
         sources = read_sources()
