@@ -25,8 +25,12 @@ public class RetryHarness {
     void unsubscribeFromSettingsUpdates(long chat,Object owner){}
   }
   static class Tdlib {Handler h=new Handler();Handler ui(){return h;}Listeners listeners(){return new Listeners();}}
+  static class TdApi {static class Message {long id;}static class ForumTopic {Message lastMessage;}}
+  static class ForumTopicMemory {static class Page {Page(Object... values){}}}
+  static class ForumUnreadBadges {static void rememberTopics(Tdlib t,long chat,Object page){}}
+  List<TdApi.ForumTopic> topics=new ArrayList<>();int nextOffsetDate,nextOffsetForumTopicId;long nextOffsetMessageId,lastResyncAt;boolean isLoaded,loadFailed,isRemembered,endReached,generalChecked;int[] pinnedTopicIds(){return null;}
   static class ForumRequests {static void cancel(Tdlib t,Object owner){}}
-  int refreshesRunning,resyncsRunning;long readRefreshSince;boolean resyncScheduledForce,hadUnfinishedRefresh;List<Object> singleFetches=new ArrayList<>(),retriedOnce=new ArrayList<>();
+  final Set<Long> deletedPreviews=new HashSet<>();int refreshesRunning,resyncsRunning;long readRefreshSince;boolean resyncScheduledForce,hadUnfinishedRefresh;List<Object> singleFetches=new ArrayList<>(),retriedOnce=new ArrayList<>();
   Tdlib tdlib;boolean isDestroyed;long chatId;Object retryToken=new Object();Runnable refreshTask=()->{},readRefreshTask=()->{};
   List<Object> pendingRefresh=new ArrayList<>(),updatesWhileLoading=new ArrayList<>(),infosWhileLoading=new ArrayList<>(),fetchedWhileLoading=new ArrayList<>(),listeners=new ArrayList<>();
   RetryHarness(Tdlib t){tdlib=t;}
@@ -55,7 +59,7 @@ public class RetryHarness {
 class ForumRetryLifecycleTest(unittest.TestCase):
     def run_harness(self, negative=False):
         source = (ROOT / 'app/src/main/java/moe/kirao/mgx/topics/ForumTopicList.java').read_text()
-        bodies = method(source, 'private void postRetry (') + '\n' + method(source, 'public void performDestroy ()')
+        bodies = method(source, 'private void postRetry (') + '\n' + method(source, 'public void performDestroy ()') + '\n' + method(source, 'private void destroy (boolean remember)')
         if negative:
             bodies = bodies.replace('tdlib.ui().removeCallbacksAndMessages(retryToken);', '')
         with tempfile.TemporaryDirectory() as tmp:

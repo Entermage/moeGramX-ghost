@@ -1163,6 +1163,9 @@ public class MessagesLoader implements Client.ResultHandler {
         final long delay = historyPreviewRetryDelay(failures, error);
         if (failures == 1 && delay <= MAX_UNREAD_SEARCH_WAIT_MS) {
           isLoading = true;
+          UI.post(() -> {
+            if (contextId == currentContextId) manager.onNetworkRequestSent(); // the chat doesn't wait for it to slide in
+          });
           continueUnreadSearch(search, currentContextId, failedMode, delay);
           return;
         }
@@ -2938,6 +2941,11 @@ public class MessagesLoader implements Client.ResultHandler {
             continuationMode, false, continuationAllowMoreTop, continuationAllowMoreBottom);
         }
       };
+      if (isInitialPage) {
+        UI.post(() -> {
+          if (contextId == continuationContextId) manager.onNetworkRequestSent(); // the next page waits for the chat to be in place
+        });
+      }
       tdlib.ui().postDelayed(continuation, continuationDelay);
       return;
     }

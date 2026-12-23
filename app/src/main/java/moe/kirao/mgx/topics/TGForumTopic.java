@@ -49,6 +49,9 @@ public final class TGForumTopic implements Counter.Callback, ContentPreview.Refr
   private final Tdlib tdlib;
   private final long chatId;
   private TdApi.ForumTopic topic;
+  // Where the row was when it was last set: the topic itself may be changed in place, by a list another screen shares.
+  private long shownOrder;
+  private boolean shownPinned;
 
   private final MultipleViewProvider currentViews = new MultipleViewProvider();
   private final Counter counter, mentionCounter, reactionsCounter;
@@ -78,6 +81,8 @@ public final class TGForumTopic implements Counter.Callback, ContentPreview.Refr
     this.tdlib = context.tdlib();
     this.chatId = chatId;
     this.topic = topic;
+    this.shownOrder = topic.order;
+    this.shownPinned = topic.isPinned;
     this.counter = new Counter.Builder().callback(this).build();
     this.mentionCounter = new Counter.Builder()
       .drawable(R.drawable.baseline_at_16, 16f, 0f, Gravity.CENTER)
@@ -119,13 +124,25 @@ public final class TGForumTopic implements Counter.Callback, ContentPreview.Refr
     return topic;
   }
 
+  /** Whether the topic, as it is now, didn't move since the row was last set. */
+  public boolean isWhereShown (TdApi.ForumTopic topic) {
+    return topic.order == shownOrder && topic.isPinned == shownPinned;
+  }
+
   /** Replaces the topic data; the list keeps rows for the same topic id. */
   public void setTopic (TdApi.ForumTopic topic) {
+    setTopic(topic, needAnimateChanges());
+  }
+
+  /** @param animated whether the counters go over to the new numbers, instead of showing them at once */
+  public void setTopic (TdApi.ForumTopic topic, boolean animated) {
     this.topic = topic;
+    shownOrder = topic.order;
+    shownPinned = topic.isPinned;
     if (!iconMatches(topic.info)) {
       buildIcon(topic.info);
     }
-    setCounter(needAnimateChanges());
+    setCounter(animated);
     int width = currentWidth;
     currentWidth = 0; // off the screen, the row is laid out when it comes back
     if (width > 0 && isViewAttached) {

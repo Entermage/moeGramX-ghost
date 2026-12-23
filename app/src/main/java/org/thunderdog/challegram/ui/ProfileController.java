@@ -1040,7 +1040,7 @@ public class ProfileController extends ViewController<ProfileController.Args> im
       }
     }
     ViewController<?> c = previousStackItem();
-    if (c instanceof MessagesController && c.getChatId() == chat.id) {
+    if ((c instanceof MessagesController || c instanceof moe.kirao.mgx.topics.ForumTopicsController) && c.getChatId() == chat.id) {
       navigateBack();
     } else {
       tdlib.ui().openChat(this, chat, null);

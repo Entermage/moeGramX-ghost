@@ -50,9 +50,13 @@ Topic 通知意图携带话题 ID。TDLib 只按聊天设置分组：聊天允�
 
 Topic 搜索保留 350ms 输入防抖，以递增代次隔离取消、暂停和 A→B→A 查询的迟到回调。页面恢复焦点且仍处于非空搜索时重新调度当前查询；退出搜索后不会复活旧结果。搜索结果保持服务器顺序，但已显示的结果仍接收实时标题、静音、提醒计数等更新。话题草稿通过现有 `Td.equalsTo` 比较完整内容，不再仅比较秒级日期；只在输入未被本地修改时应用远端草稿的规则保持不变。`XgramTopicReadOutbox` 使用 `ConcurrentHashMap.compute` 原子保留最大已读位置，避免 UI 快照与 TDLib 更新并发时回退。当前话题标题更新同时替换页面内的 `ForumTopic.info`，防止界面标题与菜单使用不同资料。 从列表点击 Topic 时，已知名称经 `ChatOpenParameters.forumTopicTitle` 和 `MessagesController.Arguments` 直接传入页面；通知和标签切换也使用已有名称。名称种子只含字符串，不携带可能过期的未读计数。页面自身成功取得 Topic 元数据后同时更新标题和图标，实时改名沿同一入口应用，并用聊天、话题及请求代次隔离迟到结果。缓存释放或标题补查失败不会清空已知名称；完全未知的冷链接仍需等待元数据。
 
-话题列表失焦或切到后台后仍撤销订阅、排队回调与延迟重试；仍在导航栈中的 `ForumTopicsController` 只保留已加载行、分页游标、置顶顺序与退避时间。返回时 `ForumTopicList.restoreFrom` 把显示数据复制到新的有效列表，原对象继续保持销毁状态，旧回调不能复活；返回时直接使用已有行和滚动位置，取得焦点后再按节流规则补齐变化。首次打开且没有数据时，`onCreateView` 通过 `ensureList` 启动既有有界查询；`ForumTopicsController.needAsynchronousAnimation()` 返回 `false`，群列表立即开始导航，首批返回前显示已有加载行。异步准备检查不再触发查询，也不保留原先等待首批数据或 500 毫秒超时的门槛。返回、进入后台及销毁仍按原生命周期取消排队工作和界面回调。销毁控制器时释放保留的数据引用。
+话题列表失焦或切到后台后仍撤销订阅、排队回调与延迟重试；仍在导航栈中的 `ForumTopicsController` 只保留已加载行、分页游标、置顶顺序与退避时间。返回时 `ForumTopicList.restoreFrom` 把显示数据复制到新的有效列表，原对象继续保持销毁状态，旧回调不能复活；返回时直接使用已有行和滚动位置，行的内容取自 `ForumTopicMemory`（覆盖期间的新消息、已读、改名、发送失败、删除和置顶都已计入）；这一步在页面放回屏幕时（`onPrepareToShow`）完成并通知 adapter，所以滑回途中显示的就是最新内容，返回手势取消时由 `onCleanAfterHide` 重新撤销订阅。这一步不向服务器请求话题，还没有话题的列表也要等取得焦点后才加载；屏幕停在原来看到的话题上，其它话题插到上方时不跟着移动，所有行（包括屏幕外的）的数字直接换成新值、不播放动画（`updateRows`）。话题标签栏等其它页面可能共用同一列表并原地修改话题，所以行自己记住上次显示时的排序和置顶（`TGForumTopic.isWhereShown`），不与话题对象本身比较。取得焦点后再按节流规则向服务器补齐变化；覆盖前正在取或取失败的下一页也从这时继续，不需要滚动（话题标签栏相同）；返回手势途中即使已在列表末尾也不请求下一页。覆盖前还没取回的话题、最后一条消息在覆盖期间被删除的话题和取两次都失败的话题记在 `overdue`，返回后的首页里没有它们时另行查询；不在列表里的话题只有 General 这样处理，因为隐藏的 General 总排在最前。首次打开时，`onCreateView` 通过 `ensureList` 先用 `ForumTopicList.restoreRemembered` 填入上次已知的话题，没有才启动有界查询。`ForumTopicsController.needAsynchronousAnimation()` 只在首批话题正在途中时返回 `true`：与聊天一样，话题到达就开始滑入，最多等 500 毫秒；首批失败或服务器要求等待时（`onFirstPageDelayed`）立即滑入，返回时不等待。检查本身不触发查询。返回、进入后台及销毁仍按原生命周期取消排队工作和界面回调。销毁控制器时释放保留的数据引用。
 
-普通聊天、论坛列表与 Topic 正文在展开时都直接切换；`MoexTwoPane.switchesContentImmediately` 不再单独处理 `MessageTopicForum`，返回话题列表同样直接完成，不额外播放遮罩。`MessagesController.getAsynchronousAnimationTimeout(false)` 对普通聊天和 Topic 都为 `0`：单栏 Topic 与普通聊天一样立即开始原生横向转场，不再先等待最多 500 毫秒的内容准备。首屏内容来自下文的显示快照或本地窗口；两者都没有时页面先显示顶部 `Loading messages…`，历史到达后直接出现在应有的位置。左栏、跨账号、弹窗、资料／编辑、评论线程、定时消息和预览继续使用各自原流程。
+`ForumTopicMemory` 保存每个论坛上次已知的话题：来自聊天列表角标取回的首页，或上次关闭、被覆盖的话题列表（最多保存 300 个；新打开的列表只用最近存入的那一页，最多 100 个，即服务器一次能核对的数量；较短的一页存入后，原来排在它下面的话题继续保留和更新，只供被覆盖的列表返回时使用）。由 `ForumUnreadBadges` 持有，之后的新消息、编辑、改名、置顶、已读、发送结果和删除都会更新它，读写都用副本；最后一条消息被删除后先显示为无消息，不再显示已删除的内容；从搜索或链接打开、聊天列表里没有显示过的论坛，关闭列表后同样保存。总数受角标的 64 个论坛上限约束，只在内存里，客户端关闭时清除。它只用于首屏显示：话题列表到位后（`onFocus`）或标签栏绑定时向服务器请求一次首页，在此之前 `canLoadMore()` 为 `false`，不请求后续分页。首页返回后由 `ForumTopicList.applyFirstPage` 以它为准：分页位置和是否到底都取自这一页；这一页没有、又排在它末尾之后的行先移除，随后续分页回来；排在它之内的行可能已被删除，逐个查询，最多 10 个，其余移除。请求失败时保留已有的行并按退避重试；服务器明确拒绝时去掉底部的加载提示，下次返回再查。
+
+`XgramForums.openRoutedTopicList` 按聊天的规则放置话题列表：未要求保留返回栈时替换聊天列表之上的页面，导航忙时丢弃这次点击，且不触发“已打开”的回调；从密码页解锁进入时，密码页在话题列表到位后移除，与聊天相同。从话题列表进入资料页后点消息按钮会回到原来的话题列表。回归见 `tests/test_forum_group_open.py`、`tests/test_forum_topic_memory.py`、`tests/test_forum_routing.py` 和 `tests/test_chat_open_latency.py`。
+
+普通聊天、论坛列表与 Topic 正文在展开时都直接切换；`MoexTwoPane.switchesContentImmediately` 不再单独处理 `MessageTopicForum`，返回话题列表同样直接完成，不额外播放遮罩。单栏与原版 Telegram X 一致：聊天、Topic 和论坛的话题列表都先准备内容再横向滑入，首批消息或话题一到就开始，最多等 500 毫秒（从预览展开时 2000 毫秒），已有内容时不等待；`MessagesController` 不再改写 `getAsynchronousAnimationTimeout`。等待期间 `NavigationController.navigate` 先记下转场方向，旧页面不再接收触摸。返回聊天列表时不等待：原版在首个文件夹还没得到服务器确认、或打开的是其它文件夹时，每次返回都先停 500 毫秒，`MainController` 显示过一次后不再这样等。首屏内容来自下文的显示快照或本地窗口；超过 500 毫秒仍没有内容时照样滑入，首屏请求失败或首页全是被隐藏用户的消息时立即滑入，标题在页面到位后（`MessagesController.updateHistoryStatus`）才显示 `Loading messages…`，滑动途中不变。左栏、跨账号、弹窗、资料／编辑、评论线程、定时消息和预览继续使用各自原流程。
 
 点击向下箭头需要另取最新历史时，`MessagesManager.loadFromStart` 对已有普通聊天／Topic 行保留当前内容和位置。`MessagesLoader` 把该窗口临时标为只供显示，保留原分页边界，避免尚未收到的新尾部被误标已读；新页以 `MODE_REPEAT_INITIAL` 整体替换，不把两段不相连历史拼接。重复箭头点击共用当前请求；请求失败恢复原窗口边界，用户等待期间主动滚动则使旧跳转代次失效、保留旧页。加载提示继续放在顶部副标题，没有新增正文遮罩或轮询。
 
@@ -190,7 +194,7 @@ flowchart LR
 
 文件夹功能介绍通过 `setPopupSourceController()` 传入左侧来源；`TdlibUi` 的链接选项、代理提示和语言安装提示优先保留调用者控制器。语言设置等后续导航仍沿原主导航执行，菜单归属与导航目的地分开处理。
 
-本版 TDLib 的 `GetForumTopicHistory` 首次请求经过服务器查询，进程重启或没有近期显示快照时不能保证立即呈现整页历史。Topic 进入与普通聊天一样立即导航：同一进程内复用阅读快照，其余情况只在群本地消息足以覆盖要打开的位置时显示本地窗口，否则在历史到达前显示加载状态；标题模式修复独立保留。未启用 MessageThreadDb，也没有新增 Topic 专用的磁盘历史。
+本版 TDLib 的 `GetForumTopicHistory` 首次请求经过服务器查询，进程重启或没有近期显示快照时不能保证立即呈现整页历史。Topic 与普通聊天一样最多等 500 毫秒再滑入：同一进程内复用阅读快照，其余情况只在群本地消息足以覆盖要打开的位置时显示本地窗口，否则等历史到达；标题模式修复独立保留。未启用 MessageThreadDb，也没有新增 Topic 专用的磁盘历史。
 
 `tests/test_two_pane_bottom_sheet.py` 提取生产底部面板方法，在 JVM 替身中验证来源栏边距、嵌套归属、宽度估算、外部点击坐标、宽度变化重排与反应标题尺寸，并用旧行为作失败对照；`tests/test_two_pane_overlays.py` 复用共享边界回调验证附件布局收敛。完整分栏回归入口为 `python3 -m unittest discover -s tests -p 'test_two_pane_*.py' -v`。这类几何与生命周期回归不替代 Android 实际触摸、搜索、折叠或真机验证。
 

@@ -43,6 +43,8 @@ import me.vkryl.core.reference.ReferenceList;
 public final class ForumTopicList implements ChatListener, MessageListener, NotificationSettingsListener, Destroyable {
   public interface Listener {
     default void onTopicsLoaded (ForumTopicList list) { }
+    /** The first page failed or has to wait: it comes later, by itself. */
+    default void onFirstPageDelayed (ForumTopicList list) { }
     default void onTopicInserted (ForumTopicList list, int index) { }
     default void onTopicRemoved (ForumTopicList list, int index) { }
     default void onTopicMoved (ForumTopicList list, int fromIndex, int toIndex) { }
@@ -124,6 +126,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
       // Reset in place: screens still bound to this instance keep a list that loads and updates again. Replacing it
       // would leave them a dead, empty one, as they don't obtain the list again for the same chat.
       list.resetAfterFailure();
+      list.notifyReloaded();
     }
     return list;
   }
@@ -133,28 +136,123 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
   public void restoreFrom (ForumTopicList previous) {
     if (previous == null || previous == this || previous.tdlib != tdlib || previous.chatId != chatId ||
         !previous.isLoaded || previous.loadFailed || isLoaded || isLoading || isDestroyed) return;
+    // The memory followed what happened while the list was covered: a last message was deleted, one being sent failed.
+    final ForumTopicMemory.Page known = ForumUnreadBadges.coveredTopics(tdlib, chatId);
+    final List<TdApi.ForumTopic> rows = new ArrayList<>(previous.topics.size());
     for (TdApi.ForumTopic topic : previous.topics) {
-      if (!ForumUnreadBadges.isTopicDeleted(tdlib, chatId, topic.info.forumTopicId)) {
-        topics.add(topic); // one deleted while the list was covered doesn't come back
+      final int forumTopicId = topic.info.forumTopicId;
+      TdApi.ForumTopic latest = known != null ? known.find(forumTopicId) : null;
+      if (previous.awaited.contains(forumTopicId) || previous.overdue.contains(forumTopicId)) {
+        overdue.add(forumTopicId);
+      }
+      if (latest != null) {
+        if (latest.lastMessage == null && topic.lastMessage != null) {
+          overdue.add(forumTopicId);
+        }
+        XgramTopicReadOutbox.set(tdlib, chatId, latest);
+        rows.add(XgramForums.normalizeUnread(tdlib, latest));
+      } else {
+        if (isBeingSent(topic.lastMessage)) {
+          topic.lastMessage = null; // or not any more: nothing would tell
+          overdue.add(forumTopicId);
+        }
+        rows.add(topic);
       }
     }
+    addRestored(rows);
     nextOffsetDate = previous.nextOffsetDate;
     nextOffsetMessageId = previous.nextOffsetMessageId;
     nextOffsetForumTopicId = previous.nextOffsetForumTopicId;
     endReached = previous.endReached;
     isLoaded = true;
     generalChecked = previous.generalChecked;
-    replacePinnedOrder(previous.pinnedTopicIds());
+    if (indexOf(XgramForums.GENERAL_TOPIC_ID) == -1 &&
+        (previous.awaited.contains(XgramForums.GENERAL_TOPIC_ID) || previous.overdue.contains(XgramForums.GENERAL_TOPIC_ID))) {
+      overdue.add(XgramForums.GENERAL_TOPIC_ID); // the hidden one goes first, whatever its page: see checkGeneral
+    }
+    replacePinnedOrder(known != null ? known.pinnedTopicIds() : previous.pinnedTopicIds());
+    Collections.sort(topics, comparator);
     localReorderVersion = previous.localReorderVersion;
     if (!previous.hadUnfinishedRefresh) {
-      lastResyncAt = previous.lastResyncAt == 0 ? 0 :
-        Math.max(1, previous.lastResyncAt - (RESYNC_INTERVAL_MS - RESTORED_RESYNC_INTERVAL_MS));
+      lastResyncAt = previous.lastResyncAt;
       lastReturnRefreshAt = previous.lastReturnRefreshAt;
     } // else what it was still fetching is asked for again right away
+    missedUpdates = true;
     loadRetryAfter = previous.loadRetryAfter;
+    final long retryIn = loadRetryAfter - android.os.SystemClock.uptimeMillis();
+    if (retryIn > 0 && !endReached) scheduleLoadRetry(retryIn); // the one of the covered list went with it
     nextPageFailures = previous.nextPageFailures;
     pagesNotBefore = previous.pagesNotBefore;
     abandonedRefreshes = previous.abandonedRefreshes;
+    isRemembered = previous.isRemembered;
+    notifyReloaded();
+  }
+
+  /** Topics to be fetched, until they are. */
+  private final java.util.Set<Integer> awaited = new java.util.HashSet<>();
+  /**
+   * Those that weren't: the list was covered before, or the server failed. The next return asks for them, also for the
+   * ones below the first page.
+   */
+  private final java.util.Set<Integer> overdue = new java.util.HashSet<>();
+
+  /**
+   * Without topics deleted meanwhile. A list whose first page failed may have rows already, from messages since: they
+   * are as the server sent them.
+   */
+  private void addRestored (List<TdApi.ForumTopic> rows) {
+    final boolean hadRows = !topics.isEmpty();
+    for (TdApi.ForumTopic topic : rows) {
+      final int forumTopicId = topic.info.forumTopicId;
+      if (!ForumUnreadBadges.isTopicDeleted(tdlib, chatId, forumTopicId) && !(hadRows && indexOf(forumTopicId) != -1)) {
+        topics.add(topic);
+      }
+    }
+  }
+
+  private static boolean isBeingSent (@Nullable TdApi.Message message) {
+    return message != null && message.sendingState instanceof TdApi.MessageSendingStatePending;
+  }
+
+  /** For screens that show this list already while another one opens with it. */
+  private void notifyReloaded () {
+    for (Listener listener : listeners) {
+      listener.onTopicsLoaded(this);
+    }
+  }
+
+  /**
+   * The rows are those of {@link #restoreRemembered}. The first page the server sends takes their place, see
+   * {@link #applyFirstPage}: only that page tells what else there is, so no other one is asked for before it.
+   */
+  private boolean isRemembered;
+
+  /**
+   * Fills a new list with the topics last known of the forum, for its first frame. Nothing is asked for here: call
+   * {@link #refreshOnReturn} once the list is on screen.
+   */
+  @UiThread
+  public void restoreRemembered () {
+    if (isLoaded || isLoading || isDestroyed || loadFailed) return;
+    ForumTopicMemory.Page page = ForumUnreadBadges.rememberedTopics(tdlib, chatId);
+    if (page == null) return;
+    final List<TdApi.ForumTopic> rows = new ArrayList<>(page.topics.length);
+    for (TdApi.ForumTopic topic : page.topics) {
+      XgramTopicReadOutbox.set(tdlib, chatId, topic);
+      rows.add(XgramForums.normalizeUnread(tdlib, topic));
+    }
+    addRestored(rows);
+    if (topics.isEmpty()) return;
+    replacePinnedOrder(page.pinnedTopicIds());
+    Collections.sort(topics, comparator);
+    endReached = page.endReached; // whether more is shown to come below them
+    isLoaded = isRemembered = true;
+    notifyReloaded();
+  }
+
+  /** Whether the list still shows only what {@link #restoreRemembered} knew: it has to be refreshed once it is on screen. */
+  public boolean isRemembered () {
+    return isRemembered;
   }
 
   /** Lets a list whose first page failed try again: not loaded, nothing reached, offsets at the start. */
@@ -202,7 +300,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
       ForumTopicList list = it.next();
       if (list.tdlib == tdlib) {
         it.remove();
-        list.performDestroy();
+        list.destroy(false);
       }
     }
   }
@@ -292,12 +390,16 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
     return isLoaded;
   }
 
+  public boolean isLoading () {
+    return isLoading;
+  }
+
   public boolean isEndReached () {
     return endReached;
   }
 
   public boolean canLoadMore () {
-    return !endReached && !isLoading && !isDestroyed && android.os.SystemClock.uptimeMillis() >= loadRetryAfter;
+    return !endReached && !isLoading && !isRemembered && !isDestroyed && android.os.SystemClock.uptimeMillis() >= loadRetryAfter;
   }
 
   public int indexOf (int forumTopicId) {
@@ -334,7 +436,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
       // The server asked to wait: the page is asked for once it may be.
       loadRetryAfter = android.os.SystemClock.uptimeMillis() + floodWait;
       scheduleLoadRetry(floodWait);
-      return;
+      return; // isLoading stays false: a screen that opens doesn't wait for it
     }
     isLoading = true;
     int limit = topics.isEmpty() ? FIRST_PAGE_SIZE : NEXT_PAGE_SIZE;
@@ -355,6 +457,9 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
           firstPageRetries++;
           loadRetryAfter = android.os.SystemClock.uptimeMillis() + delay;
           scheduleLoadRetry(delay);
+          for (Listener listener : listeners) {
+            listener.onFirstPageDelayed(this);
+          }
           return;
         }
         if (topics.isEmpty()) {
@@ -363,7 +468,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
         } else {
           // Keep what's loaded and try the next page again a bit later, without waiting for the next scroll.
           loadRetryAfter = android.os.SystemClock.uptimeMillis() + delay;
-          if (!XgramForums.isPermanentError(error)) scheduleLoadRetry(delay);
+          if (!XgramForums.isPermanentError(error)) scheduleLoadRetry(delay); // else a scroll or the next return asks
         }
       } else {
         nextPageFailures = 0;
@@ -488,6 +593,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
       return;
     }
     pendingRefresh.add(forumTopicId);
+    awaited.add(forumTopicId);
     postRefresh(delay);
   }
 
@@ -553,7 +659,16 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
         refreshAgain(left, error);
         return;
       }
+      // It answers a first page wanted since the list came back as well, so also for the topics that one was for.
+      if (resyncScheduled && askedAt > resyncWantedAt) {
+        addUnreadTopics(left);
+        resyncScheduled = resyncScheduledForce = false; // once: the next page of many topics isn't for them again
+      }
+      left.addAll(overdue);
+      awaited.addAll(overdue);
+      overdue.clear();
       lastResyncAt = Math.max(lastResyncAt, askedAt);
+      missedUpdates = false;
       applyFirstPage(result, requestedReorderVersion);
       for (TdApi.ForumTopic topic : result.topics) {
         left.remove(topic.info.forumTopicId);
@@ -636,6 +751,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
   @UiThread
   private void fetchSingles (List<Integer> forumTopicIds) {
     singleFetches.addAll(forumTopicIds);
+    awaited.addAll(forumTopicIds);
     if (!singleFetchesScheduled) {
       fetchNextSingles();
     }
@@ -685,7 +801,10 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
           // Offline, flood wait, a server hiccup: the topic still exists. Try once more, later.
           postRetry(() -> scheduleRefresh(forumTopicId), delay);
         } else {
-          retriedOnce.remove(forumTopicId); // gave up for now; the next update of this topic tries again
+          // Gave up for now: the next update of this topic or the next return tries again.
+          retriedOnce.remove(forumTopicId);
+          awaited.remove(forumTopicId);
+          overdue.add(forumTopicId);
         }
       }
     });
@@ -707,6 +826,8 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
     XgramTopicMute.onSettings(tdlib, chatId, topic);
     ForumUnreadBadges.onTopicLoaded(tdlib, chatId, topic);
     retriedOnce.remove(topic.info.forumTopicId); // came with a page meanwhile
+    awaited.remove(topic.info.forumTopicId);
+    overdue.remove(topic.info.forumTopicId);
     int oldIndex = indexOf(topic.info.forumTopicId);
     // A topic pinned or unpinned since the last fetch (or one not seen before): keep the pinned order in step before
     // the comparator places it. A fresh pin goes on top, as it does on the server.
@@ -737,7 +858,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
       return;
     }
     TdApi.ForumTopic oldTopic = topics.remove(oldIndex);
-    if (oldTopic.lastMessage != null && oldTopic.lastMessage.sendingState instanceof TdApi.MessageSendingStatePending &&
+    if (isBeingSent(oldTopic.lastMessage) &&
       (topic.lastMessage == null || topic.lastMessage.id < oldTopic.lastMessage.id)) {
       // Still sending: the server doesn't know the message yet. Keep its preview until it is sent or fails.
       topic.lastMessage = oldTopic.lastMessage;
@@ -812,7 +933,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
   }
 
   /** Ids of the pinned topics of a server page, in the server's order. */
-  private static int[] serverPinnedIds (TdApi.ForumTopic[] serverTopics) {
+  static int[] serverPinnedIds (TdApi.ForumTopic[] serverTopics) {
     IntList ids = new IntList(8);
     for (TdApi.ForumTopic topic : serverTopics) {
       if (topic.isPinned) {
@@ -953,6 +1074,8 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
   }
 
   private long lastResyncAt;
+  /** The list was off the screen since then: {@link #RESTORED_RESYNC_INTERVAL_MS} is long enough. */
+  private boolean missedUpdates;
 
   /**
    * Counts drag moves made here. A first page asked for before the latest move carries the old server order, so it
@@ -1007,7 +1130,8 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
         resyncUnreadBelow |= unreadBelow;
         return true; // its answer is on the way
       }
-      long wait = Math.max(lastResyncAt != 0 ? lastResyncAt + RESYNC_INTERVAL_MS - now : 0, XgramTopicFlood.waitMs(tdlib));
+      final long interval = missedUpdates ? RESTORED_RESYNC_INTERVAL_MS : RESYNC_INTERVAL_MS;
+      long wait = Math.max(lastResyncAt != 0 ? lastResyncAt + interval - now : 0, XgramTopicFlood.waitMs(tdlib));
       if (wait > 0) {
         if (unreadBelow) {
           resyncLater(wait, false);
@@ -1025,6 +1149,12 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
       resyncsRunning--;
       if (result == null) {
         if (XgramForums.isPermanentError(error)) {
+          if (isRemembered && !endReached) {
+            endReached = true; // for now nothing comes below what is remembered: no spinner there
+            for (Listener listener : listeners) {
+              listener.onTopicsLoaded(this);
+            }
+          }
           return; // the next return to the list asks again
         }
         long backoff = Math.min(MAX_RESYNC_RETRY_DELAY_MS, FAILED_REFRESH_DELAY_MS << Math.min(resyncFailures++, 4));
@@ -1034,15 +1164,15 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
       resyncFailures = 0;
       // Only now: a page that never came must not keep the next return from asking.
       lastResyncAt = Math.max(lastResyncAt, now);
+      missedUpdates = false;
       applyFirstPage(result, requestedReorderVersion);
       if (resyncUnreadBelow) {
         resyncUnreadBelow = false;
         java.util.Set<Integer> left = new java.util.LinkedHashSet<>();
-        for (TdApi.ForumTopic topic : topics) {
-          if (isUnread(topic)) {
-            left.add(topic.info.forumTopicId);
-          }
-        }
+        addUnreadTopics(left);
+        left.addAll(overdue);
+        awaited.addAll(overdue);
+        overdue.clear();
         for (TdApi.ForumTopic topic : result.topics) {
           left.remove(topic.info.forumTopicId);
         }
@@ -1050,6 +1180,14 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
       }
     });
     return true;
+  }
+
+  private void addUnreadTopics (java.util.Set<Integer> forumTopicIds) {
+    for (TdApi.ForumTopic topic : topics) {
+      if (isUnread(topic)) {
+        forumTopicIds.add(topic.info.forumTopicId);
+      }
+    }
   }
 
   private int resyncsRunning, resyncFailures;
@@ -1084,25 +1222,45 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
 
   /**
    * Puts the topics of a first page in and takes the server's pinned order from it, unless a pinned topic was moved
-   * here after the page was asked for (its order is then older than the one shown).
+   * here after the page was asked for (its order is then older than the one shown). Remembered rows give way to it: the
+   * list is then as if this page had just been loaded, and goes on from its end.
    */
   @UiThread
   private void applyFirstPage (TdApi.ForumTopics result, int requestedReorderVersion) {
+    final boolean confirmsRemembered = isRemembered, endWasReached = endReached;
+    if (confirmsRemembered) {
+      isRemembered = false;
+      endReached = true; // each topic of the page is a row, also one below all that was remembered
+    }
     for (TdApi.ForumTopic topic : result.topics) {
       putTopicImpl(topic);
     }
     setPinnedOrder(serverPinnedIds(result.topics), requestedReorderVersion);
-    checkMissingRows(result);
-
+    checkMissingRows(result, confirmsRemembered);
+    if (confirmsRemembered) {
+      nextOffsetDate = result.nextOffsetDate;
+      nextOffsetMessageId = result.nextOffsetMessageId;
+      nextOffsetForumTopicId = result.nextOffsetForumTopicId;
+      endReached = endOfPage(result.topics.length, result.topics.length, result.totalCount,
+        0, 0, 0, nextOffsetDate, nextOffsetMessageId, nextOffsetForumTopicId);
+      checkGeneral();
+      for (Listener listener : listeners) {
+        if (endReached != endWasReached) {
+          listener.onTopicsLoaded(this); // a spinner comes or goes below the rows
+        }
+        listener.onLoadMoreAvailable(this);
+      }
+    }
   }
 
   /**
    * Rows listed among the topics of a fresh first page that the page doesn't have: deleted elsewhere (TDLib sends no
    * update for that, so they stayed for good) or out of place. Each is fetched: a deleted one goes, others move.
+   * With {@code removeOthers} no other row stays that the page doesn't have: it comes with a later page, if at all.
    */
   @UiThread
-  private void checkMissingRows (TdApi.ForumTopics result) {
-    if (result.topics.length == 0) {
+  private void checkMissingRows (TdApi.ForumTopics result, boolean removeOthers) {
+    if (result.topics.length == 0 && !removeOthers) {
       return;
     }
     java.util.Set<Integer> onPage = new java.util.HashSet<>();
@@ -1125,8 +1283,16 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
     for (int i = 0; i < end && missing.size() < MAX_SINGLE_FETCHES; i++) {
       TdApi.ForumTopic topic = topics.get(i);
       // General can't be deleted, and the hidden one is listed first here whatever its place on the server.
-      if (!topic.info.isGeneral && !onPage.contains(topic.info.forumTopicId)) {
+      if ((!topic.info.isGeneral || removeOthers) && !onPage.contains(topic.info.forumTopicId)) {
         missing.add(topic.info.forumTopicId);
+      }
+    }
+    if (removeOthers) {
+      for (int i = topics.size() - 1; i >= 0; i--) {
+        int forumTopicId = topics.get(i).info.forumTopicId;
+        if (!onPage.contains(forumTopicId) && !missing.contains(forumTopicId)) {
+          removeTopic(forumTopicId);
+        }
       }
     }
     fetchSingles(missing);
@@ -1143,6 +1309,8 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
   @UiThread
   private void removeTopic (int forumTopicId) {
     pinnedOrder.remove(forumTopicId);
+    awaited.remove(forumTopicId);
+    overdue.remove(forumTopicId);
     int index = indexOf(forumTopicId);
     if (index != -1) {
       topics.remove(index);
@@ -1240,20 +1408,22 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
     if (loadFailed) {
       // "No topics" after the first page failed (offline, flood wait): load it again, the screens show the spinner.
       resetAfterFailure();
-      for (Listener listener : listeners) {
-        listener.onTopicsLoaded(this);
-      }
+      notifyReloaded();
       loadMore();
       return;
     }
     boolean resynced = resyncFirstPage(false, true);
     long now = android.os.SystemClock.uptimeMillis();
+    if (isRemembered) {
+      lastReturnRefreshAt = now;
+      return; // the first page tells all there is to know, now or once the server may be asked
+    }
     if (!resynced && lastReturnRefreshAt != 0 && now - lastReturnRefreshAt < RETURN_REFRESH_INTERVAL_MS) {
       // Back again right away (in and out of topics): what changed since the last time came through updates.
       return;
     }
     lastReturnRefreshAt = now;
-    if (!resynced) {
+    if (!resynced && !missedUpdates) { // else the first page asked for as soon as allowed brings them
       refreshUnreadTopics();
     }
   }
@@ -1544,7 +1714,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
     });
   }
 
-  private static TdApi.Message withContent (TdApi.Message m, TdApi.MessageContent content) {
+  static TdApi.Message withContent (TdApi.Message m, TdApi.MessageContent content) {
     return new TdApi.Message(m.id, m.senderId, m.receiverId, m.chatId, m.sendingState, m.schedulingState, m.isOutgoing,
       m.isPinned, m.isFromOffline, m.canBeSaved, m.hasTimestampedMedia, m.isChannelPost, m.isPaidStarSuggestedPost,
       m.isPaidGramSuggestedPost, m.containsUnreadMention, m.containsUnreadPollVotes, m.date, m.editDate, m.forwardInfo,
@@ -1571,6 +1741,8 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
                 // putTopicImpl would keep its preview over the server's last message.
                 topic.lastMessage = null;
                 notifyChanged(i);
+              } else {
+                deletedPreviews.add(messageId); // shown until the one before it is here
               }
               scheduleRefresh(topic.info.forumTopicId);
               break;
@@ -1581,12 +1753,27 @@ public final class ForumTopicList implements ChatListener, MessageListener, Noti
     });
   }
 
+  /** Last messages that were deleted: a list closed before the answer isn't remembered with them. */
+  private final java.util.Set<Long> deletedPreviews = new java.util.HashSet<>();
+
   @Override
   public void performDestroy () {
+    destroy(true);
+  }
+
+  private void destroy (boolean remember) {
     if (!isDestroyed) {
       isDestroyed = true;
       hadUnfinishedRefresh = refreshesRunning > 0 || resyncsRunning > 0 || resyncScheduledForce || readRefreshSince != 0 ||
-        !pendingRefresh.isEmpty() || !singleFetches.isEmpty() || !retriedOnce.isEmpty();
+        !singleFetches.isEmpty() || !retriedOnce.isEmpty(); // topics waiting for their refresh are overdue then
+      for (TdApi.ForumTopic topic : topics) {
+        if (topic.lastMessage != null && deletedPreviews.contains(topic.lastMessage.id)) {
+          topic.lastMessage = null;
+        }
+      }
+      if (remember && isLoaded && !loadFailed) {
+        ForumUnreadBadges.rememberTopics(tdlib, chatId, new ForumTopicMemory.Page(topics.toArray(new TdApi.ForumTopic[0]), pinnedTopicIds(), endReached));
+      }
       ForumRequests.cancel(tdlib, this);
       tdlib.ui().removeCallbacks(refreshTask);
       tdlib.ui().removeCallbacks(readRefreshTask);

@@ -92,6 +92,7 @@ public final class StartupNotificationPermissionHarness {
       check(delay == 1000L, "test must exercise the existing delayed startup check");
       delayed.add(() -> { if (!destroyed) action.run(); });
     }
+    boolean moexWasShown;
     /* MAIN_METHODS */
   }
   static void drain () {

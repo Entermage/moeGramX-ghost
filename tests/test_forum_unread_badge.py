@@ -10,7 +10,7 @@ STUBS = {
   'androidx/annotation/Nullable.java': 'package androidx.annotation; public @interface Nullable {}',
   'androidx/annotation/UiThread.java': 'package androidx.annotation; public @interface UiThread {}',
   'org/drinkless/tdlib/TdApi.java': '''package org.drinkless.tdlib; public class TdApi {
-    public static class MessageTopic {}
+    public static class MessageTopic {} public static class MessageContent {}
     public static class MessageTopicForum extends MessageTopic {public int forumTopicId; public MessageTopicForum(int id){forumTopicId=id;}}
     public static class Message {public long id,chatId; public boolean isOutgoing; public MessageTopic topicId; public Object sendingState,schedulingState;}
     public static class ChatNotificationSettings {public boolean useDefaultMuteFor=true; public int muteFor;}
@@ -27,11 +27,13 @@ STUBS = {
   'org/thunderdog/challegram/telegram/ChatListener.java': '''package org.thunderdog.challegram.telegram; import org.drinkless.tdlib.TdApi;
     public interface ChatListener {
     default void onChatReadInbox(long c,long read,int unread,boolean a){}
+    default void onForumTopicInfoChanged(TdApi.ForumTopicInfo i){}
     default void onForumTopicUpdated(TdApi.UpdateForumTopic u){} }''',
   'org/thunderdog/challegram/telegram/MessageListener.java': '''package org.thunderdog.challegram.telegram; import org.drinkless.tdlib.TdApi;
     public interface MessageListener {
     default void onNewMessage(TdApi.Message m){}
-    default void onMessageSendSucceeded(TdApi.Message m,long old){}
+    default void onMessageSendSucceeded(TdApi.Message m,long old){} default void onMessageSendFailed(TdApi.Message m,long old,TdApi.Error e){}
+    default void onMessageContentChanged(long c,long id,TdApi.MessageContent n){}
     default void onMessagesDeleted(long c,long[] ids){} }''',
   'org/thunderdog/challegram/telegram/TdlibUi.java': '''package org.thunderdog.challegram.telegram; import java.util.*;
     public class TdlibUi {
@@ -60,6 +62,12 @@ STUBS = {
     public class XgramForums {public static boolean hasForumTabs(Tdlib t,TdApi.Chat c){return false;}
     public static long retryAfterMs(TdApi.Error e,long fallback){return e.code==429?60_000:fallback;}
     public static boolean isTopicGone(TdApi.Error e){return e.code==404||(e.code==400&&e.message!=null&&e.message.contains("TOPIC_ID_INVALID"));}}''',
+  'moe/kirao/mgx/topics/ForumTopicMemory.java': '''package moe.kirao.mgx.topics; import org.drinkless.tdlib.TdApi;
+    class ForumTopicMemory {static class Page {} Page page; final java.util.ArrayList<String> told=new java.util.ArrayList<>();
+    void put(Page p){page=p;} void put(TdApi.ForumTopics r){page=new Page();told.add("page "+r.topics.length);} Page get(){return page;} Page getCovered(){return page;}
+    void onTopicInfo(TdApi.ForumTopicInfo i){told.add("info "+i.forumTopicId);} void onTopicUpdated(TdApi.UpdateForumTopic u){told.add("update "+u.forumTopicId);}
+    void onMessage(int topic,TdApi.Message m){told.add("message "+topic+" "+m.id);} void onMessageContentChanged(long id,TdApi.MessageContent c){told.add("content "+id);}
+    void onMessageSent(long old,TdApi.Message m){told.add("sent "+old+" "+m.id);} void onMessagesDeleted(long[] ids){told.add("deleted "+ids.length);}}''',
   'moe/kirao/mgx/topics/ForumTopicList.java': '''package moe.kirao.mgx.topics; import org.drinkless.tdlib.TdApi;
     class ForumTopicList {static int forumTopicId(TdApi.MessageTopic t){return t==null?1:((TdApi.MessageTopicForum)t).forumTopicId;}}''',
   'moe/kirao/mgx/topics/ForumRequests.java': '''package moe.kirao.mgx.topics; import org.drinkless.tdlib.TdApi; import org.thunderdog.challegram.telegram.Tdlib; import java.util.*;

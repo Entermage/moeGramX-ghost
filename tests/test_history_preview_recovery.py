@@ -1094,6 +1094,27 @@ public class Harness {
     check(!loader.restartInitialLoad() && loader.requests.size() == sent, "the end is loaded the usual way");
   }
 
+  /** The chat slides in once its first messages are there, or won't be soon. */
+  static void slidesIn () {
+    uiQueue.clear(); looper.clear(); timerDelays.clear();
+    MessagesManager manager = new MessagesManager(new Tdlib()); MessagesLoader loader = new MessagesLoader(manager); manager.focused = false;
+    loader.loadFromMessage(new MessageId(100, 70), MessagesManager.HIGHLIGHT_MODE_POSITION_RESTORE, true); flushUi();
+    check(manager.networkSent == 0 && loader.requests.size() == 1, "waits for its first page");
+    loader.hiddenPage(60); flushUi();
+    check(manager.networkSent == 1, "a first page of hidden messages holds the slide");
+    while (runTimer()) { }
+    check(loader.requests.size() == 1, "the next one waits for the chat to be in place"); manager.focus();
+    check(loader.requests.size() == 2 && loader.last().from.getMessageId() == 60, "and is loaded then");
+    loader.publish(); manager.adapter.rows.add(new TGMessage(50)); int sent = manager.networkSent;
+    check(loader.loadMore(true, 50, false), "above"); loader.hiddenPage(40); flushUi();
+    check(manager.networkSent == sent, "later pages have nothing to do with it");
+    loader = new MessagesLoader(manager = new MessagesManager(new Tdlib()));
+    loader.loadFromMessage(new MessageId(100, 70), MessagesManager.HIGHLIGHT_MODE_POSITION_RESTORE, true); loader.hiddenPage(60); loader.reuse(); flushUi();
+    check(manager.networkSent == 0, "another chat waits for its own page");
+    loader = searching(0); sent = loader.manager.networkSent; loader.fail(new TdApi.Error(500, "x"));
+    check(loader.manager.networkSent == sent + 1 && loader.unreadNavigationPending, "a failed first page holds the slide");
+  }
+
   /** Only hidden messages up to the saved position. */
   static void hiddenSavedPosition () {
     MessagesLoader loader = openedSnapshot(); int first = MessagesLoader.MODE_INITIAL;
@@ -1158,6 +1179,7 @@ public class Harness {
       case "unread-end": endWhileSearching(); break;
       case "filter-changed": changedBeforeFirstPage(); break;
       case "hidden-saved": hiddenSavedPosition(); break;
+      case "slide": slidesIn(); break;
       case "refused-pages": refusedPages(); break;
       case "opened-again": openedAgainWithinServerWait(); break;
       case "only-hidden": onlyHiddenStored(); break;
@@ -1266,6 +1288,9 @@ class HistoryPreviewRecoveryTest(unittest.TestCase):
     def test_saved_position_among_hidden_messages(self):
         self.assert_passes("hidden-saved")
 
+    def test_chat_slides_in(self):
+        self.assert_passes("slide")
+
     def test_pages_refused_for_good(self):
         self.assert_passes("refused-pages")
 
@@ -1285,6 +1310,14 @@ class HistoryPreviewRecoveryTest(unittest.TestCase):
 
     def test_negative_refused_in_an_earlier_wait(self):
         self.negative("    refusedPages.keySet().retainAll(historyPreviewAllowedAt.keySet()); // may be asked for again since then\n", "", "scroll-wait", "refused before that wait, maybe stored since")
+
+    def test_negative_hidden_page_holds_the_slide(self):
+        self.negative("          if (contextId == continuationContextId) manager.onNetworkRequestSent();", "", "slide",
+                      "a first page of hidden messages holds the slide")
+
+    def test_negative_failed_page_holds_the_slide(self):
+        self.negative("            if (contextId == currentContextId) manager.onNetworkRequestSent();", "", "slide",
+                      "a failed first page holds the slide")
 
     def test_negative_drag_leaves_an_empty_chat(self):
         self.negative("      if (isUnreadSearchWithoutRows()) {", "      if (false) {", "unread-dragged",

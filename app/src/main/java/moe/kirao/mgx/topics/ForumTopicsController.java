@@ -237,6 +237,7 @@ public final class ForumTopicsController extends RecyclerViewController<ForumTop
     }
     if (adapter != null) {
       adapter.notifyDataSetChanged();
+      if (results == null) getRecyclerView().post(this::checkLoadMore);
     }
   }
 
@@ -438,7 +439,13 @@ public final class ForumTopicsController extends RecyclerViewController<ForumTop
 
     moe.kirao.mgx.MoexShadowUnreadManager.addHiddenUsersListener(tdlib, hiddenUsersListener);
     moe.kirao.mgx.MoexShadowUnreadManager.refreshHiddenUsers(tdlib, false);
+    ensureLoadedList();
+  }
+
+  /** Not before the list is in front: a gesture back asks the server for nothing, however often it is cancelled. */
+  private void ensureLoadedList () {
     ensureList();
+    if (!list.isLoaded()) list.loadMore();
   }
 
   private ForumTopicList ensureList () {
@@ -446,11 +453,44 @@ public final class ForumTopicsController extends RecyclerViewController<ForumTop
       ForumTopicList previous = list;
       list = ForumTopicList.obtain(tdlib, getArgumentsStrict().chat.id);
       list.restoreFrom(previous);
+      list.restoreRemembered();
       list.addListener(this);
       listAttached = true;
-      if (!list.isLoaded()) list.loadMore();
+      if (previous != null && adapter != null && searchResults == null) {
+        updateRows(); // other topics than the rows were made for, maybe fewer
+      }
     }
     return list;
+  }
+
+  /**
+   * All that changed while the list was covered, at once and without animations: the screen is about to slide in. It
+   * stays at the top, or where the first topic on screen is that didn't move itself: others may have come in above it.
+   */
+  private void updateRows () {
+    CustomRecyclerView recyclerView = getRecyclerView();
+    int[] scroll = captureScroll();
+    boolean placeKnown = scroll == null || scroll[0] == 0 && scroll[1] == 0;
+    for (int i = 0; !placeKnown && i < recyclerView.getChildCount(); i++) {
+      View child = recyclerView.getChildAt(i);
+      TGForumTopic row = child instanceof ForumTopicView ? ((ForumTopicView) child).getTopic() : null;
+      int index = row != null ? list.indexOf(row.getForumTopicId()) : -1;
+      if (index != -1 && row.isWhereShown(list.get(index))) {
+        placeKnown = true;
+        LinearLayoutManager manager = (LinearLayoutManager) recyclerView.getLayoutManager();
+        scroll = new int[] {index, manager.getDecoratedTop(child) - manager.getPaddingTop()};
+      }
+    }
+    // Also those off the screen, which may come in now, and topics another screen's list changed in place.
+    for (int i = 0; i < list.size(); i++) {
+      TdApi.ForumTopic topic = list.get(i);
+      TGForumTopic row = rows.get(topic.info.forumTopicId);
+      if (row != null) row.setTopic(topic, false);
+    }
+    adapter.notifyDataSetChanged();
+    if (scroll != null && placeKnown) {
+      ((LinearLayoutManager) recyclerView.getLayoutManager()).scrollToPositionWithOffset(scroll[0], scroll[1]);
+    }
   }
 
   private final moe.kirao.mgx.MoexShadowUnreadManager.HiddenUsersListener hiddenUsersListener = revision -> {
@@ -469,16 +509,32 @@ public final class ForumTopicsController extends RecyclerViewController<ForumTop
 
   private boolean xgramFocusedOnce;
 
+  /** On the way back what changed meanwhile is on the rows while they slide in; the server is asked in place. */
+  @Override
+  public void onPrepareToShow () {
+    super.onPrepareToShow();
+    if (adapter != null) ensureList();
+  }
+
+  /** Also when the way back was cancelled. */
+  @Override
+  public void onCleanAfterHide () {
+    super.onCleanAfterHide();
+    releaseList();
+  }
+
   @Override
   public void onFocus () {
     super.onFocus();
-    ensureList();
+    ensureLoadedList();
     // Counters may have changed while a topic was open (TDLib doesn't report every topic's unread count). The list
-    // was just loaded on the first focus, so that refresh would only add work right after the slide in.
-    if (xgramFocusedOnce && list != null && list.isLoaded()) {
+    // was just loaded on the first focus, so that refresh would only add work right after the slide in, unless it
+    // opened with the topics known before.
+    if (list != null && list.isLoaded() && (xgramFocusedOnce || list.isRemembered())) {
       list.refreshOnReturn();
     }
     xgramFocusedOnce = true;
+    getRecyclerView().post(this::checkLoadMore); // the next page may have been on its way, or failed
     resumeSearch();
   }
 
@@ -488,8 +544,9 @@ public final class ForumTopicsController extends RecyclerViewController<ForumTop
     // Back from the background with the topics on screen: they missed the same as while a topic was open. (With a
     // topic open, the list refreshes once it is back in front.)
     if (isFocused()) {
-      ensureList();
+      ensureLoadedList();
       if (list.isLoaded()) list.refreshOnReturn();
+      getRecyclerView().post(this::checkLoadMore);
       resumeSearch();
     }
   }
@@ -530,15 +587,16 @@ public final class ForumTopicsController extends RecyclerViewController<ForumTop
     }
   }
 
-  // The group should open immediately even while its first topic page is pending.
-  // onCreateView starts the bounded load; the list's loading row covers that wait.
+  // As a chat: the slide starts once the topics are there, or after 500 ms at most. Topics known from before need no
+  // wait, nor does a page that can't come soon; and on the way back the rows, or the spinner, were there already.
   @Override
   public boolean needAsynchronousAnimation () {
-    return false;
+    return !xgramFocusedOnce && listAttached && !list.isLoaded() && list.isLoading();
   }
 
+  /** Not during a gesture back, which may be cancelled: once the list is in front, this is called again. */
   private void checkLoadMore () {
-    if (listAttached && list.canLoadMore() && list.isLoaded()) {
+    if (isFocused() && listAttached && searchResults == null && list.canLoadMore() && list.isLoaded()) {
       int lastVisible = findLastVisiblePosition();
       if (lastVisible >= adapter.getItemCount() - 5) {
         list.loadMore();
@@ -565,6 +623,11 @@ public final class ForumTopicsController extends RecyclerViewController<ForumTop
       adapter.notifyDataSetChanged();
       getRecyclerView().post(this::checkLoadMore);
     }
+    executeScheduledAnimation();
+  }
+
+  @Override
+  public void onFirstPageDelayed (ForumTopicList list) {
     executeScheduledAnimation();
   }
 

@@ -348,13 +348,22 @@ public class MessagesController extends ViewController<MessagesController.Argume
   private ChatHeaderView headerCell;
   private @Nullable String xgramTopicTitle;
 
+  private int historyStatus; // string resource, or 0
+
   public void setHistoryLoadingError () {
-    if (headerCell != null) headerCell.setTransientSubtitle(Lang.getString(R.string.MoexMessagesLoadFailed));
+    historyStatus = R.string.MoexMessagesLoadFailed;
+    updateHistoryStatus();
   }
 
   public void setHistoryLoading (boolean loading, boolean updating) {
-    if (headerCell != null) headerCell.setTransientSubtitle(loading ?
-      Lang.getString(updating ? R.string.MoexUpdatingMessages : R.string.LoadingMessages) : null);
+    historyStatus = !loading ? 0 : updating ? R.string.MoexUpdatingMessages : R.string.LoadingMessages;
+    updateHistoryStatus();
+  }
+
+  // The title slides in as it stays: what is still loading then is told once the chat is in place.
+  private void updateHistoryStatus () {
+    if (headerCell != null) headerCell.setTransientSubtitle(historyStatus != 0 && (isFocused() || inPreviewMode() || isInForceTouchMode()) ?
+      Lang.getString(historyStatus) : null);
   }
   private DoubleHeaderView headerDoubleCell;
 
@@ -2084,14 +2093,6 @@ public class MessagesController extends ViewController<MessagesController.Argume
   @Override
   public boolean needAsynchronousAnimation () {
     return manager != null && !manager.isTotallyEmpty() && manager.getAdapter().getMessageCount() == 0;
-  }
-
-  @Override
-  public long getAsynchronousAnimationTimeout (boolean fastAnimation) {
-    // Chats and forum topics start navigation immediately: a topic shows a recent or locally
-    // stored window of its own messages until its history arrives. Previews retain their policy.
-    return fastAnimation || inPreviewMode() || isInForceTouchMode() ?
-      super.getAsynchronousAnimationTimeout(fastAnimation) : 0L;
   }
 
   private void openLinkedChat (boolean directMessages) {
@@ -4385,6 +4386,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
   @Override
   public void onFocus () {
     super.onFocus();
+    updateHistoryStatus();
     xgramUpdateTabs(); // after it: released tabs are bound again only in a focused chat
     if (xgramInForumTopic() && !xgramTopicLoading) xgramScheduleTopicRefresh();
     if (promptDraftPrefillOnFocus) {

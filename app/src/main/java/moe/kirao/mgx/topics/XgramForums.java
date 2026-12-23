@@ -102,17 +102,23 @@ public final class XgramForums {
   /**
    * The topic list in place of a forum's merged history (TdlibUi.openChat's routing), placed as a chat would be there.
    * Nothing on screen yet (a notification on a cold start): the topic list with the chat list under it; navigateTo
-   * refuses an empty stack, which left the bare navigation (an empty header and nothing under it). From a notification
-   * over other screens: the chat list under it, as for a chat. Otherwise as {@link #openTopicList(TdlibDelegate, TdApi.Chat)}.
+   * refuses an empty stack, which left the bare navigation (an empty header and nothing under it). With
+   * {@code replaceStack}, over other screens: the chat list under it, as for a chat opened without keepStack.
+   * Otherwise as {@link #openTopicList(TdlibDelegate, TdApi.Chat)}.
+   *
+   * @return false if nothing was opened
    */
-  public static void openRoutedTopicList (TdlibDelegate context, TdApi.Chat chat, boolean fromNotification) {
+  public static boolean openRoutedTopicList (TdlibDelegate context, TdApi.Chat chat, boolean replaceStack) {
     NavigationController navigation = context.context().navigation();
-    if (navigation == null || navigation.isDestroyed() || !(navigation.isEmpty() || (fromNotification && navigation.getStackSize() > 1))) {
-      openTopicList(context, chat, false);
-      return;
+    if (navigation == null || navigation.isDestroyed()) {
+      return false;
     }
     if (!navigation.isEmpty() && context.context().isNavigationBusy()) {
-      return; // as TdlibUi.openChat: the tap is dropped, what is on screen stays
+      return false; // as TdlibUi.openChat: the tap is dropped, what is on screen stays
+    }
+    if (!navigation.isEmpty() && !(replaceStack && navigation.getStackSize() > 1)) {
+      // Back doesn't ask for the passcode again: its screen goes, as under a chat.
+      return openTopicList(context, chat, context instanceof org.thunderdog.challegram.ui.PasscodeController);
     }
     ForumTopicsController c = new ForumTopicsController(context.context(), context.tdlib());
     c.setArguments(new ForumTopicsController.Arguments(chat));
@@ -124,6 +130,7 @@ public final class XgramForums {
     } else {
       navigation.setControllerAnimated(c, true, true);
     }
+    return true;
   }
 
   /** Intent extra of a message notification: the forum topic of its messages (see {@link #notificationTopicId}). */
@@ -493,8 +500,8 @@ public final class XgramForums {
 
   private static void showTopicPicker (ViewController<?> context, long chatId, ForumTopicList list, RunnableData<PickedTopic> onPicked) {
     Tdlib tdlib = context.tdlib();
-    if (!list.isEndReached() && list.size() < 100) {
-      // Only the first page is loaded: fetch up to 100 topics for the picker, so none of them is missing.
+    if (list.isRemembered() || !list.isEndReached() && list.size() < 100) {
+      // Only the first page is loaded, or what was known before: fetch up to 100 topics for the picker, so none of them is missing.
       tdlib.send(new TdApi.GetForumTopics(chatId, "", 0, false, false, 0, 0, 0, 100), (result, error) -> tdlib.ui().post(() -> {
         if (context.isDestroyed()) {
           return;

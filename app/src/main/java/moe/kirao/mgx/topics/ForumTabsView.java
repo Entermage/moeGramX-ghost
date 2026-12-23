@@ -134,6 +134,7 @@ public final class ForumTabsView extends RecyclerView implements ForumTopicList.
       ForumTopicList previous = list;
       list = ForumTopicList.obtain(tdlib, chat.id);
       list.restoreFrom(previous);
+      list.restoreRemembered();
       listen();
       this.canCreate = canCreate;
       boolean tabChanged = this.selectedTab != selectedTab;
@@ -141,6 +142,7 @@ public final class ForumTabsView extends RecyclerView implements ForumTopicList.
       adapter.notifyDataSetChanged();
       if (list.isLoaded()) {
         list.refreshOnReturn();
+        post(this::checkLoadMore); // the next page may have been on its way, or failed
       } else {
         list.loadMore();
       }
@@ -153,9 +155,12 @@ public final class ForumTabsView extends RecyclerView implements ForumTopicList.
       this.canCreate = canCreate;
       this.selectedTab = selectedTab;
       list = ForumTopicList.obtain(tdlib, chat.id);
+      list.restoreRemembered();
       listen();
       if (!list.isLoaded()) {
         list.loadMore();
+      } else if (list.isRemembered()) {
+        list.refreshOnReturn();
       } else {
         // A cached list may be stale (updates don't carry order or last messages): fetch its first page again.
         list.resyncFirstPage();
@@ -316,6 +321,9 @@ public final class ForumTabsView extends RecyclerView implements ForumTopicList.
 
   @Override
   public void onLoadMoreAvailable (ForumTopicList list) {
+    if (needScrollToSelected) {
+      scrollToSelected(false);
+    }
     checkLoadMore(); // the next page failed or had to wait: try again without a scroll
   }
 

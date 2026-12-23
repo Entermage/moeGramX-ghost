@@ -147,6 +147,31 @@ public final class ForumUnreadBadges {
     }
   }
 
+  /** The forum's topics as last known, for its topic list to open with: see {@link ForumTopicMemory}. */
+  @UiThread
+  @Nullable
+  static ForumTopicMemory.Page rememberedTopics (Tdlib tdlib, long chatId) {
+    Forum forum = find(tdlib, chatId);
+    return forum != null && !forum.destroyed ? forum.memory.get() : null;
+  }
+
+  /** The same for a topic list that comes back on screen. */
+  @UiThread
+  @Nullable
+  static ForumTopicMemory.Page coveredTopics (Tdlib tdlib, long chatId) {
+    Forum forum = find(tdlib, chatId);
+    return forum != null && !forum.destroyed ? forum.memory.getCovered() : null;
+  }
+
+  /** The topic list of the forum was closed or covered: what it showed is known better than the page loaded here. */
+  @UiThread
+  static void rememberTopics (Tdlib tdlib, long chatId, ForumTopicMemory.Page page) {
+    ForumUnreadBadges badges = obtain(tdlib);
+    // Followed from now on even without a row, as when it was opened from a search or a link.
+    badges.follow(chatId).memory.put(page);
+    badges.trim();
+  }
+
   /** A topic was deleted here, or the server said it is gone. TDLib sends no update for it. */
   @UiThread
   public static void onTopicDeleted (Tdlib tdlib, long chatId, int forumTopicId) {
@@ -185,13 +210,19 @@ public final class ForumUnreadBadges {
   }
 
   @UiThread
-  private void attachImpl (long chatId, Listener listener) {
+  private Forum follow (long chatId) {
     Forum forum = forums.get(chatId);
     if (forum == null) {
       forum = new Forum(chatId);
       forums.put(chatId, forum);
     }
     forum.lastShown = ++shownCounter;
+    return forum;
+  }
+
+  @UiThread
+  private void attachImpl (long chatId, Listener listener) {
+    Forum forum = follow(chatId);
     forum.listeners.add(listener);
     trim();
     request(forum);
@@ -302,9 +333,11 @@ public final class ForumUnreadBadges {
         // The page decides again which topics are unsure.
         forum.checks.clear();
         addChecks(forum, forum.topics.setTopics(withoutDeleted(forum.chatId, result.topics), complete));
+        forum.memory.put(result);
         // The page may be older than messages that came while it loaded.
         for (TdApi.Message message : forum.pendingMessages) {
           forum.topics.onMessage(ForumTopicList.forumTopicId(message.topicId), message);
+          forum.memory.onMessage(ForumTopicList.forumTopicId(message.topicId), message);
         }
         // Invalidated again while it loaded: the page may be older than that, ask once more after it.
         forum.stale = forum.invalidation != forum.loadingInvalidation;
@@ -312,6 +345,7 @@ public final class ForumUnreadBadges {
         forum.publish();
         boolean deletedLast = false;
         for (long[] messageIds : forum.pendingDeletions) {
+          forum.memory.onMessagesDeleted(messageIds);
           deletedLast |= forum.topics.needsReloadAfterDelete(messageIds);
         }
         // Unless asked for again anyway, after these the page itself.
@@ -367,6 +401,7 @@ public final class ForumUnreadBadges {
   private final class Forum implements ChatListener, MessageListener {
     final long chatId;
     final ForumUnreadTopics topics = new ForumUnreadTopics();
+    final ForumTopicMemory memory = new ForumTopicMemory();
     final ReferenceList<Listener> listeners = new ReferenceList<>();
     final ArrayList<TdApi.Message> pendingMessages = new ArrayList<>();
     /** Deleted message IDs that came while a page loaded, as received. */
@@ -452,6 +487,7 @@ public final class ForumUnreadBadges {
           pendingOverflow = true;
         }
       }
+      memory.onMessage(ForumTopicList.forumTopicId(message.topicId), message);
       if (topics.isLoaded() && topics.onMessage(ForumTopicList.forumTopicId(message.topicId), message)) {
         publish();
       }
@@ -466,7 +502,15 @@ public final class ForumUnreadBadges {
 
     @Override
     public void onMessageSendSucceeded (TdApi.Message message, long oldMessageId) {
-      tdlib.ui().post(() -> onMessage(message));
+      tdlib.ui().post(() -> {
+        memory.onMessageSent(oldMessageId, message);
+        onMessage(message);
+      });
+    }
+
+    @Override
+    public void onMessageSendFailed (TdApi.Message message, long oldMessageId, TdApi.Error error) {
+      tdlib.ui().post(() -> memory.onMessageSent(oldMessageId, message));
     }
 
     @Override
@@ -475,6 +519,7 @@ public final class ForumUnreadBadges {
         if (destroyed) {
           return;
         }
+        memory.onMessagesDeleted(messageIds);
         if (loading == this) {
           // The loading page may still have them as last messages.
           if (pendingDeletedCount + messageIds.length <= MAX_PENDING_MESSAGES) {
@@ -491,8 +536,19 @@ public final class ForumUnreadBadges {
     }
 
     @Override
+    public void onMessageContentChanged (long chatId, long messageId, TdApi.MessageContent newContent) {
+      tdlib.ui().post(() -> memory.onMessageContentChanged(messageId, newContent));
+    }
+
+    @Override
+    public void onForumTopicInfoChanged (TdApi.ForumTopicInfo info) {
+      tdlib.ui().post(() -> memory.onTopicInfo(info));
+    }
+
+    @Override
     public void onForumTopicUpdated (TdApi.UpdateForumTopic update) {
       tdlib.ui().post(() -> {
+        memory.onTopicUpdated(update);
         if (!destroyed && topics.isLoaded() && topics.onTopicUpdated(update)) {
           publish();
         }

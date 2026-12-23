@@ -793,8 +793,13 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
     tdlib.context().checkDeviceToken();
   }
 
+  private boolean moexWasShown;
+
   @Override
   public boolean needAsynchronousAnimation () {
+    if (moexWasShown) {
+      return false; // Back to the chats that were on screen. The server may confirm them late, or another folder is open.
+    }
     ViewController<?> c = getCachedControllerForPosition(0);
     return c == null || c.needAsynchronousAnimation();
   }
@@ -1340,6 +1345,7 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
   @Override
   public void onFocus () {
     super.onFocus();
+    moexWasShown = true;
     // FIXME check tdlib.isUnauthorized()
     tdlib.context().changePreferredAccountId(tdlib.id(), TdlibManager.SWITCH_REASON_NAVIGATION);
     if (UI.TEST_MODE == UI.TEST_MODE_USER) {

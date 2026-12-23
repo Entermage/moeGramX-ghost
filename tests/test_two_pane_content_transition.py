@@ -11,7 +11,7 @@ JAVA = ROOT / 'app/src/main/java'
 
 
 class PaneContentTransitionTest(unittest.TestCase):
-    def run_navigation(self, old_gate=False, old_animator=False, old_topic_wait=False):
+    def run_navigation(self, old_gate=False, old_animator=False, old_topic_wait=False, open_touches=False):
         pane = (JAVA / 'moe/kirao/mgx/layout/MoexTwoPane.java').read_text()
         nav = (JAVA / 'org/thunderdog/challegram/navigation/NavigationController.java').read_text()
         if old_topic_wait:
@@ -22,6 +22,9 @@ class PaneContentTransitionTest(unittest.TestCase):
                                 '        ((MessagesController) to).getMessageTopicId() instanceof TdApi.MessageTopicForum);')
         methods = method(nav, 'void navigate (') + method(nav, 'void animateNavigate (')
         methods = methods.replace('moe.kirao.mgx.layout.', '')
+        if open_touches:
+            self.assertEqual(methods.count('translationMode = direction;'), 1)
+            methods = methods.replace('translationMode = direction;', '')
         if old_gate:
             methods = methods.replace('direction == TRANSLATION_NONE || USE_ASYNC_IN_STEP_2', 'USE_ASYNC_IN_STEP_2')
         if old_animator:
@@ -88,7 +91,7 @@ public class PaneTransitionHarness {
   static class Header {float factor=-1;void setTranslation(float f){factor=f;}void applyPreview(ViewController<?> c){}}
   static class NavigationController {
     Activity context=new Activity();Stack stack=new Stack();Header headerView=new Header();
-    boolean isAttachedToWindow=true,isDestroyed,animatorRunning;int direction,completed,popped,rebased;
+    boolean isAttachedToWindow=true,isDestroyed,animatorRunning;int direction,translationMode=TRANSLATION_NONE,completed,popped,rebased;
     Processor processor=new Processor();
     class Processor {
       void setNextAsCurrent(){completed++;stack.current.focus++;}
@@ -139,6 +142,7 @@ public class PaneTransitionHarness {
     normal.topic=new Object();check(!p.switchesContentImmediately(n,root,normal,true),"non-forum topic excluded");normal.topic=null;
     n=nav(root,new MessagesController());n.context.panes.isActive=false;n.navigate(n.stack.current,MODE_FORWARD);
     check(n.stack.current.scheduled!=null,"narrow native readiness retained");
+    check(n.translationMode==TRANSLATION_HORIZONTAL,"touches reach the old screen while the new one gets ready");
     n.stack.current.scheduled.run();check(ValueAnimator.created==1&&n.direction==TRANSLATION_HORIZONTAL,"narrow native animation retained");
     n=nav(root,new MessagesController());n.stack.current.fast=true;n.navigate(n.stack.current,MODE_FORWARD);
     check(n.stack.current.scheduled!=null,"fast preview retains readiness");
@@ -156,6 +160,11 @@ public class PaneTransitionHarness {
     def test_waiting_topic_entry_rejected(self):
         with self.assertRaises(subprocess.CalledProcessError) as caught:
             self.run_navigation(old_topic_wait=True)
+        self.assertEqual(caught.exception.cmd[0], 'java')
+
+    def test_touches_during_the_wait_rejected(self):
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.run_navigation(open_touches=True)
         self.assertEqual(caught.exception.cmd[0], 'java')
 
     def test_old_readiness_gate_rejected(self):

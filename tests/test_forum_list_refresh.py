@@ -33,7 +33,7 @@ public class TdApi {
  public static class ScopeNotificationSettings extends Object {}
  public static class NotificationSettingsScope extends Object {}
  public static class NotificationSettingsScopeGroupChats extends NotificationSettingsScope {public static final int CONSTRUCTOR=7;public int getConstructor(){return 7;}}
- public static class Chat extends Object {public long lastReadInboxMessageId;}
+ public static class Chat extends Object {public long id,lastReadInboxMessageId;public int unreadCount;public boolean isMarkedAsUnread,viewAsTopics=true;}
  public static class UpdateForumTopic extends Object {public long chatId,lastReadInboxMessageId,lastReadOutboxMessageId;public int forumTopicId,unreadMentionCount,unreadReactionCount,unreadPollVoteCount;public boolean isPinned;public ChatNotificationSettings notificationSettings;public DraftMessage draftMessage;}
  public static class ForumTopic extends Object {public ForumTopicInfo info;public Message lastMessage;public long order,lastReadInboxMessageId,lastReadOutboxMessageId;public boolean isPinned;public int unreadCount,unreadMentionCount,unreadReactionCount,unreadPollVoteCount;public ChatNotificationSettings notificationSettings;public DraftMessage draftMessage;
  public ForumTopic(ForumTopicInfo i,Message m,long o,boolean p,int u,long read,long out,int mentions,int reactions,int polls,ChatNotificationSettings settings,DraftMessage draft){info=i;lastMessage=m;order=o;isPinned=p;unreadCount=u;lastReadInboxMessageId=read;lastReadOutboxMessageId=out;unreadMentionCount=mentions;unreadReactionCount=reactions;unreadPollVoteCount=polls;notificationSettings=settings;draftMessage=draft;}}
@@ -61,10 +61,11 @@ public class Tdlib {
   public void advance(long ms){long end=SystemClock.now+ms;int guard=0;while(true){Job next=null;for(Job j:jobs)if(j.at<=end&&(next==null||j.at<next.at||j.at==next.at&&j.seq<next.seq))next=j;if(next==null)break;if(++guard>100000)throw new AssertionError("busy loop");jobs.remove(next);SystemClock.now=Math.max(SystemClock.now,next.at);next.task.run();}SystemClock.now=end;}
  }
  public static class Call {public TdApi.Function<?> query;public ResultHandler<TdApi.Object> handler;public long at;}
- public static class Listeners {public int settings;
-  public void subscribeToChatUpdates(long c,Object o){}public void unsubscribeFromChatUpdates(long c,Object o){}
-  public void subscribeToMessageUpdates(long c,Object o){}public void unsubscribeFromMessageUpdates(long c,Object o){}
+ public static class Listeners {public int settings;public final ArrayList<ChatListener> chats=new ArrayList<>();public final ArrayList<MessageListener> messages=new ArrayList<>();
+  public void subscribeToChatUpdates(long c,ChatListener o){chats.add(o);}public void unsubscribeFromChatUpdates(long c,ChatListener o){chats.remove(o);}
+  public void subscribeToMessageUpdates(long c,MessageListener o){messages.add(o);}public void unsubscribeFromMessageUpdates(long c,MessageListener o){messages.remove(o);}
   public void subscribeToSettingsUpdates(Object o){settings++;}public void unsubscribeFromSettingsUpdates(Object o){settings--;}}
+ public static final int CHAT_MARKED_AS_UNREAD=-1;public boolean isForum(long c){return true;}
  static int ids;final int id=ids++;final Listeners listeners=new Listeners();
  public final Clock clock=new Clock();public final ArrayList<Call> calls=new ArrayList<>();public java.util.function.Consumer<Call> server;
  public Clock ui(){return clock;}public int id(){return id;}public Listeners listeners(){return listeners;}
@@ -79,7 +80,7 @@ import org.drinkless.tdlib.TdApi;import org.thunderdog.challegram.telegram.*;imp
 public class ListHarness {
  static final long CHAT=-100;static int checks;
  static void check(boolean b,String m){checks++;if(!b)throw new AssertionError(m);}
- static class Screen implements ForumTopicList.Listener {int loaded,more,mute;final List<int[]> moves=new ArrayList<>();
+ static class Screen implements ForumTopicList.Listener {int loaded,more,mute,delayed;public void onFirstPageDelayed(ForumTopicList l){delayed++;}final List<int[]> moves=new ArrayList<>();
   public void onTopicsLoaded(ForumTopicList l){loaded++;}public void onLoadMoreAvailable(ForumTopicList l){more++;}public void onDefaultMuteChanged(ForumTopicList l){mute++;}
   public void onTopicMoved(ForumTopicList l,int a,int b){moves.add(new int[]{a,b});}}
  static class Forum {
@@ -207,6 +208,14 @@ public class ListHarness {
   Forum f=new Forum(30,0);Screen s=new Screen();f.error=new TdApi.Error(400,"CHANNEL_FORUM_MISSING");f.errorsLeft=1000000;ForumTopicList l=new ForumTopicList(f.tdlib,CHAT);l.addListener(s);l.loadMore();f.tdlib.clock.advance(60000);
   check(f.tdlib.calls.size()==1&&s.loaded==1,"a refused first page isn't asked for again, "+f.tdlib.calls.size());
  }
+ // A screen waiting for the first page to slide in is told when it can't come soon.
+ static void firstPageDelayed(){
+  Forum f=new Forum(30,0);Screen s=new Screen();f.error=new TdApi.Error(500,"internal");f.errorsLeft=1;ForumTopicList l=new ForumTopicList(f.tdlib,CHAT);l.addListener(s);l.loadMore();
+  check(l.isLoading()&&!l.isLoaded(),"on its way");f.tdlib.clock.advance(150);check(s.delayed==1&&s.loaded==0&&!l.isLoading(),"told that the first page is delayed, "+s.delayed);
+  f.tdlib.clock.advance(60000);check(l.isLoaded()&&!l.isLoading()&&s.loaded==1&&s.delayed==1,"and it comes by itself");
+  f=new Forum(30,0);f.error=new TdApi.Error(429,"Too Many Requests: retry after 30");f.errorsLeft=1;s=new Screen();l=new ForumTopicList(f.tdlib,CHAT);l.addListener(s);l.loadMore();f.tdlib.clock.advance(150);
+  check(s.delayed==1&&!l.isLoading(),"a flood wait");ForumTopicList other=new ForumTopicList(f.tdlib,CHAT-1);other.loadMore();check(!other.isLoading()&&!other.isLoaded(),"a list that has to wait for it isn't loading");
+ }
  // After a failure nothing is asked for within five seconds, whatever changes meanwhile.
  static void pause(){
   Forum f=new Forum(450,0);Screen s=new Screen();ForumTopicList l=open(f,s);
@@ -278,7 +287,7 @@ public class ListHarness {
   third.refreshOnReturn();f.tdlib.clock.advance(3000);same(f,third,"unfinished single request");ForumUnreadBadges.deleted=0;
  }
  public static void main(String[] args){
-  switch(args.length>0?args[0]:CASE){case "messages":messages();break;case "reading":reading();break;case "returning":returning();break;case "failures":failures();break;case "shared":sharedPage();break;case "pace":pace();break;case "released":released();break;case "laterPages":laterPages();break;case "pause":pause();break;case "offline":offline();break;case "permanent":permanent();break;case "readingWhileFailing":readingWhileFailing();break;case "nextPage":nextPage();break;case "returnInPause":returnInPause();break;case "nextPageFlood":nextPageFlood();break;case "firstPageRefused":firstPageRefused();break;case "behind":behind();break;case "scheduled":scheduled();break;case "topicRead":topicRead();break;default:throw new AssertionError();}
+  switch(args.length>0?args[0]:CASE){case "messages":messages();break;case "reading":reading();break;case "returning":returning();break;case "failures":failures();break;case "shared":sharedPage();break;case "pace":pace();break;case "released":released();break;case "laterPages":laterPages();break;case "pause":pause();break;case "offline":offline();break;case "permanent":permanent();break;case "readingWhileFailing":readingWhileFailing();break;case "nextPage":nextPage();break;case "returnInPause":returnInPause();break;case "nextPageFlood":nextPageFlood();break;case "firstPageRefused":firstPageRefused();break;case "firstPageDelayed":firstPageDelayed();break;case "behind":behind();break;case "scheduled":scheduled();break;case "topicRead":topicRead();break;default:throw new AssertionError();}
   System.out.println("Topic list refresh: "+checks+" checks passed");
  }
  static final String CASE="@CASE@";
@@ -306,7 +315,7 @@ def sources(case):
 public class XgramForums {static final int GENERAL_TOPIC_ID=1;static TdApi.ForumTopic normalizeUnread(Tdlib t,TdApi.ForumTopic f){return f;}static boolean isTopicGone(TdApi.Error e){return e.code==404;}static boolean isPermanentError(TdApi.Error e){return e.code>=400&&e.code<500&&e.code!=420&&e.code!=429;}
  static boolean isInTopic(TdApi.Message m,int id){return ((TdApi.MessageTopicForum)m.topicId).forumTopicId==id;}
  static long retryAfterMs(TdApi.Error e,long fallback){return e.code==429?Math.max(fallback,1000L*Long.parseLong(e.message.replaceAll("\\D+",""))):fallback;}}""",
-        "moe/kirao/mgx/topics/ForumUnreadBadges.java": "package moe.kirao.mgx.topics;import org.thunderdog.challegram.telegram.Tdlib;import org.drinkless.tdlib.TdApi;class ForumUnreadBadges {static int deleted;static boolean isTopicDeleted(Tdlib t,long c,int id){return id==deleted;}static void onTopicLoaded(Tdlib t,long c,TdApi.ForumTopic f){}static void onTopicDeleted(Tdlib t,long c,int id){}}",
+        "moe/kirao/mgx/topics/ForumUnreadBadges.java": "package moe.kirao.mgx.topics;import org.thunderdog.challegram.telegram.Tdlib;import org.drinkless.tdlib.TdApi;class ForumUnreadBadges {static final java.util.Map<Long,ForumTopicMemory> known=new java.util.HashMap<>();static ForumTopicMemory.Page rememberedTopics(Tdlib t,long c){return known.containsKey(c)?known.get(c).get():null;}static ForumTopicMemory.Page coveredTopics(Tdlib t,long c){return known.containsKey(c)?known.get(c).getCovered():null;}static void rememberTopics(Tdlib t,long c,ForumTopicMemory.Page p){known.computeIfAbsent(c,k->new ForumTopicMemory()).put(p);}static int deleted;static boolean isTopicDeleted(Tdlib t,long c,int id){return id==deleted;}static void onTopicLoaded(Tdlib t,long c,TdApi.ForumTopic f){}static void onTopicDeleted(Tdlib t,long c,int id){}}",
         "moe/kirao/mgx/topics/XgramTopicMute.java": "package moe.kirao.mgx.topics;class XgramTopicMute {static void onSettings(Object t,long c,Object f){}}",
         "moe/kirao/mgx/topics/XgramTopicReadOutbox.java": "package moe.kirao.mgx.topics;class XgramTopicReadOutbox {static void set(Object t,long c,Object f){}}",
         "moe/kirao/mgx/topics/ListHarness.java": HARNESS.replace("@CASE@", case),
@@ -315,7 +324,7 @@ public class XgramForums {static final int GENERAL_TOPIC_ID=1;static TdApi.Forum
         files["androidx/collection/%s.java" % name] = "package androidx.collection;public class %s<E> {public E get(long k){return null;}public void put(long k,E v){}public void put(int k,E v){}public void remove(long k){}public void remove(int k){}public void delete(int k){}public int size(){return 0;}public E valueAt(int i){return null;}}" % name
     for name in ("NonNull", "Nullable", "UiThread", "Keep"):
         files["androidx/annotation/%s.java" % name] = "package androidx.annotation;public @interface %s {}" % name
-    for name in ("ForumTopicList", "ForumRequests", "ForumTopicSnapshotUpdates", "ForumTopicCounters", "XgramTopicFlood"):
+    for name in ("ForumTopicList", "ForumTopicMemory", "ForumRequests", "ForumTopicSnapshotUpdates", "ForumTopicCounters", "XgramTopicFlood"):
         files["moe/kirao/mgx/topics/%s.java" % name] = (TOPICS / (name + ".java")).read_text(encoding="utf-8")
     for name in ("collection/IntList", "collection/IntSet", "collection/RawSet", "reference/ReferenceList", "reference/ReferenceCreator", "reference/ReferenceUtils", "lambda/RunnableData"):
         files["me/vkryl/core/%s.java" % name] = (CORE / (name + ".java")).read_text(encoding="utf-8")
@@ -406,6 +415,12 @@ class ForumListRefreshTest(unittest.TestCase):
 
     def test_refused_first_page(self):
         self.passes("firstPageRefused")
+
+    def test_first_page_delayed(self):
+        self.passes("firstPageDelayed")
+
+    def test_negative_delayed_first_page_not_told(self):
+        self.fails("firstPageDelayed", "told that the first page is delayed", ("            listener.onFirstPageDelayed(this);\n", ""))
 
     def test_negative_reading_starts_failing_pages_over(self):
         self.fails("readingWhileFailing", "reading in All", ("    if (pause > 0) {\n", "    if (false) {\n"))

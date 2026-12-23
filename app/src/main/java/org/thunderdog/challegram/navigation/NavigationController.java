@@ -984,6 +984,7 @@ public class NavigationController implements Future<View>, ThemeChangeListener, 
       final int directionFinal = direction;
       final int rebaseFinal = rebase;
       final long timeout = controller.getAsynchronousAnimationTimeout(fastAnimation);
+      translationMode = direction; // an animation is on its way: touches are blocked, unlike with TRANSLATION_NONE
       controller.scheduleAnimation(new Runnable() {
         @Override
         public void run () {

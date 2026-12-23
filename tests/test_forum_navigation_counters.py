@@ -21,43 +21,46 @@ public class NavHarness {
   static void check(boolean b,String s){if(!b)throw new AssertionError(s);}
   static class ForumRequests {static void cancel(Object t,Object o){}}
   static class Info {int forumTopicId;}
-  static class TdApi {static class ForumTopic {Info info=new Info();}}
+  static class TdApi {static class Message {}static class ForumTopic {Info info=new Info();Message lastMessage;}}
+  static class XgramTopicReadOutbox {static void set(Object t,long c,TdApi.ForumTopic f){}}static class XgramForums {static final int GENERAL_TOPIC_ID=1;static TdApi.ForumTopic normalizeUnread(Object t,TdApi.ForumTopic f){return f;}}
   static class Topic extends TdApi.ForumTopic {int id;Topic(int n){id=info.forumTopicId=n;}}
-  static class ForumUnreadBadges {static int deleted;static boolean isTopicDeleted(Object t,long c,int id){return id==deleted;}}
+  static class ForumTopicMemory {static class Page {TdApi.ForumTopic find(int id){return null;}int[] pinnedTopicIds(){return null;}}} // test_forum_topic_memory has the real one
+  static class ForumUnreadBadges {static int deleted;static ForumTopicMemory.Page coveredTopics(Object t,long c){return null;}static boolean isTopicDeleted(Object t,long c,int id){return id==deleted;}}
   static class ForumTopicList {
     static ForumTopicList cached;Object tdlib;long chatId;List<TdApi.ForumTopic> topics=new ArrayList<>();boolean hadUnfinishedRefresh;List<Object> listeners=new ArrayList<>();
     int nextOffsetDate,nextOffsetForumTopicId,localReorderVersion;long nextOffsetMessageId,lastResyncAt,lastReturnRefreshAt,loadRetryAfter,pagesNotBefore;int nextPageFailures,abandonedRefreshes;
-    static final long RESYNC_INTERVAL_MS=30000,RESTORED_RESYNC_INTERVAL_MS=5000;boolean endReached,isLoaded,generalChecked,loadFailed,isLoading,isDestroyed;int[] pins={};int requests;
+    static final long RESYNC_INTERVAL_MS=30000,RESTORED_RESYNC_INTERVAL_MS=5000;long retryIn;void scheduleLoadRetry(long d){retryIn=d;}boolean missedUpdates,endReached,isLoaded,isRemembered,generalChecked,loadFailed,isLoading,isDestroyed;int[] pins={};int requests;
     ForumTopicList(Object tdlib,long chatId){this.tdlib=tdlib;this.chatId=chatId;}
     static ForumTopicList obtain(Object t,long c){if(cached==null||cached.isDestroyed)cached=new ForumTopicList(t,c);return cached;}
     int[] pinnedTopicIds(){return pins.clone();}void replacePinnedOrder(int[] p){pins=p;}
     void addListener(Object o){listeners.add(o);}void removeListener(Object o){listeners.remove(o);if(listeners.isEmpty())isDestroyed=true;}
-    boolean isLoaded(){return isLoaded;}void loadMore(){requests++;isLoading=true;}
+    final Set<Integer> awaited=new HashSet<>(),overdue=new HashSet<>();final Comparator<TdApi.ForumTopic> comparator=(a,b)->0;static boolean isBeingSent(TdApi.Message m){return false;}void notifyReloaded(){}int indexOf(int id){return -1;}
+    boolean isLoaded(){return isLoaded;}boolean isLoading(){return isLoading;}void restoreRemembered(){}void loadMore(){requests++;isLoading=true;}
     RESTORE_METHOD
   }
   static class Args {Chat chat=new Chat();}static class Chat {long id=7;}
-  ForumTopicList list;boolean listAttached;Object tdlib=new Object();Args args=new Args();
+  static class Adapter {int told;void notifyDataSetChanged(){told++;}}final Adapter adapter=new Adapter();Object searchResults;void updateRows(){adapter.notifyDataSetChanged();}ForumTopicList list;boolean listAttached,xgramFocusedOnce;Object tdlib=new Object();Args args=new Args();
   Args getArgumentsStrict(){return args;}void cancelPendingSearch(){}
   ENSURE
   RELEASE
   NEED
   private void cancelSearchRequests(){ cancelPendingSearch(); ForumRequests.cancel(tdlib,this); }
   public static void main(String[] argv){
-    NavHarness screen=new NavHarness();screen.ensureList();check(!screen.needAsynchronousAnimation(),"first opening starts without waiting for initial data");
+    NavHarness screen=new NavHarness();screen.ensureLoadedList();check(screen.needAsynchronousAnimation(),"the first opening slides in with its topics");screen.xgramFocusedOnce=true;check(!screen.needAsynchronousAnimation(),"on the way back nothing is waited for");
     ForumTopicList loaded=screen.list;loaded.isLoaded=true;loaded.isLoading=false;loaded.topics.add(new Topic(9));loaded.nextOffsetDate=50;loaded.nextOffsetMessageId=500;loaded.nextOffsetForumTopicId=9;loaded.loadRetryAfter=8000;loaded.pins=new int[]{9};
     screen.releaseList();check(loaded.isDestroyed&&loaded.listeners.isEmpty(),"covered list releases work");
     check(screen.list!=null&&screen.list.topics.size()==1,"rows survive covering without waiting for network");
-    screen.ensureList(); // onFocus reattaches data independently of animation readiness
-    check(!screen.needAsynchronousAnimation(),"return must not wait for network");
+    screen.ensureLoadedList(); // onFocus reattaches data independently of animation readiness
+    check(!screen.needAsynchronousAnimation(),"return must not wait for network");check(screen.adapter.told==1,"the rows are made for the new list");
     check(screen.list!=loaded&&screen.list.requests==0,"return restores display data without request barrier");
     check(screen.list.nextOffsetMessageId==500&&screen.list.nextOffsetForumTopicId==9&&screen.list.pins[0]==9,"pagination and pinned order survive");
-    check(screen.list.loadRetryAfter==8000,"return preserves retry backoff");
+    check(screen.list.loadRetryAfter==8000&&screen.list.retryIn==7000,"return preserves retry backoff, and the retry");
     ForumTopicList wrong=new ForumTopicList(new Object(),7);wrong.restoreFrom(loaded);check(!wrong.isLoaded,"snapshot cannot cross accounts");
     wrong=new ForumTopicList(screen.tdlib,8);wrong.restoreFrom(loaded);check(!wrong.isLoaded,"snapshot cannot cross chats");
-    for(int i=0;i<20;i++){screen.releaseList();screen.ensureList();check(!screen.needAsynchronousAnimation(),"repeated back retains rows");check(screen.list.requests==0,"offline returns do not reload");}
+    for(int i=0;i<20;i++){screen.releaseList();screen.ensureLoadedList();check(!screen.needAsynchronousAnimation(),"repeated back retains rows");check(screen.list.requests==0,"offline returns do not reload");}
     ForumTopicList before=screen.list;before.lastResyncAt=before.lastReturnRefreshAt=90000;before.topics.add(new Topic(10));ForumUnreadBadges.deleted=10;
     screen.releaseList();screen.ensureList();
-    check(screen.list.lastResyncAt==65000&&screen.list.lastReturnRefreshAt==90000,"what was just fetched isn't fetched again");
+    check(screen.list.lastResyncAt==90000&&screen.list.missedUpdates&&screen.list.lastReturnRefreshAt==90000,"what was just fetched isn't fetched again");
     check(screen.list.topics.size()==1,"a topic deleted while the list was covered doesn't come back");
     screen.list.hadUnfinishedRefresh=true;screen.releaseList();screen.ensureList();
     check(screen.list.lastResyncAt==0&&screen.list.lastReturnRefreshAt==0,"what the closed list was still fetching is asked for again");
@@ -138,9 +141,9 @@ public class ScheduleHarness {
 class ForumNavigationCounterTest(unittest.TestCase):
     def nav(self,negative=False):
         c=(P/'moe/kirao/mgx/topics/ForumTopicsController.java').read_text();l=(P/'moe/kirao/mgx/topics/ForumTopicList.java').read_text()
-        s=NAV.replace('RESTORE_METHOD',method(l,'public void restoreFrom (')).replace('ENSURE',method(c,'private ForumTopicList ensureList (')).replace('RELEASE',method(c,'private void releaseList (')).replace('NEED',method(c,'public boolean needAsynchronousAnimation ('))
+        s=NAV.replace('RESTORE_METHOD',method(l,'public void restoreFrom (')+'\n'+method(l,'private void addRestored (')).replace('ENSURE',method(c,'private void ensureLoadedList (')+'\n'+method(c,'private ForumTopicList ensureList (')).replace('RELEASE',method(c,'private void releaseList (')).replace('NEED',method(c,'public boolean needAsynchronousAnimation ('))
         if negative:s=s.replace('list.restoreFrom(previous);','')
-        return run_java({'NavHarness.java':s},'NavHarness')
+        return run_java({'NavHarness.java':s,'android/os/SystemClock.java':'package android.os;public class SystemClock {public static long uptimeMillis(){return 1000;}}'},'NavHarness')
     def counts(self,negative=False):
         helper=(P/'moe/kirao/mgx/topics/ForumTopicCounters.java').read_text()
         if negative:helper=helper.replace('received.lastReadInboxMessageId < current.lastReadInboxMessageId','false')

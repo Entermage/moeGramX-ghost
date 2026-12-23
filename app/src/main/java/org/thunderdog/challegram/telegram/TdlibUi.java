@@ -1840,10 +1840,8 @@ public class TdlibUi extends Handler {
     public TdApi.FormattedText fillDraft;
     // XGram: open forums as merged history even when they are shown as topics.
     public boolean xgramSkipForumRouting;
-    public boolean xgramFromNotification;
     public int xgramNotificationTopicId;
     public ChatOpenParameters xgramFromNotification (int topicId) {
-      xgramFromNotification = true;
       xgramNotificationTopicId = topicId;
       return this;
     }
@@ -2308,8 +2306,8 @@ public class TdlibUi extends Handler {
         return;
       }
       if (moe.kirao.mgx.topics.XgramForums.shouldOpenTopicList(tdlib, chat)) {
-        moe.kirao.mgx.topics.XgramForums.openRoutedTopicList(context, chat, params != null && params.xgramFromNotification);
-        if (after != null) {
+        boolean opened = moe.kirao.mgx.topics.XgramForums.openRoutedTopicList(context, chat, (options & CHAT_OPTION_KEEP_STACK) == 0);
+        if (opened && after != null) {
           after.runWithLong(chat.id);
         }
         if (params != null) {

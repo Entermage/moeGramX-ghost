@@ -29,7 +29,7 @@ public class DeletedTopicHarness {
   static class TopicList {
     final Tdlib tdlib; final long chatId = 100;
     final List<TdApi.ForumTopic> topics = new ArrayList<>(); final IntList pinnedOrder = new IntList();
-    final List<Listener> listeners = new ArrayList<>(); final Set<Integer> fetchedWhileLoading = new HashSet<>(), retriedOnce = new HashSet<>();
+    final List<Listener> listeners = new ArrayList<>(); final Set<Integer> fetchedWhileLoading = new HashSet<>(), retriedOnce = new HashSet<>(), awaited = new HashSet<>(), overdue = new HashSet<>();
     boolean isLoaded = true, isLoading, endReached = true; int inserted;
     TopicList(Tdlib tdlib) { this.tdlib = tdlib; listeners.add(new Listener() {
       public void onTopicInserted(TopicList l, int i) { inserted++; } public void onTopicMoved(TopicList l, int a, int b) {} public void onTopicChanged(TopicList l, int i) {} }); }
@@ -68,7 +68,7 @@ class ForumDeletedTopicTest(unittest.TestCase):
     run_java = base.HistoryPreviewTest.run_java
 
     def run_harness(self, list_edit=None):
-        method = base.method(LIST.read_text(), '  private void putTopicImpl (')
+        method = base.method(LIST.read_text(), '  private void putTopicImpl (') + '\n' + base.method(LIST.read_text(), '  private static boolean isBeingSent (').replace('@Nullable ', '')
         if list_edit:
             self.assertIn(list_edit[0], method)
             method = method.replace(*list_edit)
