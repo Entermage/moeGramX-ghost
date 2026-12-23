@@ -198,15 +198,16 @@ public class ChatView extends BaseView implements TdlibSettingsManager.Preferenc
     setId(R.id.chat);
     RippleSupport.setTransparentSelector(this);
     int chatListMode = getChatListMode();
-    emojiStatusReceiver = new ComplexReceiver(this)
+    // Without the view, which would be drawn for each frame of each icon, whatever the limiter says
+    emojiStatusReceiver = new ComplexReceiver()
       .setUpdateListener(refreshRateLimiter);
-    reactionsReceiver = new ComplexReceiver(this)
+    reactionsReceiver = new ComplexReceiver()
       .setUpdateListener(refreshRateLimiter);
     avatarReceiver = new AvatarReceiver(this)
       .setUpdateListener(refreshRateLimiter.passThroughUpdateListener());
     avatarReceiver.setAvatarRadiusPropertyIds(PropertyId.AVATAR_RADIUS_CHAT_LIST, PropertyId.AVATAR_RADIUS_CHAT_LIST_FORUM);
     avatarReceiver.setBounds(getAvatarLeft(chatListMode), getAvatarTop(chatListMode), getAvatarLeft(chatListMode) + getAvatarSize(chatListMode), getAvatarTop(chatListMode) + getAvatarSize(chatListMode));
-    textMediaReceiver = new ComplexReceiver(this)
+    textMediaReceiver = new ComplexReceiver()
       .setUpdateListener(refreshRateLimiter);
     mediaPreviewReceiver = new ComplexReceiver(this)
       .setUpdateListener(refreshRateLimiter);

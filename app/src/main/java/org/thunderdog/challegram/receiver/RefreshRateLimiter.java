@@ -21,7 +21,9 @@ import android.os.SystemClock;
 import android.view.View;
 
 import androidx.annotation.CallSuper;
+import androidx.core.os.HandlerCompat;
 
+import org.thunderdog.challegram.config.Config;
 import org.thunderdog.challegram.loader.ComplexReceiverUpdateListener;
 import org.thunderdog.challegram.loader.Receiver;
 import org.thunderdog.challegram.loader.ReceiverUpdateListener;
@@ -40,7 +42,8 @@ public class RefreshRateLimiter implements ComplexReceiverUpdateListener, Receiv
   public RefreshRateLimiter (View target, float maxRefreshRate) {
     this.target = target;
     this.maxFrameRate = maxRefreshRate != 0f ? maxRefreshRate : 60.0f;
-    this.handler = new Handler(Looper.getMainLooper(), msg -> {
+    // Asynchronous: others wait for the draw when one is due, and each tick would come a frame of the screen later
+    this.handler = HandlerCompat.createAsync(Looper.getMainLooper(), msg -> {
       onPerformInvalidate();
       return true;
     });
@@ -89,6 +92,26 @@ public class RefreshRateLimiter implements ComplexReceiverUpdateListener, Receiv
     return (long) (1000.0f / Math.min(Screen.refreshRate(), maxFrameRate));
   }
 
+  private static final long SHARED_TICKS_TOLERANCE_MS = 3;
+  private static final long SHARED_TICKS_DELAY_MS = 4;
+  private static final long SHARED_TICKS_MIN_GAP_MS = 24;
+
+  /**
+   * Views with animated emoji: a list has many of them, and when each keeps the time since its own last frame, the screen
+   * is drawn at its full rate. So all of them wait for the same ticks.
+   */
+  private boolean sharesTicks () {
+    return maxFrameRate <= Config.MAX_ANIMATED_EMOJI_REFRESH_RATE;
+  }
+
+  private long delayUntilNextTick (long now) {
+    final double tick = 1000.0 / maxFrameRate;
+    // GifActor asks for the next frames one frame of the screen ahead: a moment later all have done it
+    final double shift = Math.floor(1000.0 / Screen.refreshRate()) - SHARED_TICKS_DELAY_MS;
+    return (long) Math.ceil((Math.floor((now + shift) / tick) + 1) * tick - shift) - now;
+  }
+
+  private long lastRequestTime;
   private long lastInvalidateTime;
 
   private static final int WHAT = 0;
@@ -109,6 +132,18 @@ public class RefreshRateLimiter implements ComplexReceiverUpdateListener, Receiv
     }
     long now = SystemClock.uptimeMillis();
     long minDelay = minRefreshDelay();
+    if (sharesTicks()) {
+      long timeElapsedSinceLastRequest = now - lastRequestTime;
+      lastRequestTime = now;
+      if (timeElapsedSinceLastRequest >= minDelay + SHARED_TICKS_TOLERANCE_MS && now - lastInvalidateTime >= SHARED_TICKS_MIN_GAP_MS) {
+        // A single change, or an animation with fewer frames. Not one that is late and asks right after it was drawn
+        onPerformInvalidate();
+      } else {
+        isScheduled = true;
+        handler.sendEmptyMessageDelayed(WHAT, delayUntilNextTick(now));
+      }
+      return;
+    }
     long timeElapsedSinceLastInvalidate = now - lastInvalidateTime;
     if (lastInvalidateTime == 0 || timeElapsedSinceLastInvalidate >= minDelay) {
       // It's been a while since last invalidate, it's OK to perform it immediately

@@ -300,6 +300,8 @@ public class ComplexReceiver implements Destroyable, InvalidateDelegate {
 
   @Override
   public void invalidate () {
-    view.invalidate();
+    if (view != null) {
+      view.invalidate();
+    }
   }
 }

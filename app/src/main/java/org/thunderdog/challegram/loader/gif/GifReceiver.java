@@ -30,6 +30,7 @@ import android.view.View;
 import androidx.annotation.AnyThread;
 import androidx.annotation.Nullable;
 import androidx.annotation.UiThread;
+import androidx.core.os.HandlerCompat;
 
 import org.thunderdog.challegram.N;
 import org.thunderdog.challegram.U;
@@ -60,7 +61,8 @@ public class GifReceiver implements GifWatcher, Runnable, Receiver {
     if (__handler == null) {
       synchronized (GifReceiver.class) {
         if (__handler == null) {
-          __handler = new Handler(Looper.getMainLooper());
+          // Asynchronous: the next frames join the draw that is due already, e.g. one of a big sticker, not the one after
+          __handler = HandlerCompat.createAsync(Looper.getMainLooper());
         }
       }
     }

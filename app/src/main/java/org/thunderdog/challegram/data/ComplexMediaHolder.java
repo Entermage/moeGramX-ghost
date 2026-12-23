@@ -62,7 +62,8 @@ public class ComplexMediaHolder<T> implements Destroyable {
 
   public ComplexMediaHolder (View targetView) {
     this.targetView = targetView;
-    this.receiver = new ComplexReceiver(targetView);
+    // Drawn by the update listener alone, as it limits the rate
+    this.receiver = new ComplexReceiver();
   }
 
   public void setUpdateListener (UpdateListener<T> listener) {

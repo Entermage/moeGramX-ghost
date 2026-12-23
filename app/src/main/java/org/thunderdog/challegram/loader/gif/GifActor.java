@@ -851,7 +851,8 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
     final long now = SystemClock.uptimeMillis();
     double frameTime = this.nextFrameTime;
     if (force || Math.abs(now - frameTime) > MAX_FRAME_CLOCK_DRIFT_MS) {
-      frameTime = now;
+      // Many small animations play at once: with the same ticks for all, the screen is drawn once for each tick
+      frameTime = file.hasOptimizations() ? Math.floor(now / frameDelay) * frameDelay : now;
     }
     frameTime += frameDelay;
 
