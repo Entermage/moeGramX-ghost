@@ -52,7 +52,7 @@ public class TdApi {
   public static class FoundChatMessages {public Message[] messages;public long nextFromMessageId;public FoundChatMessages(Message... m){messages=m;}}
   public static class GetChatHistory {public long chat,from;public GetChatHistory(long c,long f,int o,int l,boolean local){chat=c;from=f;}}
   public static class SearchChatMessages {public long chat,from;public SearchChatMessages(long c,java.lang.Object topic,String q,MessageSenderUser s,long f,int o,int l,java.lang.Object filter){chat=c;from=f;}}
-""").replace('public String content="ordinary";', 'public String content="ordinary"; public boolean isOutgoing; public Object sendingState,schedulingState;')
+""").replace('public java.lang.Object content="ordinary";', 'public java.lang.Object content="ordinary"; public boolean isOutgoing; public Object sendingState,schedulingState;')
     tdlib = "org/thunderdog/challegram/telegram/Tdlib.java"
     sources[tdlib] = sources[tdlib].replace("public class Tdlib {", r"""
 public class Tdlib {

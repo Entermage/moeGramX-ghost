@@ -8620,6 +8620,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       chat.unreadMentionCount = update.unreadMentionCount;
     }
 
+    notificationManager.onMentionRead(update);
     listeners.updateMessageMentionRead(update, counterChanged, availabilityChanged);
   }
 
@@ -8672,6 +8673,8 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     Arrays.sort(update.messageIds);
 
     MoexShadowUnreadManager.onMessagesDeleted(this, update.chatId, update.messageIds);
+    final TdApi.Chat chat = chat(update.chatId);
+    notificationManager.onMessagesDeleted(update, chat != null ? chat.lastReadInboxMessageId : 0);
     listeners.updateMessagesDeleted(update);
 
     context.global().notifyUpdateMessagesDeleted(this, update);
@@ -8750,6 +8753,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         chatList.onUpdateNewChat(update.chat);
       }
     }
+    notificationManager.onNewChat(update.chat);
   }
 
   public void refreshChatState (long chatId) {
@@ -8820,6 +8824,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       availabilityChanged = (chat.unreadMentionCount > 0) != (update.unreadMentionCount > 0);
       chat.unreadMentionCount = update.unreadMentionCount;
     }
+    notificationManager.onUnreadMentionCount(update);
     listeners.updateChatUnreadMentionCount(update, availabilityChanged);
   }
 

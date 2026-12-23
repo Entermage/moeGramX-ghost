@@ -96,8 +96,8 @@ public class MessagesLoader implements Client.ResultHandler {
   private final MessagesManager manager;
   private final Tdlib tdlib;
 
-  private boolean canLoadTop;
-  private boolean canLoadBottom;
+  private volatile boolean canLoadTop;
+  private volatile boolean canLoadBottom;
 
   private boolean isLoading;
   private volatile boolean historyPreviewShown, historyPublished;
@@ -110,15 +110,35 @@ public class MessagesLoader implements Client.ResultHandler {
 
   public boolean isRetainingHistory () { return retainingHistory; }
 
+  // A page was read, which changed canLoadTop and canLoadBottom, but isn't shown yet: the ends of the list are still
+  // those from before. A new message must not be put before the rows of the page, and a tap may come first.
+  private volatile boolean isPageWaiting;
+  private volatile boolean listCanLoadTop, listCanLoadBottom;
+
+  // The newest message that came since the last request without becoming a row, as the list didn't reach its end.
+  private long missedMessageId;
+
+  public void noteMissedMessage (long messageId) {
+    missedMessageId = Math.max(missedMessageId, messageId);
+  }
+
+  /** The message up to which the list was read, if there are rows after it: others are missing before those. Else 0. */
+  public long readUntilMessageId () {
+    final MessageId readUntil = hiddenBelow.cursor;
+    return readUntil != null && canLoadBottom() ? readUntil.getMessageId() : 0;
+  }
+
   private boolean cancelRetainedHistoryOnScroll () {
     if (!retainingHistory || manager.getUserScrollActionsCount() == retainedScrollActions) return false;
     synchronized (lock) {
       restoreRetainedHistory();
+      isPageWaiting = false;
       contextId++;
       lastHandler = null;
       isLoading = false;
     }
     manager.controller().setHistoryLoading(false, false);
+    retryFilterReload();
     return true;
   }
 
@@ -164,13 +184,53 @@ public class MessagesLoader implements Client.ResultHandler {
     return messageThread != null || topicId instanceof TdApi.MessageTopicForum;
   }
 
-  /** Any thread: the server asked to wait before the next request for this history, dropped or not. */
-  private void noteServerWait (TdApi.Error error, String historyKey) {
+  // The pages of ordinary chats that the server refused, by history, until the end of its wait.
+  private final java.util.Map<String, java.util.Set<String>> refusedPages = new java.util.concurrent.ConcurrentHashMap<>();
+
+  private static String pageKey (boolean fromTop, MessageId fromMessageId) {
+    return (fromTop ? "above " : "below ") + fromMessageId.getChatId() + "_" + fromMessageId.getMessageId();
+  }
+
+  /** Whether a page can only come from the server. A chat has stored ones, unless this very page was refused. */
+  private boolean isPageOnServer (boolean fromTop, @Nullable MessageId fromMessageId) {
+    if (isServerHistory()) return true;
+    final java.util.Set<String> pages = refusedPages.get(historyKey());
+    return pages != null && fromMessageId != null && pages.contains(pageKey(fromTop, fromMessageId));
+  }
+
+  /** Any thread, for dropped answers too: a page came with messages that way, so it is stored now. */
+  private void notePageStored (TdApi.Messages page, String historyKey, boolean fromTop, @Nullable MessageId fromMessageId) {
+    final java.util.Set<String> pages = refusedPages.get(historyKey);
+    if (pages == null || fromMessageId == null || page.messages.length == 0) return;
+    final long newestId = page.messages[0].id, oldestId = page.messages[page.messages.length - 1].id;
+    if (fromTop ? fromMessageId.isHistoryEnd() || oldestId < fromMessageId.getMessageId() : newestId > fromMessageId.getMessageId()) {
+      pages.remove(pageKey(fromTop, fromMessageId));
+    }
+  }
+
+  /** Whether the page being asked for lies above its message. The search for the first unread message goes on below. */
+  private boolean isLoadingAbove () {
+    return loadingMode == MODE_MORE_TOP || loadingMode != MODE_MORE_BOTTOM && !unreadNavigationPending;
+  }
+
+  private boolean isNextPageOnServer (boolean fromTop) {
+    synchronized (lock) {
+      final MessageId hiddenCursor = hiddenStretch(fromTop ? MODE_MORE_TOP : MODE_MORE_BOTTOM).cursor;
+      return isPageOnServer(fromTop, hiddenCursor != null ? hiddenCursor : fromTop ? getStartTop() : getStartBottom());
+    }
+  }
+
+  /** Any thread, for dropped answers too: the server refused this page, and asked to wait before the next request for this history. */
+  private void noteServerWait (TdApi.Error error, String historyKey, boolean fromTop, @Nullable MessageId fromMessageId) {
     long serverWait = XgramForums.retryAfterMs(error, 0);
     if (serverWait <= 0) return;
     long now = SystemClock.elapsedRealtime();
     historyPreviewAllowedAt.values().removeIf(allowedAt -> allowedAt <= now);
+    refusedPages.keySet().retainAll(historyPreviewAllowedAt.keySet()); // may be asked for again since then
     historyPreviewAllowedAt.merge(historyKey, now + serverWait, Math::max);
+    if (fromMessageId != null) {
+      refusedPages.computeIfAbsent(historyKey, key -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(pageKey(fromTop, fromMessageId));
+    }
   }
 
   private void continueHistoryPreview (long context, @Nullable TdApi.Error error) {
@@ -194,14 +254,50 @@ public class MessagesLoader implements Client.ResultHandler {
         if (contextId != context || !manager.isFocused()) return;
         if (resumeUnreadOnFocus) {
           resumeUnreadNavigation(); // An empty chat whose search for the first unread message was paused.
-        } else {
+        } else if (historyPreviewShown) {
           reloadHistoryPreview();
+        } else if (!retryFilterReload()) {
+          manager.viewMessages(false); // Loads more if an end of the list is still near.
         }
       }
     };
     historyPreviewRetry = retry;
     historyPreviewRetryContext = context;
     tdlib.ui().postDelayed(retry, Math.max(delay, historyPreviewWaitMs()));
+  }
+
+  // Of the filter the shown rows went through. After another one, messages visible since then may be missing between them.
+  private volatile long listFilterRevision;
+
+  public long listFilterRevision () {
+    return listFilterRevision;
+  }
+
+  // Another list of hidden users: the shown rows stay without the messages visible since then until this reload comes.
+  private volatile boolean filterReloadPending;
+  private int filterReloadScrollActions;
+
+  public void reloadForFilter (MessageId visibleMessageId) {
+    filterReloadPending = true;
+    final long wait = isPageOnServer(true, visibleMessageId) && !historyPreviewShown ? historyPreviewWaitMs() : 0;
+    if (wait > 0 && !isLoading) { // a page on its way may have been read with the old list: it is replaced
+      if (manager.isFocused()) scheduleHistoryPreviewReload(contextId, wait); // else focus does
+      return;
+    }
+    filterReloadScrollActions = manager.isScrolling() ? -1 : manager.getUserScrollActionsCount();
+    loadFromMessage(visibleMessageId, MessagesManager.HIGHLIGHT_MODE_POSITION_RESTORE, false);
+  }
+
+  /** The reload failed: it is asked for again, around what is visible then, once the server may be asked. */
+  private boolean retryFilterReload () {
+    if (!filterReloadPending || historyPreviewShown) return false;
+    final long wait = isLoading ? FILTERED_PAGE_CONTINUATION_DELAY_MS : historyPreviewWaitMs();
+    if (wait > 0) {
+      scheduleHistoryPreviewReload(contextId, wait);
+    } else {
+      manager.refreshMessageFilter();
+    }
+    return true;
   }
 
   private void cancelHistoryPreviewRetry () {
@@ -380,6 +476,8 @@ public class MessagesLoader implements Client.ResultHandler {
     int pages;
     /** Loading goes on here, not at the last visible row. */
     @Nullable MessageId cursor;
+    /** The newest message, if these are at the end of the history. */
+    long newestId;
     /** The next page is on its way after a delay. */
     boolean pending;
     /** Many pages were skipped: the next ones once the user scrolls. */
@@ -421,7 +519,12 @@ public class MessagesLoader implements Client.ResultHandler {
     if (!MoexShadowUnreadManager.areHiddenUsersReady(tdlib)) return false;
     if (resumeUnreadOnFocus && manager.getAdapter().getMessageCount() == 0) {
       // The search for the first unread message was dropped: the page asked for then isn't enough.
-      resumeUnreadNavigation();
+      if (skippedUnread) {
+        resumeTarget = null; // it starts over, instead of the end
+        canLoadTop = canLoadBottom = true; // until then a new message must not become the only row
+      }
+      resumesWithStored = true;
+      if (manager.isFocused()) resumeUnreadNavigation(); // else focus does
       return true;
     }
     Runnable retry = retryHiddenUsersLoad;
@@ -437,9 +540,14 @@ public class MessagesLoader implements Client.ResultHandler {
    */
   public boolean restartInitialLoad () {
     boolean isEmpty = manager.getAdapter().getMessageCount() == 0;
+    if (isEmpty && skippedUnread) {
+      loadFromMessage(new MessageId(getChatId(), unreadNavigationBoundary), MessagesManager.HIGHLIGHT_MODE_UNREAD, true);
+      return true;
+    }
     if (historyPublished || scrollMessageId == null || scrollMessageId.isHistoryEnd() || !isEmpty && !unreadNavigationPending) return false;
+    filterReloadPending |= !isEmpty; // for the shown rows, which stay if the search finds nothing or is given up
     if (unreadNavigationPending && historyPreviewWaitMs() > 0) {
-      cancelUnreadNavigation(); // Paused until the server's wait ends, then it starts over or replaces the shown page.
+      cancelUnreadNavigation(); // Paused, if it needs the server until its wait ends; then it starts over or replaces the shown page.
       pausedUnreadSearch = null;
       return true;
     }
@@ -465,6 +573,19 @@ public class MessagesLoader implements Client.ResultHandler {
         message.chatId != getChatId() || MoexMessageFilter.isShadowBanned(tdlib, message)) return false;
     long previous = filteredEndMessageId.get();
     return message.id > previous && filteredEndMessageId.compareAndSet(previous, message.id);
+  }
+
+  // Of the open history. Reading them doesn't read the messages before them.
+  private final java.util.Queue<TdApi.Message> hiddenMentions = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+  /** Any thread. Returns whether the message is one that nothing else marks as read. */
+  public boolean noteHiddenMention (TdApi.Message message) {
+    return specialMode == SPECIAL_MODE_NONE && searchFilter == null && message.chatId == getChatId() &&
+      MoexMessageFilter.isHiddenUnreadMention(tdlib, message, isChannel()) && hiddenMentions.add(message);
+  }
+
+  public @Nullable TdApi.Message pollHiddenMention () {
+    return hiddenMentions.poll();
   }
 
   public void retryHiddenUsersOnFocus () {
@@ -512,7 +633,11 @@ public class MessagesLoader implements Client.ResultHandler {
   private @Nullable VisibleUnreadAnchor pausedUnreadSearch;
   /** What to load then instead: the end, asked for by the arrow or a message being sent, or a first page that failed. */
   private @Nullable MessageId resumeTarget;
+  /** Stored messages may be visible now that other users are hidden: a chat shows them within the server's wait. */
+  private boolean resumesWithStored;
   private int resumeHighlightMode, initialLoadFailures;
+  /** The end is shown only because the search for the first unread message found nothing visible. */
+  private boolean skippedUnread;
   /** An empty chat shows no error yet if a failed page of the search may be asked for again within this time. */
   private static final long MAX_UNREAD_SEARCH_WAIT_MS = 15_000L;
   private long unreadNavigationBoundary;
@@ -587,6 +712,7 @@ public class MessagesLoader implements Client.ResultHandler {
     this.specialMode = mode;
     this.searchFilter = filter;
     this.initialLoadFailures = 0;
+    this.filterReloadPending = false;
     this.messageSource = newMessageSource();
     recycleMessageViewer();
     this.viewport = tdlib.messageViewer().createViewport(messageSource, manager.controller());
@@ -687,11 +813,15 @@ public class MessagesLoader implements Client.ResultHandler {
   private Client.ResultHandler newHandler (final boolean allowMoreTop, final boolean allowMoreBottom, boolean needFindUnread) {
     final long currentContextId = contextId;
     final String askedHistoryKey = historyKey();
+    final boolean askedAbove = isLoadingAbove();
+    final MessageId askedFrom = lastFromMessageId;
     Client.ResultHandler handler = new Client.ResultHandler() {
       @Override
       public void onResult (final TdApi.Object object) {
         if (object.getConstructor() == TdApi.Error.CONSTRUCTOR) {
-          noteServerWait((TdApi.Error) object, askedHistoryKey);
+          noteServerWait((TdApi.Error) object, askedHistoryKey, askedAbove, askedFrom);
+        } else if (object.getConstructor() == TdApi.Messages.CONSTRUCTOR) {
+          notePageStored((TdApi.Messages) object, askedHistoryKey, askedAbove, askedFrom);
         }
         if (contextId != currentContextId) {
           Log.i(Log.TAG_MESSAGES_LOADER, "Ignoring messages result, because contextId has changed");
@@ -973,9 +1103,10 @@ public class MessagesLoader implements Client.ResultHandler {
           }
         }
 
-        mergeMode = MERGE_MODE_NONE;
-        mergeChunk = null;
         synchronized (lock) {
+          if (contextId != currentContextId || lastHandler != this) return; // the handler of another request meanwhile stays
+          mergeMode = MERGE_MODE_NONE;
+          mergeChunk = null;
           if (DEBUG_HANDLER) {
             Log.w("lastHandler = null [1]", Log.generateException(1));
           }
@@ -999,6 +1130,9 @@ public class MessagesLoader implements Client.ResultHandler {
     }
   }
 
+  /** The next page whose refusal was shown last. */
+  private @Nullable String refusedMorePage;
+
   private void onHistoryError (long currentContextId, Client.ResultHandler handler, TdApi.Error error) {
     TdApi.Message[] unreadFallback = null;
     boolean wasUnreadSearch = false, isPaused = false, showsError = true;
@@ -1009,6 +1143,10 @@ public class MessagesLoader implements Client.ResultHandler {
         return;
       }
       failedMode = loadingMode;
+      if ((failedMode == MODE_MORE_TOP || failedMode == MODE_MORE_BOTTOM) && isServerHistory() && XgramForums.isPermanentError(error)) {
+        // It would be refused again, with an error for each scroll.
+        if (failedMode == MODE_MORE_TOP) canLoadTop = false; else canLoadBottom = false;
+      }
       lastHandler = null;
       isLoading = false;
       mergeMode = MERGE_MODE_NONE;
@@ -1016,7 +1154,8 @@ public class MessagesLoader implements Client.ResultHandler {
       hiddenStretch(failedMode).pages = 0;
       restoreRetainedHistory();
       final VisibleUnreadAnchor search = visibleUnreadAnchor;
-      if (unreadNavigationPending && search != null && search.isOnlyHidden() && manager.getAdapter().getMessageCount() == 0 &&
+      final boolean isEmpty = manager.getAdapter().getMessageCount() == 0;
+      if (unreadNavigationPending && search != null && search.isOnlyHidden() && isEmpty &&
           !XgramForums.isPermanentError(error)) {
         // There is nothing to show instead, and at the end of the chat its unread messages would count as read. So the
         // same page is asked for again: once without showing the error, then as a paused search, less and less often.
@@ -1034,16 +1173,32 @@ public class MessagesLoader implements Client.ResultHandler {
         visibleUnreadAnchor = null;
         unreadNavigationPending = resolvedUnreadTarget = unreadNavigationStopped = false;
         unreadAnchorMessages.clear();
-      } else if (!unreadNavigationPending && isServerHistory() && specialMode == SPECIAL_MODE_NONE && searchFilter == null &&
-          (failedMode == MODE_INITIAL || failedMode == MODE_REPEAT_INITIAL) && scrollMessageId != null &&
-          manager.getAdapter().getMessageCount() == 0 && !XgramForums.isPermanentError(error)) {
-        // The first page of a topic, at its end or a saved position: nothing stored can be shown instead either.
+        canLoadTop = canLoadBottom = true; // new messages come with the page, not as the only row
+      } else if (!unreadNavigationPending && specialMode == SPECIAL_MODE_NONE && searchFilter == null &&
+          scrollMessageId != null && !XgramForums.isPermanentError(error) && (isEmpty ?
+            failedMode == MODE_INITIAL || failedMode == MODE_REPEAT_INITIAL :
+            (failedMode == MODE_INITIAL || failedMode == MODE_MORE_TOP) && !historyPublished && !historyPreviewShown)) {
+        // The first page, at the end or a saved position, maybe after hidden ones: nothing stored can be shown instead
+        // either. A chat has shown it already if there is something.
         resumeTarget = scrollMessageId;
         resumeHighlightMode = scrollHighlightMode;
-        canLoadTop = canLoadBottom = true; // new messages come with the page, not as the only row
+        // Only a message that came while the end was loading is shown: what is before it is loaded then. At the end of a
+        // chat, one that comes later is as well.
+        if (isEmpty) {
+          canLoadTop = true;
+          canLoadBottom = isServerHistory() || !scrollMessageId.isHistoryEnd();
+        }
         isPaused = resumeUnreadOnFocus = true;
         showsError = ++initialLoadFailures == 1;
         pausedForMs = historyPreviewRetryDelay(initialLoadFailures, error);
+      }
+      if ((failedMode == MODE_MORE_TOP || failedMode == MODE_MORE_BOTTOM) && lastFromMessageId != null && XgramForums.retryAfterMs(error, 0) > 0) {
+        final String page = pageKey(failedMode == MODE_MORE_TOP, lastFromMessageId);
+        showsError &= !page.equals(refusedMorePage); // It is asked for again by itself after the wait.
+        refusedMorePage = page;
+      }
+      if (filterReloadPending && !isEmpty && failedMode == MODE_REPEAT_INITIAL && scrollHighlightMode == MessagesManager.HIGHLIGHT_MODE_POSITION_RESTORE) {
+        showsError = false; // Nobody asked for it, and it is asked for again.
       }
       if (unreadNavigationPending) {
         TdApi.Message[] fallback = finishVisibleUnreadPage(false);
@@ -1071,17 +1226,26 @@ public class MessagesLoader implements Client.ResultHandler {
       manager.onNetworkRequestSent();
       if (unreadAnchorUnavailable) manager.onUnreadAnchorUnavailable();
       if (isNewError) UI.showError(error);
+      if (isPausedSearch) {
+        if (manager.isFocused()) scheduleHistoryPreviewReload(currentContextId, retryDelay);
+        return;
+      }
       if (manager.getAdapter().getMessageCount() == 0) {
-        if (isPausedSearch) {
-          if (manager.isFocused()) scheduleHistoryPreviewReload(currentContextId, retryDelay);
-          return;
-        }
         // The server refuses this page for good.
-        if (isUnreadSearch && isServerHistory()) {
+        if (isServerHistory() && specialMode == SPECIAL_MODE_NONE && searchFilter == null &&
+            (isUnreadSearch || initialLoad && XgramForums.isPermanentError(error))) {
           canLoadBottom = false; // It would refuse the end as well, but new messages can be shown.
         } else if (isUnreadSearch) {
           loadFromStart(new MessageId(getChatId(), 0)); // Saved messages at least, instead of an empty chat.
+          skippedUnread = true;
           return;
+        }
+      }
+      if (!historyPreviewShown && manager.isFocused()) {
+        if (filterReloadPending && !XgramForums.isPermanentError(error)) {
+          scheduleHistoryPreviewReload(currentContextId, historyPreviewRetryDelay(++initialLoadFailures, error));
+        } else if (!initialLoad && XgramForums.retryAfterMs(error, 0) > 0) {
+          scheduleHistoryPreviewReload(currentContextId, 0); // After the wait, if this end of the list is still near then.
         }
       }
       if (!hasFallback) continueHistoryPreview(currentContextId, error);
@@ -1115,7 +1279,7 @@ public class MessagesLoader implements Client.ResultHandler {
       unreadAnchorMessages.clear();
       unreadNavigationPending = resolvedUnreadTarget = unreadNavigationStopped = false;
       unreadAnchorUnavailable = false;
-      resumeUnreadOnFocus = false;
+      resumeUnreadOnFocus = resumesWithStored = skippedUnread = false;
       pausedUnreadSearch = null;
       resumeTarget = null;
     }
@@ -1127,11 +1291,17 @@ public class MessagesLoader implements Client.ResultHandler {
     foundUnreadAtLeastOnce = false;
     resetFilteredContinuation();
     filteredEndMessageId.set(0);
+    hiddenMentions.clear();
     loadingSupportsFilteredContinuation = false;
     loadingLocal = false;
     loadingAllowMoreTop = false;
     loadingAllowMoreBottom = false;
     lastFromMessageId = null;
+    refusedMorePage = null;
+    missedMessageId = 0;
+    isPageWaiting = false;
+    deletedMessageIds.clear();
+    replacedMessages.clear();
 
     canLoadTop = false;
     canLoadBottom = false;
@@ -1673,7 +1843,9 @@ public class MessagesLoader implements Client.ResultHandler {
     if (postponeEnd()) return;
     boolean previousTop = canLoadTop();
     boolean previousBottom = canLoadBottom();
+    final MessageId readUntil = retain ? hiddenBelow.cursor : null;
     reuse();
+    hiddenBelow.cursor = readUntil; // for the rows that stay if the end is refused
     retainingHistory = retain;
     retainedScrollActions = manager.getUserScrollActionsCount();
     retainedCanLoadTop = previousTop;
@@ -1704,10 +1876,12 @@ public class MessagesLoader implements Client.ResultHandler {
   }
 
   private void loadFromMessage (MessageId messageId, final int highlightMode, boolean force, @Nullable VisibleUnreadAnchor pausedSearch) {
-    boolean previousCanLoadTop = canLoadTop;
-    boolean previousCanLoadBottom = canLoadBottom;
+    boolean previousCanLoadTop = canLoadTop();
+    boolean previousCanLoadBottom = canLoadBottom();
     boolean keepPreview = !force && historyPreviewShown;
+    final MessageId readUntil = force ? null : hiddenBelow.cursor;
     reuse();
+    hiddenBelow.cursor = readUntil; // for the rows that stay if the target is refused
     historyPreviewShown = keepPreview;
 
     // A repeat navigation keeps the existing list until a usable page arrives.
@@ -1737,13 +1911,26 @@ public class MessagesLoader implements Client.ResultHandler {
     }
   }
 
+  private MessageId unreadSearchPage (VisibleUnreadAnchor search) {
+    return new MessageId(getChatId(), search.pages() == 0 ? search.boundary() : search.cursor());
+  }
+
   private void loadUnreadSearchPage (VisibleUnreadAnchor search, int mode) {
     if (search.pages() == 0) {
-      load(new MessageId(getChatId(), search.boundary()), CHUNK_SEARCH_OFFSET, CHUNK_SIZE_SEARCH, mode, false, true, true);
+      load(unreadSearchPage(search), CHUNK_SEARCH_OFFSET, CHUNK_SIZE_SEARCH, mode, false, true, true);
     } else {
-      load(new MessageId(getChatId(), search.cursor()), -(VisibleUnreadAnchor.PAGE_LIMIT - 1),
+      load(unreadSearchPage(search), -(VisibleUnreadAnchor.PAGE_LIMIT - 1),
         VisibleUnreadAnchor.PAGE_LIMIT, mode, false, true, true);
     }
+  }
+
+  /**
+   * How long to wait before the next page of a search or a first page. Over shown rows, the user asked to go somewhere
+   * else: that isn't kept from them for minutes, but asked for, and once refused the list goes on.
+   */
+  private long initialPageWaitMs (int mode, boolean fromTop, MessageId fromMessageId) {
+    final boolean staysAtRows = mode == MODE_REPEAT_INITIAL && manager.getAdapter().getMessageCount() > 0 && !historyPreviewShown;
+    return !staysAtRows && isPageOnServer(fromTop, fromMessageId) ? historyPreviewWaitMs() : 0;
   }
 
   /** The next page of the search, or a failed one again, after a delay. */
@@ -1752,6 +1939,21 @@ public class MessagesLoader implements Client.ResultHandler {
       if (contextId != currentContextId || visibleUnreadAnchor != navigation || !unreadNavigationPending) return;
       if (manager.getUserScrollActionsCount() != unreadNavigationScrollActions) {
         cancelUnreadNavigation();
+        return;
+      }
+      final long wait = initialPageWaitMs(mode, false, unreadSearchPage(navigation));
+      if (wait > 0) {
+        // The server refused it when the chat was open before, and would again.
+        if (!navigation.isOnlyHidden()) {
+          final TdApi.Message[] found = finishVisibleUnreadPage(false); // what comes before the unread messages, as after a refusal
+          if (!unreadAnchorUnavailable) {
+            Background.instance().post(() -> processMessages(currentContextId, found, -1, null, 0, true, null));
+            return;
+          }
+          unreadAnchorUnavailable = false;
+          visibleUnreadAnchor = navigation;
+        }
+        continueUnreadSearch(navigation, currentContextId, mode, Math.min(wait, FILTERED_PAGE_MAX_CONTINUATION_DELAY_MS));
         return;
       }
       synchronized (lock) {
@@ -1795,39 +1997,48 @@ public class MessagesLoader implements Client.ResultHandler {
       isLoading = false;
       mergeMode = MERGE_MODE_NONE;
       mergeChunk = null;
-      // An empty chat stays one that isn't loaded: a new message must not become its only row meanwhile.
-      canLoadTop = resumeUnreadOnFocus || unreadPreviousCanLoadTop;
-      canLoadBottom = resumeUnreadOnFocus || unreadPreviousCanLoadBottom;
+      // An empty chat stays one that isn't loaded: a new message must not become its only row meanwhile. Nor the last
+      // one of a snapshot, which would then be replaced by the end instead of the unread messages.
+      isPageWaiting = false;
+      final boolean isLoaded = !resumeUnreadOnFocus && !historyPreviewShown;
+      canLoadTop = !isLoaded || unreadPreviousCanLoadTop;
+      canLoadBottom = !isLoaded || unreadPreviousCanLoadBottom;
     }
     UI.post(() -> {
       if (contextId != context) return;
-      if (historyPreviewShown && !historyPublished) {
+      if (historyPreviewShown && !historyPublished && manager.getAdapter().getMessageCount() > 0) {
         // The dropped request was the snapshot's only way out; keep its rows and reload around them.
         continueHistoryPreview(context, null);
       } else if (resumeUnreadOnFocus && manager.isFocused()) {
         resumeUnreadNavigation(); // There is nothing to stay at.
       } else {
         manager.controller().setHistoryLoading(false, false); // Nothing is being updated anymore.
+        if (manager.isFocused()) retryFilterReload();
       }
     });
   }
 
   public void resumeUnreadNavigation () {
     // Rows that came meanwhile stay: an initial load on top of them would mix up the order.
-    boolean resumeUnread = resumeUnreadOnFocus && manager.getAdapter().getMessageCount() == 0;
-    long wait = resumeUnread ? historyPreviewWaitMs() : 0;
+    final boolean isPaused = resumeUnreadOnFocus;
+    boolean resumeUnread = isPaused && manager.getAdapter().getMessageCount() == 0;
+    final MessageId target = resumeTarget;
+    final boolean needsServer = !resumeUnread || (target != null ? !resumesWithStored || isPageOnServer(true, target) :
+      isPageOnServer(false, pausedUnreadSearch != null ? unreadSearchPage(pausedUnreadSearch) : new MessageId(getChatId(), unreadNavigationBoundary)));
+    long wait = isPaused && needsServer ? historyPreviewWaitMs() : 0;
     if (wait > 0) {
       scheduleHistoryPreviewReload(contextId, wait); // It stays paused until the server's wait ends.
       return;
     }
     resumeUnreadOnFocus = false;
-    final MessageId target = resumeTarget;
     if (!resumeUnread) {
-      resumeHistoryPreview();
+      if (!resumeHistoryPreview() && !retryFilterReload() && isPaused) loadMore(true); // What is before them.
     } else if (target == null) {
       loadFromMessage(new MessageId(getChatId(), unreadNavigationBoundary), MessagesManager.HIGHLIGHT_MODE_UNREAD, true, pausedUnreadSearch);
     } else if (target.isHistoryEnd()) {
+      final boolean isInsteadOfUnread = skippedUnread;
       loadFromStart(target);
+      skippedUnread = isInsteadOfUnread;
     } else {
       loadFromMessage(target, resumeHighlightMode, true);
     }
@@ -1841,6 +2052,68 @@ public class MessagesLoader implements Client.ResultHandler {
       return topic.lastMessage.id; // the chat's last message is mostly one of another topic
     }
     return chat != null && chat.lastMessage != null ? chat.lastMessage.id : 0;
+  }
+
+  // Since the last request: its answer may have been read before.
+  private final java.util.Set<Long> deletedMessageIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+  // Own messages by the identifier they had on their way.
+  private final java.util.Map<Long, TdApi.Message> replacedMessages = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** Neither the page on its way nor the search for the first unread message must show them again. */
+  public void onMessagesDeleted (long[] messageIds) {
+    synchronized (lock) {
+      for (long messageId : messageIds) {
+        deletedMessageIds.add(messageId);
+        unreadAnchorMessages.remove(messageId);
+      }
+    }
+  }
+
+  /** Sent, or failed to be, under another identifier: the page on its way may still have it as a message being sent. */
+  public void onMessageReplaced (TdApi.Message message, long oldMessageId) {
+    if (message.id == oldMessageId) return;
+    // Its row is newer than others that came meanwhile then, which are still to be loaded.
+    final MessageId readUntil = hiddenBelow.cursor == null && canLoadBottom() ? getStartBottom() : null;
+    synchronized (lock) {
+      if (readUntil != null) hiddenBelow.cursor = readUntil;
+      replacedMessages.put(oldMessageId, message);
+      if (unreadAnchorMessages.remove(oldMessageId) != null) unreadAnchorMessages.put(message.id, message);
+    }
+  }
+
+  private int changesSincePage () {
+    return deletedMessageIds.size() + replacedMessages.size();
+  }
+
+  /** The messages of a page as they are now: own ones may have been sent since it was read. */
+  private TdApi.Message[] withChanges (TdApi.Message[] messages) {
+    TdApi.Message[] changed = null;
+    for (int i = 0; i < messages.length; i++) {
+      TdApi.Message now = messages[i] != null ? replacedMessages.get(messages[i].id) : null;
+      if (now == null) continue;
+      if (changed == null) changed = messages.clone();
+      changed[i] = now;
+    }
+    if (changed == null) return messages;
+    java.util.Arrays.sort(changed, (a, b) -> Long.compare(b != null ? b.id : 0, a != null ? a.id : 0));
+    return changed;
+  }
+
+  /** What changed between reading a page and showing it, when its messages were no rows yet. */
+  private void applyChangesToRows () {
+    for (java.util.Map.Entry<Long, TdApi.Message> entry : replacedMessages.entrySet()) {
+      if (manager.getAdapter().indexOfMessageContainer(entry.getKey()) != -1) manager.replaceSentMessage(entry.getValue(), entry.getKey());
+    }
+    List<Long> found = null;
+    for (long messageId : deletedMessageIds) {
+      if (manager.getAdapter().indexOfMessageContainer(messageId) == -1) continue;
+      if (found == null) found = new ArrayList<>();
+      found.add(messageId);
+    }
+    if (found == null) return;
+    final long[] messageIds = new long[found.size()];
+    for (int i = 0; i < messageIds.length; i++) messageIds[i] = found.get(i);
+    manager.updateMessagesDeleted(getChatId(), messageIds);
   }
 
   private @Nullable TdApi.Message[] prepareVisibleUnreadPage (long currentContextId, TdApi.Message[] messages) {
@@ -1893,11 +2166,13 @@ public class MessagesLoader implements Client.ResultHandler {
         if (manager.getAdapter().getMessageCount() == 0) {
           // Every unread message found is hidden, and so is what comes before them: the chat opens at its end.
           loadFromStart(new MessageId(getChatId(), 0));
+          skippedUnread = true;
           return;
         }
         manager.onUnreadAnchorUnavailable();
         UI.showToast(R.string.MessageNotFound, Toast.LENGTH_SHORT);
         continueHistoryPreview(currentContextId, null);
+        if (manager.isFocused()) retryFilterReload();
       });
       return null;
     }
@@ -1947,7 +2222,7 @@ public class MessagesLoader implements Client.ResultHandler {
   private boolean foundUnreadAtLeastOnce;
   private final Object lock = new Object();
 
-  private boolean hasSearchFilter () {
+  boolean hasSearchFilter () {
     return searchFilter != null;
   }
 
@@ -2065,6 +2340,14 @@ public class MessagesLoader implements Client.ResultHandler {
     }
     if (unreadNavigationStopped && manager.getUserScrollActionsCount() == unreadNavigationScrollActions) {
       return false; // No automatic retry/prefetch after a bounded search or 429. User scrolling can resume.
+    }
+    final long wait = onlyLocal || !isNextPageOnServer(fromTop) ? 0 : historyPreviewWaitMs();
+    if (wait > 0) {
+      // The server would only refuse, with an error for each scroll.
+      if (historyPreviewRetry == null && manager.isFocused() && (fromTop ? canLoadTop() : canLoadBottom())) {
+        scheduleHistoryPreviewReload(contextId, wait);
+      }
+      return false;
     }
     final MessageId hiddenCursor;
     synchronized (lock) {
@@ -2199,8 +2482,16 @@ public class MessagesLoader implements Client.ResultHandler {
                                 boolean needFindUnread, @Nullable List<List<TdApi.Message>> missingAlbums,
                                 @Nullable MessageHistoryPreview.Window preview) {
     if (contextId != currentContextId) return;
+    long newestId = 0; // as the page was read: an own message in it may have been sent since then, after others came
+    for (TdApi.Message message : messages) {
+      if (message != null) newestId = Math.max(newestId, message.id);
+    }
+    final long newestRawId = newestId;
+    final int changes = changesSincePage();
+    if (changes != 0) messages = withChanges(messages);
     final int loadingMode = preview != null ? MODE_INITIAL : this.loadingMode;
     final long filterRevision = MoexShadowUnreadManager.hiddenUsersRevision(tdlib);
+    final long pageFilterRevision = MoexMessageFilter.revision(tdlib);
     if (chat != null && !MoexShadowUnreadManager.areHiddenUsersReady(tdlib)) return;
     if (Log.isEnabled(Log.TAG_MESSAGES_LOADER)) {
       Log.v(Log.TAG_MESSAGES_LOADER, "Processing %d messages...", messages.length);
@@ -2252,10 +2543,14 @@ public class MessagesLoader implements Client.ResultHandler {
 
     final boolean needMeasureSpeed = Log.isEnabled(Log.TAG_MESSAGES_LOADER) && Log.checkLogLevel(Log.LEVEL_INFO);
 
+    final MessageId pageFrom = lastFromMessageId, pageTarget = scrollMessageId; // another request clears them meanwhile
     final TGMessage bottomMessage = manager.getAdapter().getBottomMessage();
-    final long startBottom = bottomMessage != null ? bottomMessage.getBiggestId() : 0;
+    final MessageId newestShown = getStartBottom(), oldestShown = getStartTop();
+    // The newest row may have been sent since the page was asked for: what is between is new all the same.
+    final long startBottom = newestShown == null ? 0 : this.loadingMode == MODE_MORE_BOTTOM && pageFrom != null ?
+      Math.min(newestShown.getMessageId(), pageFrom.getMessageId()) : newestShown.getMessageId();
     final TGMessage topMessage = manager.getAdapter().getTopMessage();
-    final long startTop = topMessage != null ? topMessage.getSmallestId() : 0;
+    final long startTop = oldestShown != null ? oldestShown.getMessageId() : 0;
 
     long adminUserId = 0;
     TdApi.ChatAdministrator administrator = null;
@@ -2288,10 +2583,18 @@ public class MessagesLoader implements Client.ResultHandler {
       if (newestRawMessage == null || rawMessage.id > newestRawMessage.id) {
         newestRawMessage = rawMessage;
       }
-      hiddenMessages[i] = MoexMessageFilter.shouldHideInChat(tdlib, rawMessage, isChannel);
-      if (hiddenMessages[i]) {
-        filteredMessageCount++;
-        if (preview == null) noteFilteredMessage(rawMessage);
+      // Loading goes on from a deleted one as from a hidden one: without it the page may look like the end.
+      hiddenMessages[i] = deletedMessageIds.contains(rawMessage.id) || MoexMessageFilter.shouldHideInChat(tdlib, rawMessage, isChannel);
+      if (hiddenMessages[i]) filteredMessageCount++;
+    }
+    if (preview == null && filteredMessageCount > 0) {
+      synchronized (lock) {
+        if (contextId != currentContextId) return;
+        for (int i = 0; i < messages.length; i++) {
+          if (!hiddenMessages[i] || deletedMessageIds.contains(messages[i].id)) continue;
+          noteFilteredMessage(messages[i]);
+          noteHiddenMention(messages[i]);
+        }
       }
     }
 
@@ -2305,7 +2608,7 @@ public class MessagesLoader implements Client.ResultHandler {
         case MODE_MORE_BOTTOM: {
           while (maxIndex >= 0) {
             if (messages[maxIndex].id > startBottom) {
-              if (hiddenMessages[maxIndex]) {
+              if (hiddenMessages[maxIndex] || bottomMessage != null && bottomMessage.isDescendantOrSelf(messages[maxIndex].id)) {
                 maxIndex--;
                 continue;
               }
@@ -2340,8 +2643,9 @@ public class MessagesLoader implements Client.ResultHandler {
 
     if (!combineWithMessages.isEmpty()) {
       final boolean bottom = loadingMode == MODE_MORE_BOTTOM;
-      UI.post(() -> {
+      UI.post(() -> { // whatever was asked for meanwhile: the row may stay, and this page isn't read again
         for (TdApi.Message message : combineWithMessages) {
+          if (manager.getAdapter().indexOfMessageContainer(message.id) != -1) continue; // sent meanwhile, so its row has it
           if (bottom) {
             bottomMessage.combineWith(message, true);
           } else {
@@ -2373,7 +2677,7 @@ public class MessagesLoader implements Client.ResultHandler {
         }
         cur = TGMessage.valueOf(manager, messages[j], chat, messageThread, administrator);
         if (cur != null) {
-          if (!containsScrollingMessage && scrollMessageId != null && scrollMessageId.compareTo(messages[j].chatId, messages[j].id)) {
+          if (!containsScrollingMessage && pageTarget != null && pageTarget.compareTo(messages[j].chatId, messages[j].id)) {
             containsScrollingMessage = true;
           }
           if (j > minIndex) {
@@ -2385,7 +2689,7 @@ public class MessagesLoader implements Client.ResultHandler {
               if (!cur.combineWith(messages[j - 1], true)) {
                 break;
               }
-              if (!containsScrollingMessage && scrollMessageId != null && scrollMessageId.compareTo(messages[j - 1].chatId, messages[j - 1].id)) {
+              if (!containsScrollingMessage && pageTarget != null && pageTarget.compareTo(messages[j - 1].chatId, messages[j - 1].id)) {
                 containsScrollingMessage = true;
               }
               j--;
@@ -2474,11 +2778,11 @@ public class MessagesLoader implements Client.ResultHandler {
     }
 
 
-    if (scrollItemIndex == -1 && scrollMessageId != null && (scrollHighlightMode == MessagesManager.HIGHLIGHT_MODE_NORMAL || scrollHighlightMode == MessagesManager.HIGHLIGHT_MODE_NORMAL_NEXT) && specialMode == SPECIAL_MODE_SEARCH) {
+    if (scrollItemIndex == -1 && pageTarget != null && (scrollHighlightMode == MessagesManager.HIGHLIGHT_MODE_NORMAL || scrollHighlightMode == MessagesManager.HIGHLIGHT_MODE_NORMAL_NEXT) && specialMode == SPECIAL_MODE_SEARCH) {
       TGMessage highlightItem = null;
       long minDistance = -1;
       for (TGMessage item : items) {
-        long distance = (item.getId() - scrollMessageId.getMessageId());
+        long distance = (item.getId() - pageTarget.getMessageId());
         if (distance >= 0 && (minDistance == -1 || distance < minDistance)) {
           minDistance = distance;
           highlightItem = item;
@@ -2487,7 +2791,9 @@ public class MessagesLoader implements Client.ResultHandler {
       if (highlightItem != null) {
         int i = items.indexOf(highlightItem);
         if (i != -1) {
-          scrollMessageId = highlightItem.toMessageId();
+          synchronized (lock) {
+            if (contextId == currentContextId) scrollMessageId = highlightItem.toMessageId();
+          }
           scrollItemIndex = items.size() - 1 - i;
           scrollItem = highlightItem;
         }
@@ -2547,7 +2853,9 @@ public class MessagesLoader implements Client.ResultHandler {
         }
         historyPreviewShown = true;
         historyPreviewFailures = 0;
+        listFilterRevision = preview.filterRevision == MessageHistoryPreview.UNFILTERED ? pageFilterRevision : preview.filterRevision;
         manager.displayHistoryPreview(items, preview.anchorId, preview.offset);
+        if (changesSincePage() != changes) applyChangesToRows();
         manager.controller().setHistoryLoading(true, true);
       });
       return;
@@ -2557,7 +2865,7 @@ public class MessagesLoader implements Client.ResultHandler {
     boolean continueTowardBottom = loadingMode == MODE_MORE_BOTTOM;
     TdApi.Message continuationRawMessage = continueTowardBottom ?
       newestRawMessage : oldestRawMessage;
-    long previousRawCursor = lastFromMessageId != null ? lastFromMessageId.getMessageId() : 0;
+    long previousRawCursor = pageFrom != null ? pageFrom.getMessageId() : 0;
     boolean rawCursorAdvanced = continuationRawMessage != null &&
       canContinueFilteredHistory(loadingMode, lastOffset, previousRawCursor, continuationRawMessage.id);
     boolean reachedRequestedRawEdge = continueTowardBottom && reachedChatHistoryEnd;
@@ -2581,6 +2889,7 @@ public class MessagesLoader implements Client.ResultHandler {
         if (contextId != continuationContextId) return;
         stretch = hiddenStretch(continuationMode);
         stretch.pages++;
+        if (isInitialPage && previousRawCursor == 0 && newestRawMessage != null) stretch.newestId = newestRawMessage.id;
         continuationDelay = filteredPageContinuationDelay(stretch.pages);
         Log.i(Log.TAG_MESSAGES_LOADER,
           "Skipping fully filtered history page %d, mode:%d previous:%d next:%s delay:%dms",
@@ -2608,6 +2917,14 @@ public class MessagesLoader implements Client.ResultHandler {
             stretch.onFocus = this;
             return;
           }
+          final boolean fromTop = continuationMode != MODE_MORE_BOTTOM;
+          final long wait = isInitialPage ? initialPageWaitMs(continuationMode, fromTop, continuationMessageId) :
+            isPageOnServer(fromTop, continuationMessageId) ? historyPreviewWaitMs() : 0;
+          if (wait > 0) {
+            // The server asked to wait: the page would be refused. A long wait must not keep a closed chat.
+            tdlib.ui().postDelayed(this, Math.min(wait, FILTERED_PAGE_MAX_CONTINUATION_DELAY_MS));
+            return;
+          }
           synchronized (lock) {
             if (isInitialPage) {
               isLoading = false;
@@ -2627,104 +2944,114 @@ public class MessagesLoader implements Client.ResultHandler {
 
     boolean filteredPageCannotAdvance = filteredOnlyPage && !loadingLocal &&
       (!continuationSupported || reachedRequestedRawEdge || !rawCursorAdvanced);
+    // Messages that joined the album at the edge of the list are new ones, too.
     boolean rawPageCannotProduceNewItems = messages.length == 0 ||
-      totalCount == 0 && filteredMessageCount == 0;
+      totalCount == 0 && filteredMessageCount == 0 && combineWithMessages.isEmpty();
     // Everything up to the saved position is hidden: what comes after it isn't known, so the chat opens at its end.
     final boolean onlyHiddenBefore = (loadingMode == MODE_INITIAL || loadingMode == MODE_REPEAT_INITIAL) &&
       continuationSupported && !loadingLocal && !unreadNavigationResult && totalCount == 0 &&
       (filteredMessageCount > 0 || hiddenInitial.pages > 0) &&
-      this.scrollMessageId != null && !this.scrollMessageId.isHistoryEnd();
-    if (!filteredOnlyPage || filteredPageCannotAdvance) {
-      synchronized (lock) {
+      pageTarget != null && !pageTarget.isHistoryEnd();
+    final boolean couldLoadTop, couldLoadBottom, pageCanLoadBottom;
+    synchronized (lock) {
+      if (contextId != currentContextId) return; // another request meanwhile: this is its state now
+      if (!filteredOnlyPage || filteredPageCannotAdvance) {
         HiddenStretch stretch = hiddenStretch(loadingMode);
         stretch.pages = 0;
-        stretch.cursor = null;
+        if (loadingMode != MODE_MORE_BOTTOM) stretch.cursor = null; // the rows were read until there, as long as this page isn't one
       }
-    }
 
-    final boolean couldLoadTop = canLoadTop;
-    final boolean couldLoadBottom = canLoadBottom;
+      couldLoadTop = canLoadTop;
+      couldLoadBottom = canLoadBottom;
+      listCanLoadTop = canLoadTop;
+      listCanLoadBottom = canLoadBottom;
+      isPageWaiting = true;
 
-    switch (loadingMode) {
-      case MODE_INITIAL:
-      case MODE_REPEAT_INITIAL: {
-        TGMessage suitableMessage = null;
+      switch (loadingMode) {
+        case MODE_INITIAL:
+        case MODE_REPEAT_INITIAL: {
+          TGMessage suitableMessage = null;
 
-        if (!items.isEmpty()) {
-          for (TGMessage message : items) {
-            if (!message.isSponsoredMessage()) {
-              suitableMessage = message;
-              break;
+          if (!items.isEmpty()) {
+            for (TGMessage message : items) {
+              if (!message.isSponsoredMessage()) {
+                suitableMessage = message;
+                break;
+              }
             }
           }
-        }
 
-        final boolean canLoadMore = loadingLocal || (totalCount != 0 && getChatId() != 0);
-        canLoadTop = specialMode != SPECIAL_MODE_SCHEDULED && (scrollMessageId == null || !scrollMessageId.isHistoryStart()) && canLoadMore && !isLoadingFromThreadStart(scrollMessageId);
-        canLoadBottom = specialMode != SPECIAL_MODE_SCHEDULED && (scrollMessageId == null || !scrollMessageId.isHistoryEnd()) && canLoadMore && suitableMessage != null && !isEndReached(new MessageId(suitableMessage.getChatId(), suitableMessage.getId()));
+          final boolean canLoadMore = loadingLocal || (totalCount != 0 && getChatId() != 0);
+          canLoadTop = specialMode != SPECIAL_MODE_SCHEDULED && (scrollMessageId == null || !scrollMessageId.isHistoryStart()) && canLoadMore && !isLoadingFromThreadStart(scrollMessageId);
+          canLoadBottom = specialMode != SPECIAL_MODE_SCHEDULED && (scrollMessageId == null || !scrollMessageId.isHistoryEnd()) && canLoadMore && suitableMessage != null && !isEndReached(new MessageId(suitableMessage.getChatId(), suitableMessage.getId()));
 
-        if (Log.isEnabled(Log.TAG_MESSAGES_LOADER)) {
-          Log.i(Log.TAG_MESSAGES_LOADER, "Received initial chunk, startTop:%s startBottom:%s canLoadTop:%b canLoadBottom:%b", getStartTop(), getStartBottom(), canLoadTop, canLoadBottom);
-        }
-        break;
-      }
-      case MODE_MORE_BOTTOM: {
-        if ((rawPageCannotProduceNewItems || filteredPageCannotAdvance) && !loadingLocal) {
-          canLoadBottom = false;
           if (Log.isEnabled(Log.TAG_MESSAGES_LOADER)) {
-            Log.i(Log.TAG_MESSAGES_LOADER, "Bottom end reached.");
+            Log.i(Log.TAG_MESSAGES_LOADER, "Received initial chunk, startTop:%s startBottom:%s canLoadTop:%b canLoadBottom:%b", getStartTop(), getStartBottom(), canLoadTop, canLoadBottom);
           }
-          UI.post(() -> {
-            synchronized (lock) {
-              isLoading = false;
+          break;
+        }
+        case MODE_MORE_BOTTOM: {
+          if ((rawPageCannotProduceNewItems || filteredPageCannotAdvance) && !loadingLocal) {
+            hiddenBelow.cursor = null;
+            canLoadBottom = isPageWaiting = false;
+            if (Log.isEnabled(Log.TAG_MESSAGES_LOADER)) {
+              Log.i(Log.TAG_MESSAGES_LOADER, "Bottom end reached.");
             }
-            manager.onBottomEndLoaded();
-            manager.onBottomEndChecked();
-            manager.viewFilteredEnd();
-          });
-          return;
-        }
-
-        if (messages.length > 0) {
-          long lastMessageId = messageThread != null ? messageThread.getLastMessageId() : chat.lastMessage != null ? chat.lastMessage.id : 0;
-          if (lastMessageId != 0 && lastMessageId == messages[0].id) {
-            UI.post(manager::onBottomEndChecked);
-          }
-        }
-
-        if (Log.isEnabled(Log.TAG_MESSAGES_LOADER)) {
-          Log.i(Log.TAG_MESSAGES_LOADER, "Received more bottom messages, new startBottom:%s canLoadTop:%b canLoadBottom:%b", getStartBottom(), canLoadTop, canLoadBottom);
-        }
-        break;
-      }
-      case MODE_MORE_TOP: {
-        if ((rawPageCannotProduceNewItems || filteredPageCannotAdvance) && !loadingLocal) {
-          canLoadTop = false;
-          if (Log.isEnabled(Log.TAG_MESSAGES_LOADER)) {
-            Log.i(Log.TAG_MESSAGES_LOADER, "Top end reached.");
-          }
-          UI.post(() -> {
-            synchronized (lock) {
-              isLoading = false;
-            }
-            manager.onTopEndLoaded();
-            if (!canLoadBottom) {
+            UI.post(() -> {
+              if (contextId != currentContextId) return;
+              synchronized (lock) {
+                isLoading = false;
+              }
+              manager.onBottomEndLoaded();
               manager.onBottomEndChecked();
+              manager.viewFilteredEnd();
+            });
+            return;
+          }
+
+          if (messages.length > 0) {
+            long lastMessageId = messageThread != null ? messageThread.getLastMessageId() : chat.lastMessage != null ? chat.lastMessage.id : 0;
+            if (lastMessageId != 0 && lastMessageId == messages[0].id) {
+              UI.post(manager::onBottomEndChecked);
             }
-            manager.viewFilteredEnd();
-          });
-          return;
-        }
+          }
 
-        if (Log.isEnabled(Log.TAG_MESSAGES_LOADER)) {
-          Log.i(Log.TAG_MESSAGES_LOADER, "Received more top messages, new startTop:%s canLoadTop:%b canLoadBottom:%b", getStartTop(), canLoadTop, canLoadBottom);
+          if (Log.isEnabled(Log.TAG_MESSAGES_LOADER)) {
+            Log.i(Log.TAG_MESSAGES_LOADER, "Received more bottom messages, new startBottom:%s canLoadTop:%b canLoadBottom:%b", getStartBottom(), canLoadTop, canLoadBottom);
+          }
+          break;
         }
-        break;
+        case MODE_MORE_TOP: {
+          if ((rawPageCannotProduceNewItems || filteredPageCannotAdvance) && !loadingLocal) {
+            canLoadTop = isPageWaiting = false;
+            if (Log.isEnabled(Log.TAG_MESSAGES_LOADER)) {
+              Log.i(Log.TAG_MESSAGES_LOADER, "Top end reached.");
+            }
+            UI.post(() -> {
+              if (contextId != currentContextId) return;
+              synchronized (lock) {
+                isLoading = false;
+              }
+              manager.onTopEndLoaded();
+              if (!canLoadBottom) {
+                manager.onBottomEndChecked();
+              }
+              manager.viewFilteredEnd();
+            });
+            return;
+          }
+
+          if (Log.isEnabled(Log.TAG_MESSAGES_LOADER)) {
+            Log.i(Log.TAG_MESSAGES_LOADER, "Received more top messages, new startTop:%s canLoadTop:%b canLoadBottom:%b", getStartTop(), canLoadTop, canLoadBottom);
+          }
+          break;
+        }
       }
-    }
 
-    if (reachedChatHistoryEnd) {
-      canLoadBottom = false;
+      if (reachedChatHistoryEnd) {
+        canLoadBottom = false;
+      }
+      pageCanLoadBottom = canLoadBottom;
     }
 
     final TdApi.Message[] rawHistory = messages;
@@ -2745,16 +3072,57 @@ public class MessagesLoader implements Client.ResultHandler {
             MoexShadowUnreadManager.hiddenUsersRevision(tdlib) != filterRevision))) {
         return;
       }
+      isPageWaiting = false;
       if (cancelRetainedHistoryOnScroll()) {
         for (TGMessage item : items) item.onDestroy();
         return;
       }
-      if (onlyHiddenBefore && manager.getAdapter().getMessageCount() == 0) {
-        loadFromStart(new MessageId(chatId, 0));
+      if (onlyHiddenBefore) {
+        if (manager.getAdapter().getMessageCount() == 0) {
+          loadFromStart(new MessageId(chatId, 0));
+          return;
+        }
+        // There is nothing to show at the target of a jump, so the list stays where it is.
+        canLoadTop = couldLoadTop;
+        canLoadBottom = couldLoadBottom;
+        synchronized (lock) {
+          isLoading = false;
+        }
+        if (historyPreviewShown) {
+          showHistoryPreviewEnd(); // The snapshot has only rows after it, and nothing else would replace them.
+          return;
+        }
+        manager.controller().setHistoryLoading(false, false);
+        if (this.scrollHighlightMode == MessagesManager.HIGHLIGHT_MODE_POSITION_RESTORE) {
+          filterReloadPending = false; // Nor around the shown rows, for which the page was asked for again.
+        } else {
+          UI.showToast(R.string.MessageNotFound, Toast.LENGTH_SHORT);
+          retryFilterReload();
+        }
         return;
       }
       if (unreadNavigationResult && manager.getUserScrollActionsCount() != unreadNavigationScrollActions) {
         cancelUnreadNavigation();
+        return;
+      }
+      // Nobody asked for the page of a filter reload: it must not take the user back to where they were when it was asked for.
+      final MessageId firstVisible = filterReloadPending && !historyPreviewShown && !unreadNavigationResult && !items.isEmpty() &&
+        loadingMode == MODE_REPEAT_INITIAL && this.scrollHighlightMode == MessagesManager.HIGHLIGHT_MODE_POSITION_RESTORE ?
+        manager.findHistoryPreviewAnchor() : null;
+      int firstVisibleIndex = -1;
+      for (int i = 0; firstVisible != null && firstVisibleIndex == -1 && i < items.size(); i++) {
+        if (items.get(i).isDescendantOrSelf(firstVisible.getMessageId())) firstVisibleIndex = i;
+      }
+      if (firstVisible != null && firstVisibleIndex == -1 && !firstVisible.compareTo(this.scrollMessageId) &&
+          manager.getUserScrollActionsCount() != filterReloadScrollActions) {
+        for (TGMessage item : items) item.onDestroy();
+        canLoadTop = couldLoadTop;
+        canLoadBottom = couldLoadBottom;
+        synchronized (lock) {
+          isLoading = false;
+        }
+        manager.controller().setHistoryLoading(false, false);
+        retryFilterReload(); // around what is visible now
         return;
       }
 
@@ -2776,7 +3144,11 @@ public class MessagesLoader implements Client.ResultHandler {
           synchronized (lock) {
             isLoading = false;
           }
-          load(lastFromMessageId, lastOffset, lastLimit, loadingMode, false, loadingAllowMoreTop, loadingAllowMoreBottom);
+          if (loadingMode == MODE_MORE_TOP || loadingMode == MODE_MORE_BOTTOM) {
+            loadMore(loadingMode == MODE_MORE_TOP, lastLimit, false); // unless the server refused it until later
+          } else {
+            load(lastFromMessageId, lastOffset, lastLimit, loadingMode, false, loadingAllowMoreTop, loadingAllowMoreBottom);
+          }
           return;
         }
       }
@@ -2785,8 +3157,34 @@ public class MessagesLoader implements Client.ResultHandler {
       boolean willTryAgain = (loadingMode == MODE_INITIAL || loadingMode == MODE_REPEAT_INITIAL) && items.size() < chunkSize && items.size() > 0;
       historyPublished = true;
       endLocalTopicPreview(); // The history is in: a scan still reading isn't needed.
+      final boolean sameFilter = listFilterRevision == pageFilterRevision;
+      if (loadingMode == MODE_INITIAL || loadingMode == MODE_REPEAT_INITIAL) {
+        filterReloadPending = false;
+        listFilterRevision = pageFilterRevision;
+      }
       initialLoadFailures = 0;
       retainingHistory = false;
+      // Asked about the rows shown meanwhile, canLoadBottom() may have taken their end for the end of this page.
+      if (loadingMode == MODE_INITIAL || loadingMode == MODE_REPEAT_INITIAL) canLoadBottom |= pageCanLoadBottom;
+      if (loadingMode != MODE_MORE_TOP) {
+        synchronized (lock) {
+          hiddenBelow.cursor = null; // that was for the rows before
+        }
+        // What came after the page was read isn't in it, but loaded now. At the end, which the arrow asks for, that may
+        // also be the rows it replaces, unless they stay with a snapshot; hidden messages there take several pages. The
+        // same goes for an own message whose row was before this page, but which was sent after others.
+        final boolean isArrow = loadingMode == MODE_REPEAT_INITIAL && !items.isEmpty() && this.scrollMessageId != null && this.scrollMessageId.isHistoryEnd();
+        final MessageId shownBottom = loadingMode == MODE_MORE_BOTTOM || isArrow && !historyPreviewShown ? getStartBottom() : null;
+        final long newestSeen = Math.max(missedMessageId, shownBottom != null ? shownBottom.getMessageId() : 0);
+        final long newestSkipped = loadingMode != MODE_MORE_BOTTOM ? hiddenInitial.newestId : 0;
+        final MessageId newestRead = new MessageId(chatId, newestSkipped != 0 ? newestSkipped : newestRawId);
+        if (newestRead.getMessageId() != 0 && (isArrow && newestSkipped != 0 ? !isEndReached(newestRead) : newestSeen > newestRead.getMessageId())) {
+          synchronized (lock) {
+            hiddenBelow.cursor = newestRead;
+          }
+          canLoadBottom = true;
+        }
+      }
       boolean replacingPreview = historyPreviewShown;
       boolean previewToEnd = replacingPreview && historyPreviewToEnd;
       historyPreviewShown = false;
@@ -2797,10 +3195,18 @@ public class MessagesLoader implements Client.ResultHandler {
         manager.replaceUnreadHistoryPreview(items, scrollPosition, scrollItemView, scrollMessageId,
           scrollHighlightMode, willTryAgain && loadingLocal, canLoadTop);
       } else if (replacingPreview) {
-        manager.replaceHistoryPreview(items, rawHistory, willTryAgain && loadingLocal, canLoadTop, previewToEnd);
+        manager.replaceHistoryPreview(items, rawHistory, willTryAgain && loadingLocal, canLoadTop, previewToEnd, sameFilter, !canLoadBottom);
+        final MessageId newestRow = getStartBottom(); // rows of the snapshot that stay may be newer than the page
+        synchronized (lock) {
+          if (hiddenBelow.cursor != null && newestRow != null && newestRow.getMessageId() > hiddenBelow.cursor.getMessageId()) hiddenBelow.cursor = newestRow;
+        }
+      } else if (firstVisibleIndex != -1) {
+        manager.displayMessagesInPlace(items, firstVisibleIndex, firstVisible, willTryAgain && loadingLocal, canLoadTop);
       } else {
         manager.displayMessages(items, loadingMode, scrollPosition, scrollItemView, scrollMessageId, scrollHighlightMode, willTryAgain && loadingLocal, canLoadTop);
       }
+      if (changesSincePage() != changes) applyChangesToRows();
+      if (contextId != currentContextId) return; // the last row was deleted, so the chat is loaded again
       manager.controller().setHistoryLoading(false, false);
       if (unreadNavigationResult) {
         synchronized (lock) {
@@ -2898,19 +3304,41 @@ public class MessagesLoader implements Client.ResultHandler {
   }
 
   public boolean canLoadTop () {
-    return retainingHistory ? retainedCanLoadTop : canLoadTop;
+    final boolean hasMore = canLoadTop; // before isPageWaiting, which is set first
+    return retainingHistory ? retainedCanLoadTop : isPageWaiting ? listCanLoadTop : hasMore;
   }
 
   @Nullable
   private MessageId getStartBottom () {
-    TGMessage msg = manager.getAdapter().getBottomActiveMessage();
-    return msg != null ? new MessageId(msg.getChatId(), msg.getBiggestId()) : null;
+    return findEdge(false);
   }
 
   @Nullable
   private MessageId getStartTop () {
-    TGMessage msg = manager.getAdapter().getTopActiveMessage();
-    return msg != null ? new MessageId(msg.getChatId(), msg.getSmallestId()) : null;
+    return findEdge(true);
+  }
+
+  /**
+   * The oldest or newest message of the rows. It isn't always in the row at that end: a message keeps its row once it is
+   * sent, but is then newer than those that came meanwhile.
+   */
+  @Nullable
+  private MessageId findEdge (boolean oldest) {
+    long chatId = 0, id = 0;
+    try {
+      final TGMessage edge = oldest ? manager.getAdapter().getTopActiveMessage() : manager.getAdapter().getBottomActiveMessage();
+      if (edge == null) return null;
+      id = oldest ? edge.getSmallestId() : edge.getBiggestId();
+      chatId = edge.getChatId();
+      for (int i = manager.getAdapter().getMessageCount() - 1; i >= 0; i--) {
+        TGMessage row = manager.getAdapter().getMessage(i);
+        if (row == null || row.isSponsoredMessage() || row.getChatId() != chatId) continue;
+        id = oldest ? Math.min(id, row.getSmallestId()) : Math.max(id, row.getBiggestId());
+      }
+    } catch (IndexOutOfBoundsException | NullPointerException ignored) {
+      // Rows were removed meanwhile: a page is processed in the background, see MessagesAdapter.getTopMessage.
+    }
+    return chatId != 0 ? new MessageId(chatId, id) : null;
   }
 
   private boolean isLoadingFromThreadStart (MessageId messageId) {
@@ -2955,9 +3383,12 @@ public class MessagesLoader implements Client.ResultHandler {
   }
 
   public boolean canLoadBottom () {
+    final boolean hasMore = canLoadBottom; // before isPageWaiting, which is set first
     if (retainingHistory) return retainedCanLoadBottom;
-    if (canLoadBottom) {
-      if (isEndReached()) {
+    if (isPageWaiting) return listCanLoadBottom;
+    if (hasMore) {
+      final MessageId readUntil = hiddenBelow.cursor; // what is after it wasn't read yet, whatever the newest row is
+      if (readUntil != null ? isEndReached(readUntil) : isEndReached()) {
         canLoadBottom = false;
         manager.onBottomEndLoaded();
         return false;

@@ -21,8 +21,20 @@ public final class MoexMessageFilter {
 
   private MoexMessageFilter () { }
 
+  private static final java.util.concurrent.atomic.AtomicLong configRevision = new java.util.concurrent.atomic.AtomicLong();
+
+  /** After the change itself: see {@link #revision}. */
   public static void onConfigChanged () {
     compiledPatterns = null;
+    configRevision.incrementAndGet();
+  }
+
+  /**
+   * Another number whenever other messages may be hidden than before. Asked for before messages are filtered: they are
+   * known to have gone through the present filter if it is still the same later.
+   */
+  public static long revision (Tdlib tdlib) {
+    return configRevision.get() + MoexShadowUnreadManager.hiddenUsersRevision(tdlib);
   }
 
   public static boolean matchesRegex (TdApi.Message message) {
@@ -63,6 +75,16 @@ public final class MoexMessageFilter {
 
   public static boolean shouldHideInChat (Tdlib tdlib, TdApi.Message message, boolean isChannel) {
     return isShadowBanned(tdlib, message) || ((MoexConfig.filterInChats || isChannel) && matchesRegex(message));
+  }
+
+  /**
+   * An unread mention in a message that isn't shown: nothing would ever mark it as read, and the @ badge would stay.
+   * Not in a voice or video message, nor in a live location: its sender would see it as played or watched.
+   */
+  public static boolean isHiddenUnreadMention (Tdlib tdlib, TdApi.Message message, boolean isChannel) {
+    return message.containsUnreadMention && !(message.content instanceof TdApi.MessageVoiceNote) &&
+      !(message.content instanceof TdApi.MessageVideoNote) && !(message.content instanceof TdApi.MessageLiveLocation) &&
+      shouldHideInChat(tdlib, message, isChannel);
   }
 
   private static List<Pattern> patterns () {

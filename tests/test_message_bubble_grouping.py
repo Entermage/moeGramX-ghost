@@ -21,11 +21,11 @@ MESSAGE_METHODS = (
     'mergeWith', 'clearMerge', 'remergeItems', 'setIsBottom', 'isBottomMessage', 'setHeaderEnabled',
     'setShowUnreadBadge', 'updateShowBadge', 'getMergeIndex', 'getMergeTime', 'setMergeBottom',
     'setNeedExtraPadding', 'setNeedExtraPresponsoredPadding', 'hasBadge', 'hasUnreadBadge',
-    'isFirstUnread', 'isBelowHeader', 'hasDate', 'isForward', 'compareTo',
+    'isFirstUnread', 'isBelowHeader', 'hasDate', 'isForward', 'compareTo', 'getSmallestId', 'getBiggestId',
 )
 ADAPTER_METHODS = (
     'replaceItem', 'removeItem', 'addMessages', 'addMessageImpl', 'hasMessageContainer',
-    'hasUnreadSeparator', 'getMessage', 'getMessageCount', 'getBottomMessage',
+    'hasUnreadSeparator', 'getMessage', 'getMessageCount', 'getBottomMessage', 'insertMessage', 'joinAlbums',
 )
 
 
@@ -168,10 +168,18 @@ class TGMessage implements Comparable<TGMessage> {
   Controller messagesController () { return new Controller(); }
   Library tdlib () { return tdlib; }
   long getId () { return msg.id; }
-  long getBiggestId () { return msg.id; }
+  // An album is one row, its messages are the oldest first
+  ArrayList<TdApi.Message> combinedMessages;
+  TdApi.Message[] getAllMessages () { return combinedMessages != null ? combinedMessages.toArray(new TdApi.Message[0]) : new TdApi.Message[] {msg}; }
+  boolean combineWith (TdApi.Message message, boolean atBottom) {
+    if (msg.mediaAlbumId == 0 || msg.mediaAlbumId != message.mediaAlbumId) return false;
+    if (combinedMessages == null) combinedMessages = new ArrayList<>(List.of(msg));
+    if (atBottom) { combinedMessages.add(message); msg = message; } else { combinedMessages.add(0, message); }
+    return true;
+  }
   long getChatId () { return 1; }
   Object toMessageId () { return null; }
-  boolean isDescendantOrSelf (long id) { return msg.id == id; }
+  boolean isDescendantOrSelf (long id) { for (TdApi.Message message : getAllMessages()) if (message.id == id) return true; return false; }
   boolean checkIsUnread (boolean ignored) { return msg.id > lastReadId; }
   private String genDate () { return ""; }
   void setDate (String date) { }
@@ -194,7 +202,7 @@ class MessagesAdapter {
   boolean replaced;
   final List<int[]> changed = new ArrayList<>();
   int getItemCount () { return items == null ? 0 : items.size(); }
-  int indexOfMessageContainer (long id) { for (int i = 0; i < getItemCount(); i++) if (items.get(i).getId() == id) return i; return -1; }
+  int indexOfMessageContainer (long id) { for (int i = 0; i < getItemCount(); i++) if (items.get(i).isDescendantOrSelf(id)) return i; return -1; }
   void notifyItemRangeChanged (int start, int count) { changed.add(new int[] {start, count}); }
   void notifyItemChanged (int index) { }
   void notifyItemRemoved (int index) { }
@@ -339,6 +347,15 @@ public class Harness {
     dedupNewest.addMessages(page(newerOverlap), false);
     expectCanonical(dedupNewest, "duplicate removed from newer page");
 
+    // An own message whose row is missing, before those that are still being sent
+    MessagesAdapter inserted = adapter(run(10, 1000, 10, 4, 1));
+    inserted.insertMessage(2, m(25, 1015, 1));
+    expectCanonical(inserted, "insertion between rows");
+    inserted.insertMessage(5, m(5, 1000, 1));
+    expectCanonical(inserted, "insertion after the last row");
+
+    albums();
+
     // Single message, last message and empty list boundaries
     MessagesAdapter single = adapter(run(10, 1000, 10, 1, 1));
     single.replaceItem(0, m(10, 1000, 2));
@@ -374,6 +391,44 @@ public class Harness {
     albums.removeItem(1);
     expectCanonical(albums, "album neighbour removed");
     TGMessage.bubbles = true;
+  }
+
+  static TGMessage album (long... ids) {
+    TGMessage row = null;
+    for (long id : ids) {
+      TdApi.Message message = m(id, (int) (1000 + id), 1).msg;
+      message.mediaAlbumId = 7;
+      if (row == null) { row = m(id, message.date, 1); row.msg.mediaAlbumId = 7; } else row.combineWith(message, true);
+    }
+    return row;
+  }
+
+  static String ids (MessagesAdapter adapter) {
+    StringJoiner rows = new StringJoiner(" ");
+    for (TGMessage row : adapter.items) {
+      StringJoiner ids = new StringJoiner("+");
+      for (TdApi.Message message : row.getAllMessages()) ids.add("" + message.id);
+      rows.add(ids.toString());
+    }
+    return rows.toString();
+  }
+
+  static void joined (String expected, boolean fromTop, List<TGMessage> shown, List<TGMessage> page) {
+    MessagesAdapter adapter = adapter(shown);
+    adapter.manager.dedup = true;
+    adapter.addMessages(page(page), fromTop);
+    check(ids(adapter).equals(expected), "album " + expected + ": " + ids(adapter));
+    expectCanonical(adapter, "album " + expected);
+  }
+
+  /** The messages of an album came one by one, and only the page has all of them. */
+  static void albums () {
+    joined("40 20+30 10", true, List.of(album(30), m(40, 1040, 1)), List.of(m(10, 1010, 1), album(20, 30)));
+    joined("20+30+40 10", true, List.of(album(30, 40)), List.of(m(10, 1010, 1), album(20, 30)));
+    joined("20+30+40 10", true, List.of(album(20, 40)), List.of(m(10, 1010, 1), album(20, 30, 40)));
+    joined("50 20+30+40 10", false, List.of(m(10, 1010, 1), album(20, 40)), List.of(album(20, 30, 40), m(50, 1050, 1)));
+    joined("50 20+30+40 10", false, List.of(m(10, 1010, 1), album(20, 30)), List.of(album(30, 40), m(50, 1050, 1)));
+    joined("40 20+30 10", true, List.of(album(20, 30), m(40, 1040, 1)), List.of(m(10, 1010, 1), album(20, 30)));
   }
 
   static void cost () {
@@ -590,6 +645,22 @@ class MessageBubbleGroupingTest(unittest.TestCase):
         r = self.run_harness(message_text=text.replace(old, ''), mode='scenarios')
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('newest forwarded message removed', r.stderr)
+
+    def test_missing_album_messages_fail(self):
+        text = ADAPTER.read_text()
+        for old in ('    if (!this.items.isEmpty() && manager.needRemoveDuplicates()) joinAlbums(items);\n', '        replaceItem(index, album);\n        continue;\n'):
+            self.assertIn(old, text)
+            r = self.run_harness(adapter_text=text.replace(old, ''), mode='scenarios')
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('album 20+30' if 'replaceItem' in old else 'album 40 20+30 10', r.stderr)
+
+    def test_insertion_without_remerge_fails(self):
+        text = ADAPTER.read_text()
+        old = '    int newestIndex = TGMessage.remergeItems(items, index, Math.max(index - 1, 0));\n    int oldestIndex = Math.min(index + 1, items.size() - 1);\n    notifyItemRangeChanged(newestIndex, oldestIndex - newestIndex + 1);\n  }\n\n  public int getMessageCount'
+        self.assertIn(old, text)
+        r = self.run_harness(adapter_text=text.replace(old, '  }\n\n  public int getMessageCount'), mode='scenarios')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('insertion between rows', r.stderr)
 
     def test_stale_merge_state_fails(self):
         text = MESSAGE.read_text()

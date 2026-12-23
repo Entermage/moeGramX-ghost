@@ -45,6 +45,14 @@ LOADER_METHODS = (
     "private String historyKey ()",
     "public long historyPreviewTopic ()",
     "private boolean isServerHistory ()",
+    "private boolean isPageOnServer (",
+    "private static String pageKey (",
+    "private void notePageStored (",
+    "private boolean isLoadingAbove ()",
+    "private long initialPageWaitMs (",
+    "public void reloadForFilter (",
+    "private boolean retryFilterReload ()",
+    "private boolean isNextPageOnServer (",
     "private boolean postponeEnd ()",
     "public boolean resumeHiddenUsersLoad ()",
     "public void reuse ()",
@@ -52,6 +60,7 @@ LOADER_METHODS = (
     "public void loadFromStart (MessageId startMessageId, boolean retain)",
     "public void loadFromMessage (",
     "private void loadFromMessage (",
+    "private MessageId unreadSearchPage (",
     "private void loadUnreadSearchPage (",
     "private void continueUnreadSearch (",
     "public boolean isUnreadSearchWithoutRows ()",
@@ -59,6 +68,7 @@ LOADER_METHODS = (
     "public void cancelUnreadNavigation ()",
     "public void resumeUnreadNavigation ()",
     "public boolean restartInitialLoad ()",
+    "public boolean loadMore (boolean fromTop)",
     "private boolean loadMore (boolean fromTop, int count, boolean onlyLocal)",
     "private static final class HiddenStretch",
     "private HiddenStretch hiddenStretch (int mode)",
@@ -130,6 +140,7 @@ public class Harness {
   static class TdApi {
     static class Error { int code; String message; Error (int c, String m) { code = c; message = m; } }
     static class Message { long id, chatId = 100; }
+    static class Messages { final Message[] messages; Messages (long id) { messages = new Message[] {new Message()}; messages[0].id = id; } }
     static class SearchMessagesFilter { }
     static class MessageTopic { } static class MessageTopicForum extends MessageTopic { int forumTopicId = 3; }
   }
@@ -139,6 +150,7 @@ public class Harness {
     MessageId (long chatId, long messageId) { this.chatId = chatId; this.messageId = messageId; }
     long getChatId () { return chatId; } long getMessageId () { return messageId; }
     boolean isHistoryEnd () { return messageId == 0; }
+    boolean compareTo (MessageId other) { return chatId == other.chatId && messageId == other.messageId; }
   }
   static class ArrayUtils { static long[] removeElement (long[] array, int index) { return Arrays.copyOf(array, index); } }
   /* ANCHOR */
@@ -156,6 +168,7 @@ public class Harness {
   static class ThreadInfo { long getOldestMessageId () { return 7L << 20; } }
   static class MessageResize { void setListDragged (boolean dragged) { } void onListScrolled (int dy) { } void onListScrolled () { } }
   static class Sponsored { void cancel () { } }
+  static class Background { static Background instance () { return new Background(); } void post (Runnable r) { r.run(); } }
   static class RecyclerView { static final int SCROLL_STATE_IDLE = 0, SCROLL_STATE_DRAGGING = 1, SCROLL_STATE_SETTLING = 2; }
   static class MessagesRecyclerView extends RecyclerView { void setIsScrolling (boolean scrolling) { } }
   /* FORUMS */
@@ -194,7 +207,7 @@ public class Harness {
     Destroyable pinnedMessages;
     MessagesManager (Tdlib tdlib) { this.tdlib = tdlib; }
     Controller controller () { return controller; } Adapter getAdapter () { return adapter; }
-    boolean isFocused () { return focused; } int getUserScrollActionsCount () { return userScrollActionsCount; }
+    boolean isFocused () { return focused; } boolean isScrolling () { return isScrolling; } int getUserScrollActionsCount () { return userScrollActionsCount; }
     void onNetworkRequestSent () { networkSent++; } void onUnreadAnchorUnavailable () { unavailable++; }
     boolean inSpecialMode () { return false; } boolean hasReturnMessage () { return false; }
     void highlightMessage (MessageId id, int mode, long[] returnTo, boolean smooth) { }
@@ -202,7 +215,8 @@ public class Harness {
     void scrollToBottom (boolean smooth) { bottomScrolls++; }
     void scrollToPositionWithOffsetImpl (int position, int offset) { }
     void rememberHistoryPreview () { } void clearMessageLinkTarget () { } void saveScrollPosition () { }
-    void viewMessages (boolean byScroll) { } void checkSponsoredMessages () { } void scheduleMessageLinkTarget () { }
+    int filterReloads; void refreshMessageFilter () { filterReloads++; if (adapter.rows.isEmpty()) loader.loadFromStart(new MessageId(100, 0)); else loader.reloadForFilter(new MessageId(100, adapter.rows.get(0).id)); }
+    void viewMessages (boolean byScroll) { if (focused && !adapter.rows.isEmpty()) loader.loadMore(true); } void checkSponsoredMessages () { } void scheduleMessageLinkTarget () { }
     void resetScroll () { } void unsubscribeFromUpdates () { } void resetSponsoredContext () { } void clearHeaderMessage () { }
     // RecyclerView.OnScrollListener of the constructor, with its production body.
     final class Listener { /* SCROLL_LISTENER */ }
@@ -234,10 +248,10 @@ public class Harness {
     boolean canLoadTop, canLoadBottom, isLoading, historyPreviewShown, historyPublished, historyPreviewAttempted;
     boolean retainingHistory, retainedCanLoadTop, retainedCanLoadBottom; int retainedScrollActions;
     boolean unreadNavigationPending, resolvedUnreadTarget, unreadNavigationStopped, unreadAnchorUnavailable;
-    boolean unreadPreviousCanLoadTop, unreadPreviousCanLoadBottom, resumeUnreadOnFocus;
+    boolean unreadPreviousCanLoadTop, unreadPreviousCanLoadBottom, resumeUnreadOnFocus, resumesWithStored;
     boolean foundUnreadAtLeastOnce, loadingSupportsFilteredContinuation, loadingLocal, loadingAllowMoreTop, loadingAllowMoreBottom;
     int loadingMode, unreadNavigationScrollActions, scrollHighlightMode, knownTotalMessageCount, specialMode, mergeMode;
-    long contextId = 1, unreadNavigationBoundary;
+    long contextId = 1, unreadNavigationBoundary; int lastOffset, lastLimit;
     Client.ResultHandler lastHandler; Object mergeChunk; VisibleUnreadAnchor visibleUnreadAnchor, pausedUnreadSearch;
     /* MAX_WAIT */ TdApi.MessageTopic topicId; ThreadInfo messageThread; MessageId resumeTarget; int resumeHighlightMode, initialLoadFailures; Sponsored sponsoredResultHandler;
     int historyPreviewFailures; @Nullable Runnable historyPreviewRetry; long historyPreviewRetryContext; final Map<String, Long> historyPreviewAllowedAt = new java.util.concurrent.ConcurrentHashMap<>(); boolean historyPreviewToEnd;
@@ -246,22 +260,34 @@ public class Harness {
     MoexShadowUnreadManager.HiddenUsersCallback hiddenUsersCallback; Runnable retryHiddenUsersLoad;
     HiddenStretch hiddenInitial = new HiddenStretch(), hiddenAbove = new HiddenStretch(), hiddenBelow = new HiddenStretch();
     static final int FILTERED_PAGE_CHUNK_SIZE = 100, FILTERED_PAGE_BOTTOM_OFFSET = -99, FILTERED_PAGE_MAX_CONTINUATIONS = 10;
-    static final long FILTERED_PAGE_CONTINUATION_DELAY_MS = 500L;
+    static final long FILTERED_PAGE_CONTINUATION_DELAY_MS = 500L, FILTERED_PAGE_MAX_CONTINUATION_DELAY_MS = 5000L;
+    final Map<String, Set<String>> refusedPages = new java.util.concurrent.ConcurrentHashMap<>(); boolean filterReloadPending, skippedUnread; int filterReloadScrollActions; String refusedMorePage; volatile boolean isPageWaiting; boolean listCanLoadTop, listCanLoadBottom; final Map<Long, TdApi.Message> replacedMessages = new HashMap<>(); long missedMessageId; final Set<Long> deletedMessageIds = new HashSet<>();
+    boolean nothingRefused () { return refusedPages.values().stream().allMatch(Set::isEmpty); }
+    /** What the production handler does first with a page: this one ends at that message. */
+    void arrived (long id) { notePageStored(new TdApi.Messages(id), historyKey(), isLoadingAbove(), lastFromMessageId); }
     static long filteredPageContinuationDelay (int count) { return 500L; }
     /** The production step after a page without a visible message. */
     void hiddenPage (long id) {
-      final long currentContextId = contextId; lastHandler = null;
-      TdApi.Message continuationRawMessage = new TdApi.Message(); continuationRawMessage.id = id;
+      final long currentContextId = contextId; lastHandler = null; arrived(id);
+      TdApi.Message continuationRawMessage = new TdApi.Message(), newestRawMessage = continuationRawMessage; continuationRawMessage.id = id;
       boolean continueTowardBottom = loadingMode == MODE_MORE_BOTTOM, canContinueFilteredPage = true; long previousRawCursor = 0;
       /* HIDDEN_PAGE */
     }
     /** The production condition: a page around the saved position without a visible message. */
     boolean onlyHiddenBefore (int mode, boolean continuationSupported, boolean unreadNavigationResult, int totalCount, int filteredMessageCount) {
+      final MessageId pageTarget = scrollMessageId;
       loadingMode = mode;
       /* ONLY_HIDDEN_BEFORE */
       return onlyHiddenBefore;
     }
+    /** The production step after a stored page without a visible message. */
+    void emptyLocalPage () {
+      check(loadingLocal && isLoading, "a stored page was asked for"); List<Object> items = List.of(); lastHandler = null;
+      /* EMPTY_LOCAL_PAGE */
+      throw new AssertionError("nothing follows");
+    }
     final java.util.concurrent.atomic.AtomicLong filteredEndMessageId = new java.util.concurrent.atomic.AtomicLong();
+    final java.util.Queue<Object> hiddenMentions = new java.util.ArrayDeque<>();
     final TreeMap<Long, TdApi.Message> unreadAnchorMessages = new TreeMap<>();
     MessagesLoader (MessagesManager manager) { this.manager = manager; this.tdlib = manager.tdlib; manager.loader = this; }
     long getChatId () { return 100; }
@@ -276,7 +302,7 @@ public class Harness {
     void load (MessageId from, int offset, int limit, int mode, boolean onlyLocal, boolean top, boolean bottom) {
       synchronized (lock) {
         if (isLoading) return;
-        isLoading = true; loadingMode = mode;
+        isLoading = true; loadingMode = mode; lastFromMessageId = from; loadingLocal = onlyLocal; lastOffset = offset; lastLimit = limit;
         lastHandler = object -> { };
         requests.add(new Request(from, offset, limit, mode, scrollHighlightMode, contextId, onlyLocal));
       }
@@ -286,10 +312,11 @@ public class Harness {
     // An error as the production handler takes it: the wait first (see test_wait_of_a_dropped_request).
     void fail (TdApi.Error error) { fail(contextId, handler(), error, historyKey()); }
     void fail (long context, Client.ResultHandler handler, TdApi.Error error, String historyKey) {
-      noteServerWait(error, historyKey); onHistoryError(context, handler, error); flushUi();
+      noteServerWait(error, historyKey, isLoadingAbove(), lastFromMessageId); onHistoryError(context, handler, error); flushUi();
     }
     // Applies the existing publication step of processMessages for a successful page.
     void publish () {
+      final long from = lastFromMessageId.getMessageId(); arrived(from == 0 ? 1 : isLoadingAbove() ? from - 1 : from + 1);
       publishedToEnd = historyPreviewShown && historyPreviewToEnd;
       historyPublished = true; historyPreviewShown = false; historyPreviewToEnd = false;
       lastHandler = null; isLoading = false; canLoadTop = true;
@@ -591,8 +618,10 @@ public class Harness {
     check(loader.resumeUnreadOnFocus && loader.requests.size() == 1, "a covered empty chat looks for it again later");
     manager.adapter.rows.add(new TGMessage(90)); int sent = loader.requests.size();
     loader.resumeUnreadNavigation();
-    check(loader.requests.size() == sent && !loader.resumeUnreadOnFocus, "rows that came meanwhile aren't loaded over");
-    loader.resumeUnreadOnFocus = true; manager.adapter.rows.clear(); loader.resumeUnreadNavigation();
+    check(loader.requests.size() == sent + 1 && loader.last().mode == MessagesLoader.MODE_MORE_TOP && loader.last().from.getMessageId() == 90 && !loader.resumeUnreadOnFocus,
+      "rows that came meanwhile aren't loaded over, what is before them is loaded");
+    loader = openedSnapshot(); loader.historyPreviewShown = false; loader.manager.adapter.rows.clear(); loader.manager.focused = false; loader.cancelUnreadNavigation(); flushUi();
+    sent = loader.requests.size(); loader.resumeUnreadNavigation();
     check(loader.requests.size() == sent + 1 && loader.last().from.getMessageId() == 50 && loader.unreadNavigationPending, "without rows it starts over");
   }
 
@@ -615,6 +644,7 @@ public class Harness {
     if (hiddenUpTo != 0) {
       loader.visibleUnreadAnchor.setNothingShown(true, false);
       check(loader.visibleUnreadAnchor.acceptPage(new long[] {hiddenUpTo, 51}, new boolean[2], 100000) == VisibleUnreadAnchor.Result.CONTINUE, "a page of hidden messages");
+      loader.lastFromMessageId = new MessageId(100, hiddenUpTo); // the page asked for since
     }
     return loader;
   }
@@ -630,6 +660,7 @@ public class Harness {
     // The hidden users changed meanwhile: what was skipped may be visible.
     manager.blur(); while (runTimer()) { }
     int sent = loader.requests.size(); loader.resumeHiddenUsersLoad(); flushUi();
+    check(loader.requests.size() == sent, "not while the chat is covered"); manager.focus(); flushUi();
     check(loader.requests.size() == sent + 1 && loader.last().from.getMessageId() == 50 && loader.visibleUnreadAnchor.pages() == 0, "else it starts over");
     loader = searching(900); loader.manager.blur(); flushUi(); loader.reuse();
     check(loader.pausedUnreadSearch == null, "another chat doesn't get it");
@@ -680,6 +711,7 @@ public class Harness {
       check(loader.requests.size() == 1, "leaving and returning asks for nothing within the server's wait");
       if (wait > 15) {
         loader.resumeHiddenUsersLoad(); flushUi();
+        if (kind == 0) { check(loader.requests.size() == 2 && loader.last().from.getMessageId() == 50 && loader.unreadNavigationPending && pending() == 0, "a chat starts over in what is stored"); continue; }
         check(loader.requests.size() == 1 && loader.resumeUnreadOnFocus, "nor does a change of the hidden users");
       }
       while (loader.requests.size() == 1 && runTimer()) { }
@@ -727,21 +759,235 @@ public class Harness {
     }
   }
 
-  /** The first page of a topic without a stored row fails: at its end or at a saved position. */
+  /** The first page fails, and nothing is stored: at the end or at a saved position. */
   static void failedFirstPage () {
     for (long at : new long[] {0, 70}) for (int kind = 0; kind < 3; kind++) {
       MessagesLoader loader = searching(0, kind);
       if (at == 0) loader.loadFromStart(new MessageId(100, 0)); else loader.loadFromMessage(new MessageId(100, at), MessagesManager.HIGHLIGHT_MODE_POSITION_RESTORE, true);
       int sent = loader.requests.size();
       for (long delay : new long[] {2000, 4000, 8000, 16000, 32000, 32000}) {
-        loader.fail(new TdApi.Error(500, "x")); check(errorsShown == 1 || kind == 0, "the error is shown once");
-        if (kind == 0) { check(pending() == 0, "a chat has shown what is stored"); break; }
+        loader.fail(new TdApi.Error(500, "x")); check(errorsShown == 1, "the error is shown once");
         check(pending() == 1 && nextDelay() == delay, "asked for again, " + nextDelay());
-        check(loader.canLoadTop && loader.canLoadBottom, "a new message doesn't become the only row meanwhile"); runTimer();
+        check(loader.canLoadTop && loader.canLoadBottom == (kind != 0 || at != 0), "a new message doesn't become the only row meanwhile"); runTimer();
         check(loader.requests.size() == ++sent && loader.last().from.getMessageId() == at && loader.last().highlight == (at == 0 ? 0 : MessagesManager.HIGHLIGHT_MODE_POSITION_RESTORE), "at the same place");
       }
       loader.fail(new TdApi.Error(400, "TOPIC_DELETED")); check(pending() == 0, "a refusal ends it");
+      check(kind == 0 && at != 0 || !loader.canLoadBottom, "new messages are shown then");
     }
+  }
+
+  /** A message arrives while the end of a chat is on its way: it becomes a row, and then the request fails. */
+  static void messageBeforeFirstPage () {
+    for (int kind = 0; kind < 3; kind++) for (int wait : new int[] {0, 120}) {
+      MessagesLoader loader = searching(0, kind); loader.loadFromStart(new MessageId(100, 0)); int sent = loader.requests.size();
+      check(!loader.canLoadBottom, "at the end"); loader.manager.adapter.rows.add(new TGMessage(950));
+      long until = SystemClock.now + wait * 1000L; loader.fail(wait > 0 ? flood(wait) : new TdApi.Error(500, "x"));
+      check(!loader.canLoadBottom && loader.canLoadTop, "the next message is shown as well");
+      check(pending() == 1 && loader.requests.size() == sent, "the messages before it are asked for later");
+      loader.manager.blur(); flushUi(); check(pending() == 0, "not while the page is covered"); loader.manager.focus(); runDue();
+      if (wait > 0 && kind == 0) {
+        // In a chat something may be stored before that message. It is asked for once.
+        check(loader.requests.size() == ++sent && loader.last().from.getMessageId() == 950, "what is stored before it");
+        until = SystemClock.now + wait * 1000L; loader.fail(flood(wait)); check(errorsShown == 1, "the error is shown once"); loader.manager.blur(); flushUi(); loader.manager.focus(); runDue();
+      }
+      if (wait > 0) check(loader.requests.size() == sent, "nor within the server's wait");
+      while (loader.requests.size() == sent && runTimer()) { }
+      check(SystemClock.now >= until && loader.requests.size() == sent + 1 && loader.last().mode == MessagesLoader.MODE_MORE_TOP && loader.last().from.getMessageId() == 950,
+        "then what is before it is loaded");
+      while (runTimer()) { } check(loader.requests.size() == sent + 1, "once");
+      // It fails as well, more than once: still nothing else would load what is before that message.
+      for (int again = 0; again < 3; again++) {
+        int before = loader.requests.size(), errors = errorsShown; loader.fail(new TdApi.Error(500, "x"));
+        check(pending() == 1 && loader.requests.size() == before, "a page before it that failed is asked for later");
+        while (loader.requests.size() == before && runTimer()) { }
+        check(loader.requests.size() == before + 1 && loader.last().mode == MessagesLoader.MODE_MORE_TOP && loader.last().from.getMessageId() == 950, "and comes from where it was left");
+        check(errorsShown == errors, "without an error each time");
+      }
+    }
+  }
+
+  /** The server asks to wait while pages of hidden messages are skipped: the next one is asked for after it. */
+  static void hiddenPagesWithinServerWait () {
+    for (int kind = 0; kind < 3; kind++) {
+      MessagesLoader loader = searching(0, kind); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); looper.clear();
+      loader.manager.adapter.rows.add(new TGMessage(900)); loader.canLoadTop = true;
+      check(loader.loadMore(true), "above"); loader.hiddenPage(800); int sent = loader.requests.size();
+      long until = SystemClock.now + 60_000; loader.historyPreviewAllowedAt.put(loader.historyKey(), until);
+      if (kind == 0) { runTimer(); check(loader.requests.size() == sent + 1, "a chat goes on in what is stored"); continue; }
+      while (loader.requests.size() == sent && runTimer()) { }
+      check(SystemClock.now >= until && loader.requests.size() == sent + 1 && loader.last().from.getMessageId() == 800, "a hidden page is skipped after the server's wait");
+    }
+  }
+
+  /** Scrolling near an end of the list within the server's wait. */
+  static void scrollWithinServerWait () {
+    for (int kind = 0; kind < 3; kind++) {
+      MessagesLoader loader = searching(0, kind); loader.loadFromStart(new MessageId(100, 0)); loader.publish();
+      loader.manager.adapter.rows.add(new TGMessage(900)); int sent = loader.requests.size(); long until = SystemClock.now + 300_000;
+      check(loader.loadMore(true) && loader.requests.size() == ++sent, "asked for"); loader.fail(flood(300)); check(errorsShown == 1, "refused");
+      for (int i = 0; i < 5; i++) { check(!loader.loadMore(true) && !loader.loadMore(false), "not asked for again"); SystemClock.now += 1000; }
+      check(loader.requests.size() == sent && errorsShown == 1 && pending() == 1, "no request and no error for each scroll, one timer");
+      while (loader.requests.size() == sent && runTimer()) { }
+      check(SystemClock.now >= until && loader.requests.size() == sent + 1 && loader.last().mode == MessagesLoader.MODE_MORE_TOP, "loaded after it");
+    }
+    // A wait from another place of a chat, e.g. after a jump to an old message: what is stored needs no server.
+    for (int kind = 0; kind < 3; kind++) {
+      MessagesLoader loader = searching(0, kind); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); looper.clear();
+      loader.manager.adapter.rows.add(new TGMessage(900)); loader.noteServerWait(flood(300), loader.historyKey(), true, null); int sent = loader.requests.size();
+      check(loader.loadMore(true) == (kind == 0) && loader.requests.size() == sent + (kind == 0 ? 1 : 0), "a chat goes on in what is stored, a topic can't");
+      if (kind != 0) continue;
+      loader.publish(); loader.manager.adapter.rows.add(new TGMessage(800)); check(loader.loadMore(true), "further up"); loader.fail(flood(300));
+      check(!loader.loadMore(true) && errorsShown == 1, "until a page isn't stored"); loader.manager.adapter.rows.add(new TGMessage(700)); check(loader.loadMore(true), "another place");
+      // Both ends of a short list are near: asked for by turns, each refused page would be forgotten for the other one.
+      loader.fail(flood(300)); loader.canLoadBottom = true; int before = loader.requests.size(); errorsShown = 0;
+      for (int i = 0; i < 20; i++) { for (int end = 0; end < 2; end++) if (loader.loadMore(end == 0)) loader.fail(flood(300)); SystemClock.now += 1000; }
+      check(loader.requests.size() == before + 1 && errorsShown == 1, "each end asked for once within the wait, " + (loader.requests.size() - before));
+    }
+    // The refused page came after the wait, so it is stored; the same rows again, and the other end is refused.
+    for (boolean top : new boolean[] {true, false}) {
+      MessagesLoader loader = searching(0, 0); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); looper.clear();
+      loader.manager.adapter.rows.add(new TGMessage(900)); loader.canLoadBottom = true;
+      check(loader.loadMore(top), "asked for"); loader.fail(flood(10)); check(!loader.loadMore(top), "refused"); SystemClock.now += 11_000; looper.clear(); loader.historyPreviewRetry = null;
+      check(loader.loadMore(top), "asked for after the wait"); loader.publish(); loader.canLoadBottom = true;
+      check(loader.loadMore(!top), "the other end"); loader.fail(flood(300)); check(!loader.loadMore(!top), "is refused"); check(loader.loadMore(top), "a page that came is stored: it needs no server");
+    }
+    // Refused, and the wait ended while the chat was closed; then another wait, for another page.
+    MessagesLoader loader = searching(0, 0); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); looper.clear(); loader.manager.adapter.rows.add(new TGMessage(900));
+    check(loader.loadMore(true), "asked for"); loader.fail(flood(10)); SystemClock.now += 11_000; looper.clear(); loader.historyPreviewRetry = null;
+    loader.manager.adapter.rows.add(new TGMessage(800)); check(loader.loadMore(true), "another page"); loader.fail(flood(300)); check(!loader.loadMore(true), "is refused");
+    loader.manager.adapter.rows.remove(1); check(loader.loadMore(true), "a page refused before that wait, maybe stored since, is asked for");
+  }
+
+  /** The server refuses the pages of a topic for good, but a new message arrived. */
+  static void refusedPages () {
+    for (int kind = 0; kind < 3; kind++) {
+      MessagesLoader loader = searching(0, kind); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); loader.manager.adapter.rows.add(new TGMessage(900));
+      check(loader.loadMore(true), "above"); int sent = loader.requests.size(); loader.fail(new TdApi.Error(400, "TOPIC_DELETED"));
+      for (int i = 0; i < 4 && loader.loadMore(true); i++) loader.fail(new TdApi.Error(400, "TOPIC_DELETED"));
+      check((loader.requests.size() == sent && errorsShown == 1) == (kind != 0), "a topic is asked for once, not for each scroll");
+    }
+  }
+
+  /** A chat opened again within the server's wait: what was refused isn't asked for, whatever leads to it. */
+  static void openedAgainWithinServerWait () {
+    // The page above the few stored messages at its end; or one further up, above a hidden page.
+    for (int hidden : new int[] {0, 1, 3}) {
+      final long refused = hidden == 0 ? 900 : 800 - hidden;
+      MessagesLoader loader = searching(0); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); loader.manager.adapter.rows.add(new TGMessage(900));
+      check(loader.loadMore(true), "above"); for (int i = 1; i <= hidden; i++) { loader.hiddenPage(800 - i); runTimer(); } check(loader.last().from.getMessageId() == refused, "further up");
+      long until = SystemClock.now + 300_000; loader.fail(flood(300)); check(errorsShown == 1, "refused");
+      for (int i = 0; i < 3; i++) {
+        loader.reuse(); loader.manager.adapter.rows.clear(); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); loader.manager.adapter.rows.add(new TGMessage(900));
+        check(loader.loadMore(true, 10, true), "what is stored above"); int sent = loader.requests.size(); loader.emptyLocalPage();
+        for (int page = 1; page <= hidden; page++) {
+          check(loader.requests.size() == ++sent && !loader.last().onlyLocal && loader.last().limit == (page == 1 ? 10 : 100), "stored as well"); loader.hiddenPage(800 - page); SystemClock.now += 1000; runDue();
+        }
+        SystemClock.now += 5000; runDue(); check(loader.requests.size() == sent && errorsShown == 1, "a refused page is asked for each time the chat opens");
+        check(!loader.isLoading, "nothing is on its way");
+      }
+      int sent = loader.requests.size(); while (loader.requests.size() == sent && runTimer()) { }
+      check(SystemClock.now >= until && loader.requests.size() == sent + 1 && loader.last().from.getMessageId() == refused && !loader.last().onlyLocal, "after the wait it is, by itself");
+      loader.publish(); check(loader.nothingRefused(), "and then it is stored");
+    }
+    // Shown pages before the refused one; and at the other end, after a saved position, a hidden one.
+    for (int i = 0; i < 2; i++) {
+      MessagesLoader loader = searching(0); int sent = 0;
+      for (int open = 0; open < 3; open++) {
+        loader.reuse(); looper.clear(); loader.manager.adapter.rows.clear(); loader.loadFromMessage(new MessageId(100, 900), MessagesManager.HIGHLIGHT_MODE_POSITION_RESTORE, true); loader.publish();
+        loader.manager.adapter.rows.add(new TGMessage(900)); loader.canLoadBottom = true; check(loader.loadMore(i == 0), "stored next to it");
+        if (i == 0) { loader.publish(); loader.manager.adapter.rows.add(new TGMessage(800)); } else loader.hiddenPage(1000);
+        sent = loader.requests.size(); if (i == 0) { check(loader.loadMore(true) == (open == 0), "a refused page is asked for each time the chat opens"); } else { SystemClock.now += 1000; runDue(); check(loader.isLoading == (open == 0), "a refused page below is asked for each time the chat opens"); }
+        if (open == 0) { check(loader.last().from.getMessageId() == (i == 0 ? 800 : 1000), "the next one"); loader.fail(flood(300)); } else check(loader.requests.size() == sent, "nothing is asked for");
+      }
+      while (loader.requests.size() == sent && runTimer()) { }
+      check(loader.last().from.getMessageId() == (i == 0 ? 800 : 1000) && loader.requests.size() == sent + 1, "after the wait it is");
+    }
+    // The same of the search for the first unread message.
+    {
+      MessagesLoader loader = searching(0); int sent = 0; long until = 0;
+      for (int open = 0; open < 3; open++) {
+        if (open > 0) { loader.reuse(); loader.loadFromMessage(new MessageId(100, 50), MessagesManager.HIGHLIGHT_MODE_UNREAD, true); }
+        loader.visibleUnreadAnchor.setNothingShown(true, false); loader.visibleUnreadAnchor.acceptPage(new long[] {900, 51}, new boolean[2], 100000); loader.lastHandler = null; loader.arrived(900);
+        loader.continueUnreadSearch(loader.visibleUnreadAnchor, loader.contextId, loader.loadingMode, 0); sent = loader.requests.size(); runDue();
+        if (open == 0) { check(loader.requests.size() == ++sent && loader.last().from.getMessageId() == 900, "goes on"); until = SystemClock.now + 300_000; loader.fail(flood(300)); }
+        else { SystemClock.now += 5000; runDue(); check(loader.requests.size() == sent && errorsShown == 1 && loader.unreadNavigationPending, "a refused page of the search is asked for each time the chat opens"); }
+      }
+      check(looper.stream().allMatch(d -> d.due - SystemClock.now <= 5000), "a closed chat is let go soon");
+      while (loader.requests.size() == sent && runTimer()) { }
+      check(SystemClock.now >= until && loader.requests.size() == sent + 1 && loader.last().from.getMessageId() == 900, "after the wait it is"); loader.publish(); check(loader.nothingRefused(), "stored now");
+    }
+    // The oldest stored message, above which the page was refused: the chat is opened right there, or jumps there.
+    for (boolean force : new boolean[] {true, false}) {
+      MessagesLoader loader = searching(0); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); loader.manager.adapter.rows.add(new TGMessage(900)); check(loader.loadMore(true), "above"); loader.fail(flood(300));
+      loader.loadFromMessage(new MessageId(100, 900), MessagesManager.HIGHLIGHT_MODE_POSITION_RESTORE, force); loader.arrived(900); loader.lastHandler = null; loader.isLoading = false; loader.canLoadTop = true;
+      check(!loader.loadMore(true), "the messages next to it came, not the refused ones above");
+    }
+    // Several places refused within one wait: none of them forgets another one.
+    {
+      MessagesLoader loader = searching(0); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); loader.manager.adapter.rows.add(new TGMessage(900)); check(loader.loadMore(true), "above"); loader.fail(flood(300));
+      for (int i = 0; i < 3; i++) { loader.loadFromMessage(new MessageId(100, 300 + i), MessagesManager.HIGHLIGHT_MODE_NORMAL, false); loader.fail(flood(300)); check(!loader.loadMore(true), "a refused jump changes nothing about the page above"); }
+    }
+    // A forum's topic in the same loader: its pages say nothing about those of all messages, and the other way round.
+    {
+      MessagesLoader loader = searching(0); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); loader.manager.adapter.rows.add(new TGMessage(900)); check(loader.loadMore(true), "above"); loader.fail(flood(300));
+      loader.reuse(); loader.topicId = new TdApi.MessageTopicForum(); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); check(loader.loadMore(true), "the topic isn't refused"); loader.publish();
+      loader.reuse(); loader.topicId = null; loader.loadFromStart(new MessageId(100, 0)); loader.publish(); check(!loader.loadMore(true), "a page of a topic changes nothing about the chat's refused one");
+      loader = searching(0, 1); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); loader.manager.adapter.rows.add(new TGMessage(900)); check(loader.loadMore(true), "above"); loader.fail(flood(300));
+      loader.reuse(); loader.topicId = null; loader.loadFromStart(new MessageId(100, 0)); loader.publish(); loader.noteServerWait(flood(300), loader.historyKey(), true, null); check(loader.loadMore(true), "a page refused in a topic is stored in the chat");
+    }
+    // Without a wait the server is asked at once.
+    MessagesLoader loader = searching(0); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); loader.manager.adapter.rows.add(new TGMessage(900)); loader.loadMore(true, 10, true); int sent = loader.requests.size(); loader.emptyLocalPage();
+    check(loader.requests.size() == sent + 1 && loader.last().from.getMessageId() == 900 && !loader.last().onlyLocal && loader.last().limit == 10, "no wait");
+    loader = searching(0); loader.loadFromStart(new MessageId(100, 0)); sent = loader.requests.size(); loader.emptyLocalPage();
+    check(loader.requests.size() == sent + 1 && loader.last().from.getMessageId() == 0 && !loader.last().onlyLocal, "nothing stored: its end is asked for");
+    // Refused at one end, while a page comes at the other one.
+    for (boolean above : new boolean[] {false, true}) {
+      loader = searching(0); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); loader.manager.adapter.rows.add(new TGMessage(900)); loader.canLoadBottom = true;
+      check(loader.loadMore(above), "one end"); loader.fail(flood(300)); check(!loader.loadMore(above), "refused"); check(loader.loadMore(!above), "the other end"); loader.publish(); loader.canLoadBottom = true;
+      check(!loader.loadMore(above), "a page at the other end changes nothing about a refused one");
+    }
+  }
+
+  /** All that is stored at the end of a chat, or up to its saved position, is hidden, and the page after it fails. */
+  static void onlyHiddenStored () {
+    for (long at : new long[] {0, 70}) for (int wait : new int[] {0, 300}) {
+      MessagesLoader loader = searching(0); MessagesManager manager = loader.manager; int errors = 0;
+      if (at == 0) loader.loadFromStart(new MessageId(100, 0)); else loader.loadFromMessage(new MessageId(100, at), MessagesManager.HIGHLIGHT_MODE_POSITION_RESTORE, true);
+      for (int i = 0; i < 3; i++) {
+        loader.hiddenPage(60); runTimer(); check(loader.last().from.getMessageId() == 60 && loader.isLoading, "goes on above it"); int sent = loader.requests.size(); long until = SystemClock.now + wait * 1000L;
+        loader.fail(wait == 0 ? new TdApi.Error(500, "x") : flood(wait)); check(errorsShown == 1, "the error is shown once"); check(pending() == 1 && (wait != 0 || nextDelay() == 2000L << i), "a chat of hidden messages stays empty for good");
+        check(loader.canLoadTop && loader.canLoadBottom == (at != 0), "a new message is shown at the end");
+        if (i == 1) { manager.blur(); flushUi(); check(pending() == 0, "not while it is covered"); manager.focus(); runDue(); }
+        while (loader.requests.size() == sent && runTimer()) { }
+        check(SystemClock.now >= until && loader.requests.size() == sent + 1 && loader.last().from.getMessageId() == at && (at != 0 || loader.last().onlyLocal), "asked for again from the start");
+      }
+      loader.publish(); check(loader.initialLoadFailures == 0 || !loader.resumeUnreadOnFocus, "and then it is there");
+      // Opened again within the wait.
+      if (wait == 0 || at != 0) continue;
+      loader.hiddenPage(60); loader = searching(0); loader.loadFromStart(new MessageId(100, 0)); loader.hiddenPage(60); runTimer(); long until = SystemClock.now + 300_000; loader.fail(flood(300)); loader.reuse(); loader.loadFromStart(new MessageId(100, 0));
+      loader.hiddenPage(60); int sent = loader.requests.size(); while (loader.requests.size() == sent && runTimer()) { }
+      check(SystemClock.now >= until && loader.last().from.getMessageId() == 60 && errorsShown == 1, "a refused page is asked for when the chat opens again");
+      loader.publish(); check(loader.nothingRefused(), "stored now");
+    }
+    // Other users are hidden now: what is stored may be visible, and needs no server. Unless nothing is stored.
+    for (long at : new long[] {0, 70}) for (boolean covered : new boolean[] {false, true}) for (boolean stored : new boolean[] {true, false}) {
+      MessagesLoader loader = searching(0); if (at == 0) loader.loadFromStart(new MessageId(100, 0)); else loader.loadFromMessage(new MessageId(100, at), MessagesManager.HIGHLIGHT_MODE_POSITION_RESTORE, true);
+      if (stored) { loader.hiddenPage(60); runTimer(); } long until = SystemClock.now + 300_000; loader.fail(flood(300)); int sent = loader.requests.size();
+      if (covered) { loader.manager.blur(); flushUi(); } check(loader.resumeHiddenUsersLoad(), "handled"); runDue();
+      if (covered) { check(loader.requests.size() == sent, "not while it is covered"); loader.manager.focus(); runDue(); }
+      check(loader.requests.size() == sent + (stored ? 1 : 0), stored ? "what is stored is shown at once" : "a refused first page isn't asked for again");
+      while (loader.requests.size() == sent && runTimer()) { }
+      check(stored || SystemClock.now >= until, "only after the wait"); check(loader.requests.size() == sent + 1 && loader.last().from.getMessageId() == at, "from the start");
+      check(!loader.resumesWithStored, "once");
+      if (stored) { loader.hiddenPage(60); SystemClock.now += 5000; runDue(); check(loader.requests.size() == sent + 1 && errorsShown == 1, "still hidden: the refused page waits"); }
+    }
+    // A message that comes meanwhile is shown, and what is before it comes after the wait.
+    MessagesLoader loader = searching(0); loader.loadFromStart(new MessageId(100, 0)); loader.hiddenPage(60); runTimer(); loader.fail(flood(300)); loader.manager.adapter.rows.add(new TGMessage(950)); int sent = loader.requests.size();
+    while (loader.requests.size() == sent && runTimer()) { }
+    check(loader.last().from.getMessageId() == 950 && loader.last().mode == MessagesLoader.MODE_MORE_TOP, "goes on above the new message");
+    // Refused for good: as any chat, nothing more is asked for.
+    loader = searching(0); loader.loadFromStart(new MessageId(100, 0)); loader.hiddenPage(60); runTimer(); sent = loader.requests.size(); loader.fail(new TdApi.Error(400, "CHANNEL_PRIVATE")); while (runTimer()) { }
+    check(loader.requests.size() == sent && errorsShown == 1, "a refusal ends it");
   }
 
   /** Messages that arrive while an empty chat waits: they must not become its only rows. */
@@ -751,17 +997,21 @@ public class Harness {
       loader.fail(flood(10)); if (arrow) loader.manager.scrollToStart(false); else check(loader.restartInitialLoad(), "handled"); runDue();
       check(loader.requests.size() == 1 && loader.canLoadBottom && loader.canLoadTop, "the chat still isn't loaded: new messages come with the page");
     }
+    MessagesLoader paused = searching(900, 1); paused.canLoadTop = paused.canLoadBottom = false; paused.fail(flood(60));
+    check(paused.resumeUnreadOnFocus && paused.canLoadTop && paused.canLoadBottom, "nor while the search is paused");
     MessagesLoader loader = searching(900); loader.unreadPreviousCanLoadTop = loader.unreadPreviousCanLoadBottom = false; loader.manager.blur(); flushUi();
     check(loader.canLoadBottom && loader.canLoadTop, "also while it is covered");
-    loader = openedSnapshot(); loader.unreadPreviousCanLoadTop = true; loader.unreadPreviousCanLoadBottom = false; loader.cancelUnreadNavigation();
+    loader = openedSnapshot(); loader.unreadPreviousCanLoadTop = loader.unreadPreviousCanLoadBottom = false; loader.cancelUnreadNavigation();
+    check(loader.canLoadTop && loader.canLoadBottom, "nor the last one of a snapshot");
+    loader = openedSnapshot(); loader.historyPreviewShown = false; loader.unreadPreviousCanLoadTop = true; loader.unreadPreviousCanLoadBottom = false; loader.cancelUnreadNavigation();
     check(loader.canLoadTop && !loader.canLoadBottom, "shown rows keep what is known about their ends");
   }
 
   /** Two tabs of a forum wait on their own. */
   static void waitsOfTwoTabs () {
-    MessagesLoader loader = searching(900, 1); loader.fail(flood(100)); loader.noteServerWait(flood(20), "100_0");
+    MessagesLoader loader = searching(900, 1); loader.fail(flood(100)); loader.noteServerWait(flood(20), "100_0", true, null);
     check(loader.historyPreviewWaitMs() == 100000, "another tab's shorter wait doesn't replace this one"); loader.topicId = null;
-    check(loader.historyPreviewWaitMs() == 20000, "and has its own"); SystemClock.now += 30000; loader.noteServerWait(flood(5), "7_0");
+    check(loader.historyPreviewWaitMs() == 20000, "and has its own"); SystemClock.now += 30000; loader.noteServerWait(flood(5), "7_0", true, null);
     check(loader.historyPreviewWaitMs() == 0 && loader.historyPreviewAllowedAt.size() == 2, "ended ones are forgotten");
   }
 
@@ -787,6 +1037,15 @@ public class Harness {
     check(loader.requests.size() == 1, "the page isn't asked for within the wait");
     while (loader.requests.size() == 1 && runTimer()) { }
     check(loader.requests.size() == 2 && loader.last().from.getMessageId() == 50 && loader.visibleUnreadAnchor.pages() == 0, "then the search starts over");
+    // A chat has the messages before that page.
+    loader = searching(900); loader.fail(flood(10)); check(loader.restartInitialLoad(), "handled"); runDue();
+    check(loader.requests.size() == 2 && loader.last().from.getMessageId() == 50 && loader.visibleUnreadAnchor.pages() == 0, "a chat starts over at once");
+    loader = searching(0); loader.fail(flood(10)); check(loader.restartInitialLoad(), "handled"); runDue(); check(loader.requests.size() == 1, "unless its first page was refused");
+    while (loader.requests.size() == 1 && runTimer()) { } check(loader.requests.size() == 2 && loader.last().from.getMessageId() == 50, "which comes after the wait");
+    // Under another page.
+    loader = searching(900, 1); loader.fail(flood(60)); loader.manager.blur(); flushUi(); SystemClock.now += 100_000;
+    check(loader.resumeHiddenUsersLoad(), "handled"); runDue(); check(loader.requests.size() == 1 && loader.resumeUnreadOnFocus, "a covered chat stays paused");
+    loader.manager.focus(); runDue(); check(loader.requests.size() == 2 && loader.last().from.getMessageId() == 50, "and starts over on focus");
     // A stored page came on the screen meanwhile.
     loader = searching(900, 1); MessagesManager manager = loader.manager; loader.fail(flood(10));
     for (long id = 90; id > 60; id -= 10) manager.adapter.rows.add(new TGMessage(id)); loader.historyPreviewShown = true;
@@ -892,10 +1151,16 @@ public class Harness {
       case "unread-wait-dropped": droppedWithServerWait(); waitsOfTwoTabs(); break;
       case "unread-wait-message": messageWhileWaiting(); break;
       case "first-page-failed": failedFirstPage(); break;
+      case "first-page-message": messageBeforeFirstPage(); break;
+      case "hidden-wait": hiddenPagesWithinServerWait(); break;
+      case "scroll-wait": scrollWithinServerWait(); break;
       case "unread-wait-changed": changedWithinServerWait(); break;
       case "unread-end": endWhileSearching(); break;
       case "filter-changed": changedBeforeFirstPage(); break;
       case "hidden-saved": hiddenSavedPosition(); break;
+      case "refused-pages": refusedPages(); break;
+      case "opened-again": openedAgainWithinServerWait(); break;
+      case "only-hidden": onlyHiddenStored(); break;
       default: throw new AssertionError(args[0]);
     }
     System.out.println("history snapshot recovery " + args[0] + ": " + checks + " checks passed");
@@ -916,6 +1181,7 @@ def sources(loader_text=None, manager_text=None):
             .replace("/* ANCHOR */", re.sub(r"package [^;]+;", "", ANCHOR.read_text(encoding="utf-8")).replace("public final class", "static final class"))
             .replace("/* ONLY_HIDDEN_BEFORE */", re.search(r"final boolean onlyHiddenBefore = .*?;", loader, re.S).group(0))
             .replace("/* HIDDEN_PAGE */", method(loader, "if (canContinueFilteredPage)"))
+            .replace("/* EMPTY_LOCAL_PAGE */", method(loader, "if (loadingLocal) {\n        if (items.isEmpty()) {"))
             .replace("/* FORUMS */", "static class XgramForums {\n" +
                      method(FORUMS.read_text(encoding="utf-8"), "public static long retryAfterMs (") +
                      method(FORUMS.read_text(encoding="utf-8"), "public static boolean isPermanentError (") + "\n}"))
@@ -1000,6 +1266,26 @@ class HistoryPreviewRecoveryTest(unittest.TestCase):
     def test_saved_position_among_hidden_messages(self):
         self.assert_passes("hidden-saved")
 
+    def test_pages_refused_for_good(self):
+        self.assert_passes("refused-pages")
+
+    def test_negative_wait_from_another_place(self):
+        self.negative("onlyLocal || !isNextPageOnServer(fromTop) ? 0", "onlyLocal ? 0", "scroll-wait", "a chat goes on in what is stored")
+
+    def test_negative_refused_page_asked_for_again(self):
+        self.negative(self.REFUSED, "", "scroll-wait", "not asked for again")
+
+    def test_negative_page_that_came_still_refused(self):
+        self.negative("      pages.remove(pageKey(fromTop, fromMessageId));\n", "", "opened-again", "and then it is stored")
+
+    def test_negative_one_refused_page_for_both_ends(self):
+        self.negative('return (fromTop ? "above " : "below ") + ', 'return ', "scroll-wait", "a page that came is stored")
+
+    REFUSED = "      refusedPages.computeIfAbsent(historyKey, key -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(pageKey(fromTop, fromMessageId));\n"
+
+    def test_negative_refused_in_an_earlier_wait(self):
+        self.negative("    refusedPages.keySet().retainAll(historyPreviewAllowedAt.keySet()); // may be asked for again since then\n", "", "scroll-wait", "refused before that wait, maybe stored since")
+
     def test_negative_drag_leaves_an_empty_chat(self):
         self.negative("      if (isUnreadSearchWithoutRows()) {", "      if (false) {", "unread-dragged",
                       "the search goes on")
@@ -1023,7 +1309,9 @@ class HistoryPreviewRecoveryTest(unittest.TestCase):
         self.assert_passes("unread-wait-dropped")
         handler = method(LOADER.read_text(encoding="utf-8"), "private Client.ResultHandler newHandler (")
         self.assertIn("askedHistoryKey = historyKey();", handler[:handler.index("onResult")])
-        self.assertLess(handler.index("noteServerWait((TdApi.Error) object, askedHistoryKey);"), handler.index("contextId != currentContextId"))
+        self.assertIn("askedAbove = isLoadingAbove();\n    final MessageId askedFrom = lastFromMessageId;", handler[:handler.index("onResult")])
+        self.assertLess(handler.index("noteServerWait((TdApi.Error) object, askedHistoryKey, askedAbove, askedFrom);"), handler.index("contextId != currentContextId"))
+        self.assertLess(handler.index("notePageStored((TdApi.Messages) object, askedHistoryKey, askedAbove, askedFrom);"), handler.index("contextId != currentContextId"))
 
     def test_hidden_users_change_within_the_server_wait(self):
         self.assert_passes("unread-wait-changed")
@@ -1038,19 +1326,19 @@ class HistoryPreviewRecoveryTest(unittest.TestCase):
         self.assert_passes("unread-wait-message")
 
     def test_negative_message_becomes_the_only_row(self):
-        self.negative("canLoadBottom = resumeUnreadOnFocus || unreadPreviousCanLoadBottom;", "canLoadBottom = unreadPreviousCanLoadBottom;", "unread-wait-message", "new messages come with the page")
+        self.negative("canLoadBottom = !isLoaded || unreadPreviousCanLoadBottom;", "canLoadBottom = unreadPreviousCanLoadBottom;", "unread-wait-message", "new messages come with the page")
 
     def test_negative_message_ends_the_retry_of_a_first_page(self):
-        self.negative("        canLoadTop = canLoadBottom = true; // new", "        // new", "first-page-failed", "doesn't become the only row")
+        self.negative("canLoadBottom = isServerHistory() || !scrollMessageId.isHistoryEnd();", "", "first-page-failed", "doesn't become the only row")
 
     def test_negative_failed_first_page_given_up(self):
-        self.negative("} else if (!unreadNavigationPending && isServerHistory() &&", "} else if (false &&", "first-page-failed", "asked for again")
+        self.negative("} else if (!unreadNavigationPending && specialMode ==", "} else if (false && specialMode ==", "first-page-failed", "asked for again")
 
     def test_negative_end_forgotten(self):
         self.negative("    resumeTarget = new MessageId(getChatId(), 0);\n", "", "unread-wait-end", "then its end is asked for")
 
     def test_negative_wait_of_another_tab(self):
-        self.negative("historyPreviewAllowedAt.get(historyKey());", "historyPreviewAllowedAt.values().stream().max(Long::compare).orElse(null);", "unread-wait-dropped", "doesn't hold up another tab")
+        self.negative("historyPreviewAllowedAt.get(historyKey());", "historyPreviewAllowedAt.values().stream().max(Long::compare).orElse(null);", "unread-wait-dropped", "and has its own")
 
     def test_negative_change_within_the_server_wait(self):
         self.negative("if (unreadNavigationPending && historyPreviewWaitMs() > 0) {", "if (false) {", "unread-wait-changed", "isn't asked for within the wait")
@@ -1071,10 +1359,10 @@ class HistoryPreviewRecoveryTest(unittest.TestCase):
         self.negative("if (manager.isFocused()) scheduleHistoryPreviewReload(currentContextId, retryDelay);", "", "unread-failed", "less and less often")
 
     def test_negative_failed_search_opens_the_end(self):
-        self.negative("        if (isPausedSearch) {\n", "        if (isPausedSearch) { loadFromStart(new MessageId(getChatId(), 0)); }\n        if (isPausedSearch) {\n", "unread-failed", "the error is shown once")
+        self.negative("      if (isPausedSearch) {\n", "      if (isPausedSearch) { loadFromStart(new MessageId(getChatId(), 0)); }\n      if (isPausedSearch) {\n", "unread-failed", "the error is shown once")
 
     def test_negative_return_within_the_server_wait(self):
-        self.negative("long wait = resumeUnread ? historyPreviewWaitMs() : 0;", "long wait = 0;", "unread-wait", "asks for nothing within the server's wait")
+        self.negative("long wait = isPaused && needsServer ? historyPreviewWaitMs() : 0;", "long wait = 0;", "unread-wait", "asks for nothing within the server's wait")
 
     def test_negative_server_wait_not_noted(self):
         self.negative("    historyPreviewAllowedAt.merge(historyKey, now + serverWait, Math::max);\n", "", "unread-wait", "asks for nothing within the server's wait")
@@ -1083,7 +1371,7 @@ class HistoryPreviewRecoveryTest(unittest.TestCase):
         self.negative(" &&\n          !XgramForums.isPermanentError(error)) {", ") {", "unread-refused", "shows its saved messages at once")
 
     def test_negative_refused_topic_asks_for_its_end(self):
-        self.negative("if (isUnreadSearch && isServerHistory()) {", "if (false) {", "unread-refused", "asks for nothing more")
+        self.negative("            (isUnreadSearch || initialLoad", "            false && (isUnreadSearch || initialLoad", "unread-refused", "asks for nothing more")
 
     def test_negative_paused_search_starts_over(self):
         self.negative("true, pausedUnreadSearch);", "true, null);", "unread-paused", "goes on where it was")
@@ -1101,8 +1389,103 @@ class HistoryPreviewRecoveryTest(unittest.TestCase):
                       "hidden-stretch", "the other direction loads meanwhile")
 
     def test_negative_initial_load_over_rows(self):
-        self.negative("resumeUnreadOnFocus && manager.getAdapter().getMessageCount() == 0;", "resumeUnreadOnFocus;", "unread-dropped",
+        self.negative("isPaused && manager.getAdapter().getMessageCount() == 0;", "isPaused;", "unread-dropped",
                       "rows that came meanwhile aren't loaded over")
+
+    def test_message_before_the_first_page_of_a_topic(self):
+        self.assert_passes("first-page-message")
+
+    def test_scrolling_asks_for_nothing_within_the_servers_wait(self):
+        self.assert_passes("scroll-wait")
+
+    def test_negative_message_before_the_first_page_ends_the_retries(self):
+        self.negative("(failedMode == MODE_INITIAL || failedMode == MODE_MORE_TOP) && !historyPublished && !historyPreviewShown)) {", "false)) {",
+                      "first-page-message", "the messages before it are asked for later")
+
+    def test_negative_failed_page_before_a_new_message_ends_the_retries(self):
+        self.negative("(failedMode == MODE_INITIAL || failedMode == MODE_MORE_TOP) && !historyPublished", "failedMode == MODE_INITIAL && !historyPublished",
+                      "first-page-message", "a page before it that failed is asked for later")
+
+    def test_hidden_pages_within_the_servers_wait(self):
+        self.assert_passes("hidden-wait")
+
+    HIDDEN_PAGE_WAIT = ("final long wait = isInitialPage ? initialPageWaitMs(continuationMode, fromTop, continuationMessageId) :\n"
+                        "            isPageOnServer(fromTop, continuationMessageId) ? historyPreviewWaitMs() : 0;")
+
+    def test_chat_opened_again_within_the_servers_wait(self):
+        self.assert_passes("opened-again")
+
+    def test_chat_with_only_hidden_messages_stored(self):
+        self.assert_passes("only-hidden")
+
+    def test_negative_refused_page_asked_for_by_each_opening(self):
+        self.negative("            loadMore(loadingMode == MODE_MORE_TOP, lastLimit, false); // unless the server refused it until later\n",
+                      "            load(lastFromMessageId, lastOffset, lastLimit, loadingMode, false, loadingAllowMoreTop, loadingAllowMoreBottom);\n",
+                      "opened-again", "a refused page is asked for each time the chat opens")
+
+    def test_negative_refused_page_after_a_hidden_one(self):
+        self.negative(self.HIDDEN_PAGE_WAIT, "final long wait = isServerHistory() ? historyPreviewWaitMs() : 0;",
+                      "opened-again", "a refused page is asked for each time the chat opens")
+
+    def test_negative_any_page_forgets_the_refused_one(self):
+        self.negative("if (fromTop ? fromMessageId.isHistoryEnd() || oldestId < fromMessageId.getMessageId() : newestId > fromMessageId.getMessageId()) {", "if (true) {",
+                      "opened-again", "the messages next to it came, not the refused ones above")
+
+    def test_negative_page_at_the_other_end_forgets_the_refused_one(self):
+        self.negative("return loadingMode == MODE_MORE_TOP || loadingMode != MODE_MORE_BOTTOM && !unreadNavigationPending;", "return loadingMode != MODE_MORE_TOP;", "scroll-wait", "not asked for again")
+
+    def test_negative_page_of_the_search_not_remembered(self):
+        self.negative(" || loadingMode != MODE_MORE_BOTTOM && !unreadNavigationPending;", " || loadingMode != MODE_MORE_BOTTOM;", "opened-again", "a refused page of the search is asked for each time the chat opens")
+
+    def test_negative_search_asks_for_a_refused_page(self):
+        self.negative("final long wait = initialPageWaitMs(mode, false, unreadSearchPage(navigation));", "final long wait = 0;", "opened-again",
+                      "a refused page of the search is asked for each time the chat opens")
+
+    def test_negative_hidden_page_below(self):
+        self.negative("final boolean fromTop = continuationMode != MODE_MORE_BOTTOM;", "final boolean fromTop = true;", "opened-again", "a refused page below is asked for each time the chat opens")
+
+    def test_negative_chat_waits_with_what_is_stored(self):
+        self.negative("target != null ? !resumesWithStored || isPageOnServer(true, target)", "target != null ? true", "only-hidden", "what is stored is shown at once")
+
+    def test_negative_refused_first_page_asked_for_again(self):
+        self.negative("target != null ? !resumesWithStored || isPageOnServer(true, target)", "target != null ? !resumesWithStored", "only-hidden", "a refused first page isn't asked for again")
+
+    def test_negative_changed_users_within_the_first_wait(self):
+        self.negative("isPageOnServer(false, pausedUnreadSearch != null ? unreadSearchPage(pausedUnreadSearch) : new MessageId(getChatId(), unreadNavigationBoundary))", "true", "unread-wait-changed", "a chat starts over at once")
+
+    def test_negative_only_hidden_messages_stay_an_empty_chat(self):
+        self.negative("} else if (!unreadNavigationPending && specialMode ==", "} else if (!unreadNavigationPending && isServerHistory() && specialMode ==", "only-hidden", "stays empty for good")
+
+    def test_negative_first_page_not_remembered_as_refused(self):
+        self.negative(self.REFUSED, "      if (loadingMode == MODE_MORE_TOP) " + self.REFUSED.strip() + "\n", "only-hidden", "a refused page is asked for when the chat opens again")
+
+    def test_negative_new_message_held_back(self):
+        self.negative("canLoadBottom = isServerHistory() || !scrollMessageId.isHistoryEnd();", "canLoadBottom = true;", "only-hidden", "a new message is shown at the end")
+
+    def test_negative_hidden_page_asked_for_within_the_servers_wait(self):
+        self.negative(self.HIDDEN_PAGE_WAIT, "final long wait = 0;",
+                      "hidden-wait", "a hidden page is skipped after the server's wait")
+
+    def test_negative_nothing_loads_what_is_before_a_new_message(self):
+        self.negative("if (!resumeHistoryPreview() && !retryFilterReload() && isPaused) loadMore(true);", "resumeHistoryPreview();",
+                      "first-page-message", "and comes from where it was left")
+
+    def test_negative_each_scroll_asks_within_the_servers_wait(self):
+        self.negative("final long wait = onlyLocal || !isNextPageOnServer(fromTop) ? 0 : historyPreviewWaitMs();", "final long wait = 0;",
+                      "scroll-wait", "not asked for again")
+
+    def test_negative_covered_chat_searches(self):
+        self.negative("if (manager.isFocused()) resumeUnreadNavigation(); // else focus does", "resumeUnreadNavigation();",
+                      "unread-wait-changed", "a covered chat stays paused")
+
+    def test_negative_paused_search_shows_a_new_message_alone(self):
+        self.negative("""        unreadAnchorMessages.clear();
+        canLoadTop = canLoadBottom = true; // new messages come with the page, not as the only row
+""", "        unreadAnchorMessages.clear();\n", "unread-wait-message", "nor while the search is paused")
+
+    def test_negative_refused_position_hides_new_messages(self):
+        self.negative("(isUnreadSearch || initialLoad && XgramForums.isPermanentError(error))", "isUnreadSearch",
+                      "first-page-failed", "new messages are shown then")
 
     def negative(self, old, new, scenario, message, target=LOADER):
         text = target.read_text(encoding="utf-8")
@@ -1172,7 +1555,7 @@ class HistoryPreviewRecoveryTest(unittest.TestCase):
                "    } else {\n"
                "      scrollToBottom(true);\n"
                "    }\n")
-        new = ("    if (loader.canLoadBottom()) {\n"
+        new = ("    if (!loader.isShowingHistoryPreview() && loader.canLoadBottom()) {\n"
                "      loadFromStart();\n"
                "    } else {\n"
                "      scrollToBottom(true);\n"

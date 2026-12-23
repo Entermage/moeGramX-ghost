@@ -203,6 +203,45 @@ int main() {
         for name in ("MessagesManager.cpp", "ForumTopicManager.cpp", "SavedMessagesManager.cpp"):
             self.assertNotIn("x_moex_ghost_read_allow_once", (self.native.parent / name).read_text())
 
+    def test_hidden_mention_is_read_under_ghost_mode_unless_someone_sees_it(self):
+        opened = block(self.native, "Status MessagesManager::open_message_content(")
+        only_mention = re.search(r"bool is_only_mention = (.*?);", opened, re.S).group(1)
+        self.assertRegex(opened, r"read_message_contents_on_server\(dialog_id, \{m->message_id\}, 0, Auto\(\), false,\s*is_only_mention\);")
+        query = (self.native.parent / "MessageQueryManager.h").read_text()
+        self.assertRegex(query, r"read_message_contents_on_server\([^;]*bool skip_log_event = false,\s*bool allow_in_ghost_mode = false\);")
+        result = self.compile_and_run("mention", '''
+#include <iostream>
+enum class MessageContentType{Text,Photo,VoiceNote,VideoNote,LiveLocation};struct Ttl{bool set;bool is_empty()const{return !set;}};struct Message{bool contains_unread_mention;Ttl ttl;};
+int main(){int allowed=0;for(bool mention:{false,true})for(bool ttl:{false,true})for(auto content_type:{MessageContentType::Text,MessageContentType::Photo,MessageContentType::VoiceNote,MessageContentType::VideoNote,MessageContentType::LiveLocation}){
+ Message message{mention,{ttl}};auto m=&message;bool result=__EXPRESSION__;bool expected=mention&&!ttl&&(content_type==MessageContentType::Text||content_type==MessageContentType::Photo);
+ if(result!=expected){std::cerr<<"played, destroyed or watched messages would show";return 1;}allowed+=result;}std::cout<<allowed;}
+'''.replace("__EXPRESSION__", only_mention))
+        self.assertEqual((result.returncode, result.stdout), (0, "2"), result.stderr)
+
+    def test_live_location_is_not_reported_under_ghost_mode(self):
+        # Its mention is read with the request that tells the sender it is watched, also when it is only seen.
+        view = block(self.native, "Status MessagesManager::view_messages(")
+        rule = re.search(r"(bool is_ghost_live_location =.*?;)\s*if \((.*?) &&\s*update_message_contains_unread_mention", view, re.S)
+        result = self.compile_and_run("live", '''
+#include <iostream>
+enum class MessageContentType{Text,VoiceNote,VideoNote,LiveLocation};static bool ghost;static bool is_moex_ghost_read_blocked(int,int){return ghost;}
+int main(){int td_=0,dialog_id=0;for(bool g:{false,true})for(bool need_read:{false,true})for(auto message_content_type:{MessageContentType::Text,MessageContentType::VoiceNote,MessageContentType::VideoNote,MessageContentType::LiveLocation}){ghost=g;
+ __RULE__ bool read=__CONDITION__;bool expected=need_read&&(message_content_type==MessageContentType::Text||message_content_type==MessageContentType::LiveLocation&&!g);if(read!=expected){std::cerr<<"wrong";return 1;}}}
+'''.replace("__RULE__", rule.group(1)).replace("__CONDITION__", rule.group(2)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_opened_live_location_keeps_its_mention_under_ghost_mode(self):
+        # Read here only, the server would never be told, not even after Ghost Mode is switched off.
+        opened = block(self.native, "Status MessagesManager::open_message_content(")
+        rule = re.search(r"(bool is_ghost_live_location =.*?;)\s*if \((!is_ghost_live_location) && read_message_content\(", opened, re.S)
+        result = self.compile_and_run("live_opened", '''
+#include <iostream>
+enum class MessageContentType{Text,VoiceNote,LiveLocation};static bool ghost;static bool is_moex_ghost_read_blocked(int,int){return ghost;}struct Message{bool contains_unread_mention;};
+int main(){int td_=0,dialog_id=0;for(bool g:{false,true})for(bool mention:{false,true})for(auto content_type:{MessageContentType::Text,MessageContentType::VoiceNote,MessageContentType::LiveLocation}){ghost=g;Message message{mention};auto m=&message;
+ __RULE__ bool read=__CONDITION__;if(read==(g&&mention&&content_type==MessageContentType::LiveLocation)){std::cerr<<"wrong";return 1;}}}
+'''.replace("__RULE__", rule.group(1)).replace("__CONDITION__", rule.group(2)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def compile_and_run(self, name, source):
         path = self.patched / (name + ".cpp")
         path.write_text(source)

@@ -471,7 +471,7 @@ index 58781b7..9b2bf29 100644
    static uint64 save_unpin_all_dialog_messages_on_server_log_event(DialogId dialog_id);
  
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
-index e9e5288..48af833 100644
+index e9e5288..b294cdd 100644
 --- a/td/telegram/MessagesManager.cpp
 +++ b/td/telegram/MessagesManager.cpp
 @@ -126,6 +126,7 @@
@@ -613,7 +613,20 @@ index e9e5288..48af833 100644
    bool need_update_view_count = is_dialog_history || source == MessageSource::HistoryPreview ||
                                  source == MessageSource::DialogList || source == MessageSource::NewsFeed ||
                                  source == MessageSource::Story || source == MessageSource::Other;
-@@ -16953,8 +17002,9 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -16875,8 +16924,11 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+         on_message_live_location_viewed(d, m);
+       }
+ 
++      // Reading the mention in a live location tells its sender that it is watched: in Ghost Mode it stays unread
++      bool is_ghost_live_location =
++          message_content_type == MessageContentType::LiveLocation && is_moex_ghost_read_blocked(td_, dialog_id);
+       if (need_read && message_content_type != MessageContentType::VoiceNote &&
+-          message_content_type != MessageContentType::VideoNote &&
++          message_content_type != MessageContentType::VideoNote && !is_ghost_live_location &&
+           update_message_contains_unread_mention(d, m, false, "view_messages 5")) {
+         CHECK(m->message_id.is_server());
+         read_content_message_ids.push_back(m->message_id);
+@@ -16953,8 +17005,9 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
      }
    }
    if (!read_content_message_ids.empty()) {
@@ -624,7 +637,7 @@ index e9e5288..48af833 100644
    }
    if (!read_reaction_message_ids.empty()) {
      td_->message_query_manager_->read_message_reactions_on_server(dialog_id, std::move(read_reaction_message_ids));
-@@ -16988,10 +17038,70 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -16988,10 +17041,70 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
      send_screenshot_taken_notification_message(d);
    }
  
@@ -695,7 +708,7 @@ index e9e5288..48af833 100644
    if (source == MessageSource::MessageThreadHistory) {
      if (!top_thread_message_id.is_valid() || !max_message_id.is_valid()) {
        return Status::OK();
-@@ -17042,7 +17152,7 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
+@@ -17042,7 +17155,7 @@ Status MessagesManager::view_messages(DialogId dialog_id, vector<MessageId> mess
        return Status::OK();
      }
  
@@ -704,7 +717,7 @@ index e9e5288..48af833 100644
      return Status::OK();
    }
    if (source == MessageSource::MonoforumHistory) {
-@@ -17087,13 +17197,14 @@ void MessagesManager::read_dialog_inbox(Dialog *d, MessageId max_message_id) {
+@@ -17087,13 +17200,14 @@ void MessagesManager::read_dialog_inbox(Dialog *d, MessageId max_message_id) {
      }
    }
  
@@ -722,7 +735,31 @@ index e9e5288..48af833 100644
      // call read_history_on_server after read_history_inbox to not have delay before request if all messages are read
      read_history_on_server(d, read_history_on_server_message_id);
    }
-@@ -17782,8 +17893,9 @@ class MessagesManager::ReadMessageThreadHistoryOnServerLogEvent {
+@@ -17111,9 +17225,21 @@ Status MessagesManager::open_message_content(MessageFullId message_full_id) {
+     return Status::OK();
+   }
+ 
+-  if (read_message_content(d, m, true, 0, "open_message_content") &&
++  // In Ghost Mode others must not see that a voice or video message was played, that a message self-destructs or that a
++  // live location is watched. An unread mention is content-level state, which nobody else sees in other messages; it is
++  // read as in view_messages.
++  auto content_type = m->content->get_type();
++  bool is_only_mention = m->contains_unread_mention && m->ttl.is_empty() &&
++                         content_type != MessageContentType::VoiceNote &&
++                         content_type != MessageContentType::VideoNote &&
++                         content_type != MessageContentType::LiveLocation;
++  // The mention of a live location can't be told to the server then: it stays unread here too, to be read there later.
++  bool is_ghost_live_location = m->contains_unread_mention && content_type == MessageContentType::LiveLocation &&
++                                is_moex_ghost_read_blocked(td_, dialog_id);
++  if (!is_ghost_live_location && read_message_content(d, m, true, 0, "open_message_content") &&
+       (m->message_id.is_server() || dialog_id.get_type() == DialogType::SecretChat)) {
+-    td_->message_query_manager_->read_message_contents_on_server(dialog_id, {m->message_id}, 0, Auto());
++    td_->message_query_manager_->read_message_contents_on_server(dialog_id, {m->message_id}, 0, Auto(), false,
++                                                                 is_only_mention);
+   }
+ 
+   if (m->ephemeral_message == nullptr && m->content->get_type() == MessageContentType::LiveLocation) {
+@@ -17782,8 +17908,9 @@ class MessagesManager::ReadMessageThreadHistoryOnServerLogEvent {
    }
  };
  
@@ -734,7 +771,7 @@ index e9e5288..48af833 100644
      return;
    }
  
-@@ -17828,7 +17940,7 @@ void MessagesManager::read_history_on_server(Dialog *d, MessageId max_message_id
+@@ -17828,7 +17955,7 @@ void MessagesManager::read_history_on_server(Dialog *d, MessageId max_message_id
  
  void MessagesManager::read_message_thread_history_on_server(Dialog *d, MessageId top_thread_message_id,
                                                              MessageId max_message_id, MessageId last_message_id) {
@@ -743,7 +780,7 @@ index e9e5288..48af833 100644
      return;
    }
  
-@@ -17877,12 +17989,14 @@ void MessagesManager::do_read_history_on_server(DialogId dialog_id) {
+@@ -17877,12 +18004,14 @@ void MessagesManager::do_read_history_on_server(DialogId dialog_id) {
    }
  }
  
@@ -760,7 +797,7 @@ index e9e5288..48af833 100644
      auto message_id = d->last_read_inbox_message_id;
      if (dialog_id.get_type() != DialogType::SecretChat) {
        message_id = message_id.get_prev_server_message_id();
-@@ -17907,7 +18021,9 @@ void MessagesManager::read_history_on_server_impl(Dialog *d, MessageId max_messa
+@@ -17907,7 +18036,9 @@ void MessagesManager::read_history_on_server_impl(Dialog *d, MessageId max_messa
      repair_server_unread_count(dialog_id, d->server_unread_count, "read_history_on_server_impl");
    }
  
@@ -771,7 +808,7 @@ index e9e5288..48af833 100644
      return promise.set_value(Unit());
    }
  
-@@ -17925,7 +18041,7 @@ void MessagesManager::read_history_on_server_impl(Dialog *d, MessageId max_messa
+@@ -17925,7 +18056,7 @@ void MessagesManager::read_history_on_server_impl(Dialog *d, MessageId max_messa
      case DialogType::SecretChat: {
        auto secret_chat_id = dialog_id.get_secret_chat_id();
        auto date = d->last_read_inbox_message_date;
@@ -780,7 +817,7 @@ index e9e5288..48af833 100644
        if (m != nullptr && m->date > date) {
          date = m->date;
        }
-@@ -17944,7 +18060,7 @@ void MessagesManager::read_history_on_server_impl(Dialog *d, MessageId max_messa
+@@ -17944,7 +18075,7 @@ void MessagesManager::read_history_on_server_impl(Dialog *d, MessageId max_messa
  }
  
  void MessagesManager::read_message_thread_history_on_server_impl(Dialog *d, MessageId top_thread_message_id,
@@ -789,7 +826,7 @@ index e9e5288..48af833 100644
    CHECK(d != nullptr);
    CHECK(max_message_id == MessageId() || max_message_id.is_valid());
    CHECK(!td_->auth_manager_->is_bot());
-@@ -17952,7 +18068,7 @@ void MessagesManager::read_message_thread_history_on_server_impl(Dialog *d, Mess
+@@ -17952,7 +18083,7 @@ void MessagesManager::read_message_thread_history_on_server_impl(Dialog *d, Mess
    CHECK(dialog_id.get_type() == DialogType::Channel);
  
    const Message *m = get_message_force(d, top_thread_message_id, "read_message_thread_history_on_server_impl");
@@ -798,7 +835,7 @@ index e9e5288..48af833 100644
      auto message_id = m->reply_info.last_read_inbox_message_id_.get_prev_server_message_id();
      if (message_id > max_message_id) {
        max_message_id = message_id;
-@@ -20008,8 +20124,16 @@ void MessagesManager::load_dialog_scheduled_messages(DialogId dialog_id, bool fr
+@@ -20008,8 +20139,16 @@ void MessagesManager::load_dialog_scheduled_messages(DialogId dialog_id, bool fr
            }));
      }
    } else {
@@ -816,7 +853,7 @@ index e9e5288..48af833 100644
    }
  }
  
-@@ -26666,18 +26790,23 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
+@@ -26666,18 +26805,23 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
    CHECK(m != nullptr);
    CHECK(m->message_id.is_valid());
  
@@ -851,7 +888,7 @@ index e9e5288..48af833 100644
  
    CHECK(!m->notification_id.is_valid());
    if (is_message_notification_disabled(d, m)) {
-@@ -26811,13 +26940,15 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
+@@ -26811,13 +26955,15 @@ bool MessagesManager::add_new_message_notification(Dialog *d, Message *m, bool f
      min_delay_ms = 1000;  // 1 second
    }
    auto ringtone_id = get_dialog_notification_ringtone_id(settings_dialog_id, settings_dialog);
@@ -869,7 +906,7 @@ index e9e5288..48af833 100644
    return true;
  }
  
-@@ -29946,6 +30077,10 @@ void MessagesManager::on_send_dialog_action_timeout(DialogId dialog_id) {
+@@ -29946,6 +30092,10 @@ void MessagesManager::on_send_dialog_action_timeout(DialogId dialog_id) {
    if (action == DialogAction()) {
      return;
    }
@@ -880,7 +917,7 @@ index e9e5288..48af833 100644
    LOG(INFO) << "Send " << action << " in " << dialog_id;
    td_->dialog_action_manager_->send_dialog_action(dialog_id, get_message_topic(dialog_id, m), {}, std::move(action),
                                                    Promise<Unit>());
-@@ -33096,7 +33231,7 @@ void MessagesManager::force_create_dialog(DialogId dialog_id, const char *source
+@@ -33096,7 +33246,7 @@ void MessagesManager::force_create_dialog(DialogId dialog_id, const char *source
                send_closure_later(G()->notification_manager(), &NotificationManager::add_notification,
                                   notification_group_id, NotificationGroupType::SecretChat, dialog_id, date, dialog_id,
                                   false, ringtone_id, 0, notification_info->new_secret_chat_notification_id_,
@@ -889,7 +926,7 @@ index e9e5288..48af833 100644
              }
            }
          }
-@@ -35273,6 +35408,16 @@ void MessagesManager::on_get_channel_dialog(DialogId dialog_id, MessageId last_m
+@@ -35273,6 +35423,16 @@ void MessagesManager::on_get_channel_dialog(DialogId dialog_id, MessageId last_m
        read_inbox_max_message_id == d->last_read_inbox_message_id.get_prev_server_message_id()) {
      read_inbox_max_message_id = d->last_read_inbox_message_id;
    }
@@ -906,7 +943,7 @@ index e9e5288..48af833 100644
    if (d->server_unread_count != server_unread_count || d->last_read_inbox_message_id != read_inbox_max_message_id) {
      set_dialog_last_read_inbox_message_id(d, read_inbox_max_message_id, server_unread_count, d->local_unread_count,
                                            false, "on_get_channel_dialog 50");
-@@ -36402,7 +36547,7 @@ void MessagesManager::on_binlog_events(vector<BinlogEvent> &&events) {
+@@ -36402,7 +36562,7 @@ void MessagesManager::on_binlog_events(vector<BinlogEvent> &&events) {
          }
          log_event_id.log_event_id = event.id_;
  
@@ -915,7 +952,7 @@ index e9e5288..48af833 100644
          break;
        }
        case LogEvent::HandlerType::ReadHistoryInSecretChat: {
-@@ -36430,7 +36575,7 @@ void MessagesManager::on_binlog_events(vector<BinlogEvent> &&events) {
+@@ -36430,7 +36590,7 @@ void MessagesManager::on_binlog_events(vector<BinlogEvent> &&events) {
          CHECK(d != nullptr);
          d->last_read_inbox_message_date = log_event.max_date_;
  
@@ -924,7 +961,7 @@ index e9e5288..48af833 100644
          break;
        }
        case LogEvent::HandlerType::ReadMessageThreadHistoryOnServer: {
-@@ -36456,7 +36601,7 @@ void MessagesManager::on_binlog_events(vector<BinlogEvent> &&events) {
+@@ -36456,7 +36616,7 @@ void MessagesManager::on_binlog_events(vector<BinlogEvent> &&events) {
          }
          log_event_id.log_event_id = event.id_;
  

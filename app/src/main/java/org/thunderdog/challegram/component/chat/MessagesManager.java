@@ -381,6 +381,7 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
    * see MoexShadowUnreadManager.)
    */
   void viewFilteredEnd () {
+    readHiddenMentions();
     final long messageId = loader.filteredEndMessageId();
     if (messageId == 0 || messageId == lastViewedFilteredMessageId || !isFocused || !canRead() || loader.canLoadBottom() ||
         loader.isLoading() || loader.getMessageThread() != null) {
@@ -399,6 +400,15 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     }
     lastViewedFilteredMessageId = messageId;
     tdlib.send(new TdApi.ViewMessages(loader.getChatId(), new long[] {messageId}, loader.messageSource(), false), tdlib.typedOkHandler());
+  }
+
+  private void readHiddenMentions () {
+    if (!isFocused || !canRead()) return;
+    TdApi.Message message;
+    while ((message = loader.pollHiddenMention()) != null) {
+      if (!MoexMessageFilter.isHiddenUnreadMention(tdlib, message, loader.isChannel())) continue; // shown again meanwhile
+      tdlib.client().send(new TdApi.OpenMessageContent(message.chatId, message.id), tdlib.silentHandler());
+    }
   }
 
   public void onViewportMeasure () {
@@ -951,7 +961,7 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     if (loader.restartInitialLoad()) return;
     TGMessage anchor = adapter.getMessage(Math.min(visibleIndex, adapter.getMessageCount() - 1));
     if (anchor != null) {
-      loader.loadFromMessage(new MessageId(anchor.getChatId(), anchor.getId()), HIGHLIGHT_MODE_POSITION_RESTORE, false);
+      loader.reloadForFilter(new MessageId(anchor.getChatId(), anchor.getId()));
     } else {
       loader.loadFromStart(new MessageId(loader.getChatId(), 0));
     }
@@ -1290,20 +1300,33 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     int first = Math.max(0, manager.findFirstVisibleItemPosition());
     int start = Math.max(0, first - 12);
     ArrayList<TdApi.Message> messages = new ArrayList<>();
-    for (int i = start; i < adapter.getMessageCount(); i++) {
+    // The rows left out below and above. A message sent slowly is newer than its row's place tells: what is kept must
+    // still be without a gap.
+    final long readUntil = loader.readUntilMessageId();
+    long newestAbove = 0, oldestBelow = readUntil != 0 ? readUntil + 1 : Long.MAX_VALUE;
+    for (int i = 0; i < adapter.getMessageCount(); i++) {
       TGMessage row = adapter.getMessage(i);
       if (row.isSponsoredMessage() || row.isThreadHeader() || row.getChatId() != loader.getChatId()) continue;
+      if (i < start) {
+        oldestBelow = Math.min(oldestBelow, row.getSmallestId());
+        continue;
+      }
       TdApi.Message[] raw = row.getAllMessages();
-      if (messages.size() + raw.length > MessageHistoryPreview.MAX_MESSAGES) break;
-      Collections.addAll(messages, raw);
+      if (newestAbove == 0 && messages.size() + raw.length <= MessageHistoryPreview.MAX_MESSAGES) {
+        Collections.addAll(messages, raw);
+      } else {
+        newestAbove = Math.max(newestAbove, row.getBiggestId());
+      }
     }
+    final long keepAfter = newestAbove, keepBefore = oldestBelow;
+    messages.removeIf(message -> message.id <= keepAfter || message.id >= keepBefore);
     messages.sort((a,b) -> Long.compare(b.id, a.id));
     TGMessage anchor = adapter.getMessage(first);
     View view = manager.findViewByPosition(first);
     int offset = view != null && view.getParent() != null ? calculateOffsetInPixels(view, 0) : 0;
     MessageHistoryPreview.put(tdlib, loader.getChatId(), loader.historyPreviewTopic(),
       messages.toArray(new TdApi.Message[0]), anchor != null ? anchor.getBiggestId() : 0,
-      offset, start == 0 && !loader.canLoadBottom());
+      offset, start == 0 && !loader.canLoadBottom(), loader.listFilterRevision());
   }
 
   /** The visible snapshot row to reload around, so an authoritative page replaces it in place. */
@@ -1316,8 +1339,12 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     return null;
   }
 
+  /** The newest row of the shown snapshot. Messages that came since don't have to follow it: others may be missing before them. */
+  private long historyPreviewNewestId;
+
   public void displayHistoryPreview (ArrayList<TGMessage> items, long anchorId, int offset) {
     adapter.resetMessages(items);
+    historyPreviewNewestId = items.isEmpty() ? 0 : items.get(0).getBiggestId();
     int position = adapter.indexOfMessageContainer(anchorId);
     if (position >= 0 && offset == MessageHistoryPreview.OFFSET_TOP) {
       // As scrollToMessage places an unread entry, so the history replacing this opens at the same place.
@@ -1339,8 +1366,12 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     for (TGMessage row : oldRows) if (!fresh.contains(row)) row.onDestroy();
   }
 
+  /**
+   * @param sameFilter whether the snapshot went through the filter of this page; else messages may be missing between its rows
+   * @param isEnd whether the page ends with the newest message there was: rows after it came since then
+   */
   public void replaceHistoryPreview (ArrayList<TGMessage> fresh, TdApi.Message[] raw,
-                                     boolean willRepeat, boolean canLoadTop, boolean toEnd) {
+                                     boolean willRepeat, boolean canLoadTop, boolean toEnd, boolean sameFilter, boolean isEnd) {
     int first = manager.findFirstVisibleItemPosition();
     TGMessage anchor = adapter.getMessage(first);
     long anchorId = anchor != null ? anchor.getBiggestId() : 0;
@@ -1351,18 +1382,21 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     boolean overlap = false;
     for (TdApi.Message message : raw) {
       newest = Math.max(newest, message.id); oldest = Math.min(oldest, message.id);
-      overlap |= adapter.indexOfMessageContainer(message.id) >= 0;
+      overlap |= message.id <= historyPreviewNewestId && adapter.indexOfMessageContainer(message.id) >= 0;
     }
     ArrayList<TGMessage> oldRows = new ArrayList<>();
     for (int i=0; i<adapter.getMessageCount(); i++) oldRows.add(adapter.getMessage(i));
     // A shared message proves continuity. Never join disjoint history windows.
-    if (overlap) {
+    final boolean isContinuous = overlap && sameFilter;
+    if (isContinuous || isEnd && raw.length > 0) {
       for (TGMessage row : oldRows) {
         if (row.isSponsoredMessage() || row.isThreadHeader()) continue;
+        completeAlbum(fresh, row, oldest, newest, isContinuous, isEnd);
         boolean visible = true;
         for (TdApi.Message message : row.getAllMessages())
           visible &= !MoexMessageFilter.shouldHideInChat(tdlib, message, isChannel());
-        if (visible && (row.getBiggestId() < oldest || row.getSmallestId() > newest)) fresh.add(row);
+        if (visible && (row.getSmallestId() > newest ? isEnd || isContinuous && row.getBiggestId() <= historyPreviewNewestId :
+            isContinuous && row.getBiggestId() < oldest)) fresh.add(row);
       }
       fresh.sort((a,b) -> Long.compare(b.getBiggestId(), a.getBiggestId()));
     }
@@ -1379,6 +1413,40 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     checkTopEndReached(fresh, willRepeat, canLoadTop);
     if (!willRepeat) onChatAwaitFinish();
     viewMessages(false);
+  }
+
+  /** The page ends within an album that the snapshot has more of: nothing else would load the rest once the rows are joined. */
+  private void completeAlbum (ArrayList<TGMessage> fresh, TGMessage row, long oldest, long newest, boolean isContinuous, boolean isEnd) {
+    TdApi.Message[] album = row.getAllMessages(); // the oldest first
+    if (album.length < 2 || row.getSmallestId() > newest || row.getBiggestId() < oldest) return;
+    TGMessage edge = null;
+    for (int i = 0; i < fresh.size() && edge == null; i++) {
+      if (fresh.get(i).wouldCombineWith(album[0])) edge = fresh.get(i);
+    }
+    if (edge == null) return;
+    for (int i = album.length - 1; i >= 0 && isContinuous; i--) {
+      if (album[i].id < oldest) edge.combineWith(album[i], false);
+    }
+    for (TdApi.Message message : album) {
+      if (message.id > newest && (isEnd || isContinuous && message.id <= historyPreviewNewestId) &&
+          !MoexMessageFilter.shouldHideInChat(tdlib, message, isChannel())) edge.combineWith(message, true);
+    }
+  }
+
+  /**
+   * A page around the shown rows, for which nobody asked: what is visible stays where it is.
+   * @param position of the first visible message in {@code items}
+   */
+  public void displayMessagesInPlace (ArrayList<TGMessage> items, int position, MessageId firstVisible, boolean willRepeat, boolean canLoadTop) {
+    View view = manager.findViewByPosition(adapter.indexOfMessageContainer(firstVisible));
+    int offset = view != null && view.getParent() != null ? calculateOffsetInPixels(view, 0) : 0;
+    TGMessage message = items.get(position);
+    displayMessages(items, MessagesLoader.MODE_REPEAT_INITIAL, position, message, firstVisible, HIGHLIGHT_MODE_POSITION_RESTORE, willRepeat, canLoadTop);
+    scrollToPositionWithOffsetImpl(position, offset);
+  }
+
+  public boolean isScrolling () {
+    return isScrolling;
   }
 
   // Displays
@@ -2416,6 +2484,38 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     if (!message.isOutgoing()) {
       controller.checkSwitchPm(message.getMessage());
     }
+    showNewMessage(message);
+  }
+
+  /** A message without a row that was sent, or failed to be: the list was replaced by a page that had it under its old identifier. */
+  private void showSentMessage (TdApi.Message message) {
+    if (loader.getSpecialMode() != MessagesLoader.SPECIAL_MODE_NONE || loader.hasSearchFilter() || TD.isScheduled(message) ||
+        adapter.indexOfMessageContainer(message.id) != -1 || !Td.matchesTopic(message.topicId, loader.getMessageTopicId())) return;
+    TdApi.MessageTopic openTopic = loader.xgramTopicKey();
+    if (openTopic instanceof TdApi.MessageTopicForum &&
+      !moe.kirao.mgx.topics.XgramForums.isInTopic(message, ((TdApi.MessageTopicForum) openTopic).forumTopicId)) return;
+    if (!MoexShadowUnreadManager.areHiddenUsersReady(tdlib) || MoexMessageFilter.shouldHideInChat(tdlib, message, isChannel())) return;
+    // Those sent after it that are still on their way stay after it.
+    int index = 0;
+    while (index < adapter.getMessageCount() && adapter.getMessage(index).hasUnsentMessages()) index++;
+    if (index > 0 && !loader.canLoadBottom() && adapter.getMessage(index - 1).combineWith(message, false)) {
+      adapter.getMessage(index - 1).invalidateContentReceiver(message.id, -1);
+      return;
+    }
+    if (adapter.getMessageCount() == 0 && loader.canLoadBottom() && !loader.isLoading()) {
+      loadFromStart(); // Nothing is shown: the page came without it, as those of the General topic do.
+      return;
+    }
+    TGMessage row = TGMessage.valueOf(this, message, tdlib.chatStrict(message.chatId), loader.getMessageThread(), chatAdmins);
+    if (index > 0 && !loader.canLoadBottom()) {
+      adapter.insertMessage(index, row);
+      return;
+    }
+    row.prepareLayout();
+    showNewMessage(row);
+  }
+
+  private void showNewMessage (TGMessage message) {
     if (!loader.canLoadBottom()) {
       boolean atBottom = manager.findFirstVisibleItemPosition() == 0;
       TGMessage bottomMessage = adapter.getBottomMessage();
@@ -2459,7 +2559,14 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
         adapter.addMessage(message, false, scrollToBottom);
       }
     } else if (message.isSending()) {
-      loadFromStart();
+      if (loader.isShowingHistoryPreview()) {
+        loader.showHistoryPreviewEnd(); // as scrollToStart
+      } else {
+        loadFromStart();
+      }
+      loader.noteMissedMessage(message.getBiggestId()); // the end may have been asked for before
+    } else {
+      loader.noteMissedMessage(message.getBiggestId());
     }
   }
 
@@ -2531,6 +2638,18 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     }
   }
 
+  void replaceSentMessage (TdApi.Message message, long oldMessageId) {
+    final int index = message.id != oldMessageId && adapter.indexOfMessageContainer(message.id) != -1 ? adapter.indexOfMessageContainer(oldMessageId) : -1;
+    if (index != -1 && adapter.getMessage(index).removeMessage(oldMessageId) == TGMessage.REMOVE_COMPLETELY) {
+      adapter.removeItem(index); // It got its row before a page came that had been read while it was on its way.
+    }
+    if (message.sendingState == null) {
+      updateMessageSendSucceeded(message, oldMessageId);
+    } else {
+      updateMessageSendFailed(message, oldMessageId);
+    }
+  }
+
   private void updateMessageSendSucceeded (TdApi.Message message, long oldMessageId) {
     updateReturnToMessageId(oldMessageId, message.id);
     int index = adapter.indexOfMessageContainer(oldMessageId);
@@ -2556,6 +2675,8 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
         messageThread.updateReadInbox(message);
       }
       viewMessages(false);
+    } else {
+      showSentMessage(message);
     }
   }
 
@@ -2593,7 +2714,9 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
   private void updateMessageSendFailed (TdApi.Message message, long oldMessageId) {
     updateReturnToMessageId(oldMessageId, message.id);
     int index = adapter.indexOfMessageContainer(oldMessageId);
-    if (index != -1 && adapter.getItem(index).setSendFailed(message, oldMessageId)) {
+    if (index == -1) {
+      showSentMessage(message);
+    } else if (adapter.getItem(index).setSendFailed(message, oldMessageId)) {
       invalidateViewAt(index);
 
       ThreadInfo messageThread = loader.getMessageThread();
@@ -3371,7 +3494,7 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
       public void processResult (final TdApi.Object object) {
         if (object.getConstructor() == TdApi.FoundChatMessages.CONSTRUCTOR) {
           TdApi.FoundChatMessages messages = (TdApi.FoundChatMessages) object;
-          if (messages.totalCount > 0 && messages.messages.length == 0 && isRetry.getAndSet(true)) {
+          if (messages.totalCount > 0 && messages.messages.length == 0 && !isRetry.getAndSet(true)) {
             tdlib.client().send(new TdApi.SearchChatMessages(chatId, topicId, null, null, 0, 0, 10, new TdApi.SearchMessagesFilterUnreadMention()), this);
           } else {
             setMentions(this, messages, isRetry.get() ? 0 : fromMessageId);
@@ -3397,7 +3520,12 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
 
   private void setMentionsImpl (final TdApi.Message[] messages, final long fromMessageId) {
     ArrayList<TdApi.Message> mentions = new ArrayList<>(messages.length);
-    Collections.addAll(mentions, messages);
+    for (TdApi.Message message : messages) {
+      if (!loader.noteHiddenMention(message)) {
+        mentions.add(message);
+      }
+    }
+    readHiddenMentions();
     this.closestMentions = mentions;
     if (!mentions.isEmpty()) {
       scrollToNextMention();
@@ -4148,7 +4276,9 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     if (TD.isScheduled(message) == areScheduled()) {
       final TdApi.Chat chat = tdlib.chatStrict(message.chatId);
       if (MoexMessageFilter.shouldHideInChat(tdlib, message, tdlib.isChannelChat(chat))) {
-        if (loader.noteFilteredMessage(message)) {
+        if (!Td.matchesTopic(message.topicId, loader.getMessageTopicId())) return; // not of the open comments
+        final boolean isHiddenMention = loader.noteHiddenMention(message);
+        if (loader.noteFilteredMessage(message) || isHiddenMention) {
           tdlib.ui().post(this::viewFilteredEnd);
         }
         return;
@@ -4227,7 +4357,8 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     }
     tdlib.ui().post(() -> {
       if (loader.getChatId() == message.chatId) {
-        updateMessageSendSucceeded(message, oldMessageId);
+        loader.onMessageReplaced(message, oldMessageId);
+        replaceSentMessage(message, oldMessageId);
       }
     });
   }
@@ -4241,7 +4372,8 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     }
     tdlib.ui().post(() -> {
       if (loader.getChatId() == message.chatId) {
-        updateMessageSendFailed(message, oldMessageId);
+        loader.onMessageReplaced(message, oldMessageId);
+        replaceSentMessage(message, oldMessageId);
       }
     });
   }
@@ -4349,7 +4481,9 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
   @Override
   public void onMessagesDeleted (final long chatId, final long[] messageIds) {
     tdlib.ui().post(() -> {
+      MessageHistoryPreview.onMessagesDeleted(tdlib, chatId, messageIds);
       if (loader.getChatId() == chatId) {
+        loader.onMessagesDeleted(messageIds);
         updateMessagesDeleted(chatId, messageIds);
       }
     });

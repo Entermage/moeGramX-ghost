@@ -48,6 +48,7 @@ import me.vkryl.core.collection.LongSparseLongArray;
 import me.vkryl.core.reference.ReferenceList;
 import me.vkryl.core.util.Blob;
 import me.vkryl.leveldb.LevelDB;
+import moe.kirao.mgx.MoexDroppedNotifications;
 import tgx.td.ChatPosition;
 import tgx.td.Td;
 
@@ -72,6 +73,7 @@ public class TdlibSettingsManager implements CleanupStartupDelegate {
 
   private static final String NOTIFICATION_GROUP_DATA_PREFIX = "notification_gdata_";
   private static final String NOTIFICATION_DATA_PREFIX = "notification_data_";
+  private static final String DROPPED_NOTIFICATION_PREFIX = "notification_dropped_";
   public static final String CONVERSION_PREFIX = "pending_conversion_";
 
   public static final String DEVICE_TOKEN_OR_ENDPOINT_KEY = "registered_device_token";
@@ -181,6 +183,7 @@ public class TdlibSettingsManager implements CleanupStartupDelegate {
     String dismissReqPrefix = key(DISMISS_REQUESTS_PREFIX, accountId);
     String notificationGroupDataPrefix = key(NOTIFICATION_GROUP_DATA_PREFIX, accountId);
     String notificationDataPrefix = key(NOTIFICATION_DATA_PREFIX, accountId);
+    String droppedNotificationPrefix = key(DROPPED_NOTIFICATION_PREFIX, accountId);
     String conversionPrefix = key(CONVERSION_PREFIX, accountId);
     String localChatIdPrefix = key(LOCAL_CHAT_ID_PREFIX, accountId);
     String remoteChatIdPrefix = key(REMOTE_CHAT_ID_PREFIX, accountId);
@@ -191,6 +194,7 @@ public class TdlibSettingsManager implements CleanupStartupDelegate {
       dismissReqPrefix,
       notificationGroupDataPrefix,
       notificationDataPrefix,
+      droppedNotificationPrefix,
       conversionPrefix,
       localChatIdPrefix,
       remoteChatIdPrefix,
@@ -613,6 +617,31 @@ public class TdlibSettingsManager implements CleanupStartupDelegate {
     db.removeByPrefix(key(NOTIFICATION_GROUP_DATA_PREFIX, tdlib.id()));
     if (Config.NEED_FLUSH_NOTIFICATION_DATA) {
       db.flush();
+    }
+  }
+
+  // See MoexDroppedNotifications
+
+  public void setDroppedNotification (int notificationId, int groupId, long chatId, long messageId, boolean isMention) {
+    Settings.instance().putLongArray(key(DROPPED_NOTIFICATION_PREFIX + notificationId, tdlib.id()), new long[] {notificationId, groupId, chatId, messageId, isMention ? 1 : 0});
+  }
+
+  public void deleteDroppedNotification (int notificationId) {
+    Settings.instance().remove(key(DROPPED_NOTIFICATION_PREFIX + notificationId, tdlib.id()));
+  }
+
+  public void deleteDroppedNotifications () {
+    Settings.instance().pmc().removeByPrefix(key(DROPPED_NOTIFICATION_PREFIX, tdlib.id()));
+  }
+
+  public void restoreDroppedNotifications (MoexDroppedNotifications target) {
+    for (LevelDB.Entry entry : Settings.instance().pmc().find(key(DROPPED_NOTIFICATION_PREFIX, tdlib.id()))) {
+      long[] data = entry.asLongArray();
+      if (data != null && data.length == 5) {
+        target.restore((int) data[0], (int) data[1], data[2], data[3], data[4] != 0);
+      } else {
+        Settings.instance().remove(entry.key()); // of an earlier version
+      }
     }
   }
 

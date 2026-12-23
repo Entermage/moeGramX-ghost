@@ -68,7 +68,7 @@ __HARNESS__
         "androidx/annotation/NonNull.java": "package androidx.annotation; public @interface NonNull {}",
         "android/os/SystemClock.java": "package android.os; public class SystemClock { public static long now; public static long uptimeMillis(){return now;} }",
         "tgx/td/ChatId.java": "package tgx.td; public class ChatId { public static long fromUserId(long u){return u;} }",
-        "tgx/td/Td.java": "package tgx.td; import org.drinkless.tdlib.TdApi; public class Td { public static long getSenderUserId(TdApi.Message m){return m.userId;} public static TdApi.FormattedText textOrCaption(String s){return new TdApi.FormattedText(s);} }",
+        "tgx/td/Td.java": "package tgx.td; import org.drinkless.tdlib.TdApi; public class Td { public static long getSenderUserId(TdApi.Message m){return m.userId;} public static TdApi.FormattedText textOrCaption(Object s){return new TdApi.FormattedText((String)s);} }",
         "org/drinkless/tdlib/TdApi.java": r"""
 package org.drinkless.tdlib;
 public class TdApi {
@@ -86,7 +86,10 @@ public class TdApi {
   public static class MessageSender { public int getConstructor(){return 0;} }
   public static class MessageSenderUser extends MessageSender { public static final int CONSTRUCTOR=1; public long userId; public MessageSenderUser(long u){userId=u;} public int getConstructor(){return CONSTRUCTOR;} }
   public static class MessageSenders { public int totalCount; public MessageSender[] senders; public MessageSenders(long... ids){ totalCount=ids.length==100?10000:ids.length; senders=new MessageSender[ids.length];for(int i=0;i<ids.length;i++)senders[i]=new MessageSenderUser(ids[i]); } }
-  public static class Message { public long userId,chatId=-100,id; public String content="ordinary"; public Message(long u){userId=u;} }
+  public static class MessageVoiceNote {}
+  public static class MessageVideoNote {}
+  public static class MessageLiveLocation {}
+  public static class Message { public long userId,chatId=-100,id; public boolean containsUnreadMention; public java.lang.Object content="ordinary"; public Message(long u){userId=u;} }
   public static class FormattedText { public String text; public FormattedText(String s){text=s;} }
 }
 """,
@@ -281,13 +284,13 @@ public class HistoryGateHarness {
   static class R {static class string {static final int Error=1;} }
   static class Toast {static final int LENGTH_SHORT=0;}
   static class UI {static int errors;static void showToast(int r,int t){errors++;}}
-  static class Manager {int failures,rows;Manager getAdapter(){return this;}int getMessageCount(){return rows;}Manager controller(){return this;}void setHistoryLoadingError(){}void onNetworkRequestSent(){failures++;}}
+  static class Manager {int failures,rows;boolean focused=true;boolean isFocused(){return focused;}Manager getAdapter(){return this;}int getMessageCount(){return rows;}Manager controller(){return this;}void setHistoryLoadingError(){}void onNetworkRequestSent(){failures++;}}
   static class Gate {
     boolean supportsHistoryPreview(){return true;}
     final Tdlib tdlib;final Manager manager=new Manager();
     long contextId; boolean isLoading; int loads;
     MoexShadowUnreadManager.HiddenUsersCallback hiddenUsersCallback;
-    Runnable retryHiddenUsersLoad;Object pausedUnreadSearch;boolean resumeUnreadOnFocus;int unreadLoads;void resumeUnreadNavigation(){resumeUnreadOnFocus=false;retryHiddenUsersLoad=null;unreadLoads++;}
+    Runnable retryHiddenUsersLoad;Object pausedUnreadSearch;boolean resumeUnreadOnFocus,resumesWithStored,skippedUnread,canLoadTop,canLoadBottom;Object resumeTarget;int unreadLoads;void resumeUnreadNavigation(){resumeUnreadOnFocus=false;retryHiddenUsersLoad=null;unreadLoads++;}
     Gate(Tdlib t){tdlib=t;}
     void load(MessageId id,int offset,int limit,int mode,boolean local,boolean top,boolean bottom){
       if(isLoading)return;
@@ -304,7 +307,7 @@ public class HistoryGateHarness {
     long chat=-100;boolean waiting;int loads;MessageId anchor;
     boolean unfinished,restarts;boolean resumeHiddenUsersLoad(){return unfinished;}boolean restartInitialLoad(){return restarts;}
     long getChatId(){return chat;}boolean isWaitingForHiddenUsers(){return waiting;}
-    void loadFromMessage(MessageId id,int m,boolean force){if(force)throw new AssertionError("cleared ordinary messages");anchor=id;loads++;}
+    void reloadForFilter(MessageId id){anchor=id;loads++;}
     void loadFromStart(MessageId id){anchor=id;loads++;}
   }
   static class Refresh {

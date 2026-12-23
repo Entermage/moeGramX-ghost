@@ -16,7 +16,7 @@ BASE = ROOT / "app/src/main/java/org/thunderdog/challegram/telegram"
 GROUP = BASE / "TdlibNotificationGroup.java"
 HELPER = BASE / "TdlibNotificationHelper.java"
 NOTIFICATION = BASE / "TdlibNotification.java"
-DROPPED = "private final Map<Integer, Set<Long>> droppedMessageIds = new HashMap<>();\n"
+DROPPED = ROOT / "app/src/main/java/moe/kirao/mgx/MoexDroppedNotifications.java"
 
 
 def source_for(group=GROUP, helper=HELPER):
@@ -35,21 +35,27 @@ def source_for(group=GROUP, helper=HELPER):
         "private static boolean isPinnedNotification (",
         "private TdApi.Notification[] withoutMutedGroupPins (", "private int dropMutedGroupPinNotifications (",
         "public void restoreState (", "private void drop (", "private int withoutDropped (",
+        "private long lastReadMessageId (", "public void onMessagesDeleted (", "public void onMentionRead (",
         "private boolean isFromHiddenUser (", "private TdApi.Notification[] withoutHiddenUsers (",
         "private int dropHiddenUserNotifications (", "public void onHiddenUsersChanged (",
+        "boolean areMentionsOutdated (", "public void onDropNotificationData (",
     )).replace("moe.kirao.mgx.topics.XgramTopicMute", "Mute")
+    text = helper.read_text(encoding="utf-8")
+    chats = "  private final Set<Long> unknownMentionChats = Collections.newSetFromMap(new ConcurrentHashMap<>());\n"
+    assert chats in text
+    dropped_field = block(helper, "private final MoexDroppedNotifications dropped =") + ");\n" + chats
     drop_method = block(helper, "private int dropMutedTopicNotifications (").replace(
         "moe.kirao.mgx.topics.XgramTopicMute", "Mute")
     return (ROOT / "tests/NotificationCacheHarness.java").read_text().replace(
         "/* GROUP_METHODS */", group_methods).replace(
-        "/* HELPER_METHODS */", DROPPED + helper_methods).replace("/* DROP_METHOD */", drop_method).replace(
+        "/* HELPER_METHODS */", dropped_field + helper_methods).replace("/* DROP_METHOD */", drop_method).replace(
         "/* NOTIFICATION_HIDDEN_METHOD */", block(NOTIFICATION, "public boolean isHidden ()"))
 
 
 def compile_harness(directory, source):
     java = Path(directory) / "NotificationCacheHarness.java"
     java.write_text(source)
-    subprocess.run(["javac", "-Xlint:all", "-d", directory, str(java)], check=True)
+    subprocess.run(["javac", "-Xlint:all", "-d", directory, str(java), str(DROPPED)], check=True)
 
 
 class NotificationCacheTest(unittest.TestCase):
@@ -103,7 +109,7 @@ class NotificationCacheTest(unittest.TestCase):
         self.run_case("restored-pins")
 
     def test_negative_unfiltered_restore_shows_old_pins_again(self):
-        self.filter_negative("withoutMutedGroupPins(rawGroup.chatId, rawGroup.id, rawGroup.notifications, true);",
+        self.filter_negative("withoutMutedGroupPins(rawGroup.chatId, rawGroup.id, rawGroup.type, rawGroup.notifications, true);",
                              "rawGroup.notifications;", "restored-pins", "restored pins of a muted group are dropped")
 
     def test_negative_restore_that_ignores_unloaded_topics_drops_their_pins(self):
@@ -159,12 +165,12 @@ class NotificationCacheTest(unittest.TestCase):
             "deletion plus filtered message keeps a dismissed group hidden")
 
     def test_negative_filter_without_count_adjustment(self):
-        self.filter_negative("update.totalCount = withoutDropped(update.notificationGroupId, update.chatId, update.totalCount, shownCount);", "",
+        self.filter_negative("update.totalCount = withoutDropped(update.notificationGroupId, update.type, update.chatId, update.totalCount, shownCount);", "",
                              "filtered-partial", "count excludes only the filtered notification")
 
     def test_negative_dropped_messages_leave_the_count_only_once(self):
         # As before: subtracted from the update that brought them, back again with TDLib's next total.
-        self.filter_negative("update.totalCount = withoutDropped(update.notificationGroupId, update.chatId, update.totalCount, shownCount);",
+        self.filter_negative("update.totalCount = withoutDropped(update.notificationGroupId, update.type, update.chatId, update.totalCount, shownCount);",
                              "update.totalCount = Math.max(0, update.totalCount - droppedCount);",
                              "filtered-all", "unread messages without a notification show nothing again")
 
@@ -177,21 +183,60 @@ class NotificationCacheTest(unittest.TestCase):
     def test_hiding_a_user_removes_what_is_shown(self):
         self.run_case("hidden-later")
 
+    def test_push_and_its_message_count_once(self):
+        self.run_case("push-then-message")
+
+    def test_count_after_a_restart_and_after_a_deletion(self):
+        self.run_case("restarted")
+
+    def test_negative_push_removed_from_tdlib(self):
+        self.filter_negative("      if (!isShown) {", "      if (false) {", "push-then-message", "only if it still has it")
+
+    def test_negative_replaced_push_still_left_out(self):
+        self.filter_negative("    dropped.onRemovedByTdlib(update.removedNotificationIds);\n", "", "push-then-message", "its message counts once")
+
+    def test_negative_nothing_restored(self):
+        self.filter_negative("    tdlib.settings().restoreDroppedNotifications(dropped);\n", "", "restarted", "still left out after a restart")
+
+    def test_negative_mention_read_while_the_app_was_gone(self):
+        self.filter_negative("if (chat != null && areMentionsOutdated(chat)) dropped.onAllMentionsRead(chatId);", "", "restarted", "a mention read while the app was gone")
+
+    def test_negative_mentions_forgotten_after_counting(self):
+        text = HELPER.read_text(encoding="utf-8")
+        loop = text[text.index("    unknownMentionChats.clear();\n"):text.index("    boolean needRebuild = false;\n    for (TdApi.NotificationGroup rawGroup")]
+        end = "    if (!notifications.isEmpty()) {\n      Collections.sort(notifications);\n      tdlib.context().setHavePendingNotifications(tdlib.id(), true);"
+        self.assertEqual((loop.count("onAllMentionsRead"), text.count(end)), (1, 1))
+        with tempfile.TemporaryDirectory(prefix="notification-filter-order-") as tmp:
+            changed = Path(tmp) / HELPER.name
+            changed.write_text(text.replace(loop, "").replace(end, loop + end), encoding="utf-8")
+            compile_harness(tmp, source_for(helper=changed))
+            result = subprocess.run(["java", "-ea", "-cp", tmp, "NotificationCacheHarness", "restarted"], text=True, capture_output=True)
+        self.assertIn("what was read before the start is left out of the number", result.stderr)
+
+    def test_negative_chats_that_come_later_forgotten(self):
+        self.filter_negative("      unknownMentionChats.add(chatId); // before it is looked up: it may be coming in right now\n", "      if (tdlib.chat(chatId) != null) unknownMentionChats.add(chatId);\n", "restarted", "a chat that comes later, 0")
+
+    def test_negative_kept_for_the_next_account(self):
+        self.filter_negative("      dropped.clear();\n", "", "restarted", "the next account inherits dropped notifications, false")
+
+    def test_negative_deletion_ignored(self):
+        self.filter_negative("    dropped.onMessagesDeleted(chatId, messageIds, lastReadMessageId);\n", "", "restarted", "not kept for the next start")
+
     def test_negative_without_hidden_user_filter_pushes_alert(self):
         self.filter_negative("dropHiddenUserNotifications(update) + ", "", "hidden-user",
                              "a push from a hidden user shows nothing")
 
     def test_negative_restore_without_hidden_user_filter(self):
-        self.filter_negative("rawGroup.notifications = withoutHiddenUsers(rawGroup.id, rawGroup.notifications);", "",
+        self.filter_negative("rawGroup.notifications = withoutHiddenUsers(rawGroup.chatId, rawGroup.id, rawGroup.type, rawGroup.notifications);", "",
                              "hidden-user-restored", "stored notifications of a hidden user don't come back")
 
     def test_negative_read_messages_left_out_of_the_count(self):
-        self.filter_negative("if (iterator.next() <= chat.lastReadInboxMessageId) iterator.remove();", "iterator.next();",
+        self.filter_negative("return chat != null ? chat.lastReadInboxMessageId : 0;", "return 0;",
                              "hidden-user", "nothing is remembered about read messages")
 
     def test_negative_previous_filter_rings_for_filtered_burst(self):
         text = HELPER.read_text()
-        old = "update.totalCount = withoutDropped(update.notificationGroupId, update.chatId, update.totalCount, shownCount);"
+        old = "update.totalCount = withoutDropped(update.notificationGroupId, update.type, update.chatId, update.totalCount, shownCount);"
         self.assertEqual(text.count(old), 1)
         with tempfile.TemporaryDirectory(prefix="notification-filter-previous-") as tmp:
             previous = Path(tmp) / HELPER.name

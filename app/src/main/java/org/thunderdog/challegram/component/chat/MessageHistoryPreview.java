@@ -15,6 +15,8 @@ public final class MessageHistoryPreview {
   public static final int MAX_MESSAGES = 80;
   /** Window offset placing its anchor row at the top, where an unread entry puts the first unread row. */
   public static final int OFFSET_TOP = Integer.MIN_VALUE;
+  /** In place of a filter revision: the messages are as stored, hidden ones too. */
+  public static final long UNFILTERED = -1;
   private static final int MAX_WINDOWS = 6;
   private static final long TTL_MS = 5 * 60_000L;
   /** Local scans followed at once; past it a topic opens with the normal loading state. */
@@ -27,11 +29,13 @@ public final class MessageHistoryPreview {
     public final TdApi.Message[] messages;
     public final long anchorId;
     public final int offset;
+    /** Of the filter these messages went through: those hidden by it are missing between them. */
+    public final long filterRevision;
     private final long created, revision;
     private final String key;
     private final boolean tail;
-    private Window(TdApi.Message[] messages, long anchorId, int offset, boolean tail, String key, long revision, long created) {
-      this.messages = messages; this.anchorId = anchorId; this.offset = offset;
+    private Window(TdApi.Message[] messages, long anchorId, int offset, boolean tail, long filterRevision, String key, long revision, long created) {
+      this.messages = messages; this.anchorId = anchorId; this.offset = offset; this.filterRevision = filterRevision;
       this.tail = tail; this.key = key; this.revision = revision; this.created = created;
     }
   }
@@ -135,21 +139,27 @@ public final class MessageHistoryPreview {
   }
 
   public static void put(Tdlib tdlib, long chatId, long topicId, TdApi.Message[] messages,
-                         long anchorId, int offset, boolean tail) {
-    put(tdlib, chatId, topicId, messages, anchorId, offset, tail, null);
+                         long anchorId, int offset, boolean tail, long filterRevision) {
+    put(tdlib, chatId, topicId, messages, anchorId, offset, tail, filterRevision, null);
   }
 
   /**
-   * Stores a window. With a tracker, it ends tracking and stores nothing if one of the messages changed since it
-   * began, or tracking was lost: afterwards the stored window is invalidated by the changes instead.
+   * Stores a window of messages as they are stored, hidden ones too. It ends tracking and stores nothing if one of the
+   * messages changed since it began, or tracking was lost: afterwards the stored window is invalidated by the changes
+   * instead.
    * @return whether the window was stored
    */
   public static boolean put(Tdlib tdlib, long chatId, long topicId, TdApi.Message[] messages,
                             long anchorId, int offset, boolean tail, Tracker tracker) {
+    return put(tdlib, chatId, topicId, messages, anchorId, offset, tail, UNFILTERED, tracker);
+  }
+
+  private static boolean put(Tdlib tdlib, long chatId, long topicId, TdApi.Message[] messages,
+                             long anchorId, int offset, boolean tail, long filterRevision, Tracker tracker) {
     boolean stored;
     State idle = null;
     synchronized (states) {
-      stored = putLocked(tdlib, chatId, topicId, messages, anchorId, offset, tail, tracker);
+      stored = putLocked(tdlib, chatId, topicId, messages, anchorId, offset, tail, filterRevision, tracker);
       State state = states.get(tdlib);
       if (!stored && tracker != null && state != null) idle = removeIfIdle(tdlib, state);
     }
@@ -159,7 +169,7 @@ public final class MessageHistoryPreview {
 
   // Under the lock.
   private static boolean putLocked(Tdlib tdlib, long chatId, long topicId, TdApi.Message[] messages,
-                                   long anchorId, int offset, boolean tail, Tracker tracker) {
+                                   long anchorId, int offset, boolean tail, long filterRevision, Tracker tracker) {
     if (tracker != null) {
       State tracked = states.get(tdlib);
       if (tracked == null || !tracked.trackers.remove(tracker) || tracker.chatId != chatId || tracker.isStale(messages)) return false;
@@ -180,7 +190,7 @@ public final class MessageHistoryPreview {
     state.windows.values().removeIf(w -> SystemClock.uptimeMillis() - w.created >= TTL_MS);
     String key = chatId + ":" + topicId;
     state.windows.put(key, new Window(copy.toArray(new TdApi.Message[0]), anchorId, offset, tail,
-      key, ++state.revision, SystemClock.uptimeMillis()));
+      filterRevision, key, ++state.revision, SystemClock.uptimeMillis()));
     while (state.windows.size() > MAX_WINDOWS) state.windows.remove(state.windows.keySet().iterator().next());
     return true;
   }
@@ -205,7 +215,7 @@ public final class MessageHistoryPreview {
           requestedId < w.messages[w.messages.length - 1].id || requestedId > w.messages[0].id)) return null;
       TdApi.Message[] copy = new TdApi.Message[w.messages.length];
       for (int i=0; i<copy.length; i++) copy[i] = Td.copyOf(w.messages[i]);
-      Window result = new Window(copy, w.anchorId, w.offset, w.tail, w.key, w.revision, w.created);
+      Window result = new Window(copy, w.anchorId, w.offset, w.tail, w.filterRevision, w.key, w.revision, w.created);
       return result;
     }
   }
@@ -217,6 +227,13 @@ public final class MessageHistoryPreview {
       return current != null && current.revision == window.revision &&
         SystemClock.uptimeMillis() - window.created < TTL_MS;
     }
+  }
+
+  /** The list learns of it later than the listener, and may have stored the messages in between. */
+  public static void onMessagesDeleted(Tdlib tdlib, long chatId, long[] messageIds) {
+    State state;
+    synchronized (states) { state = states.get(tdlib); }
+    if (state != null) state.changed(chatId, true, messageIds);
   }
 
   public static void clear(Tdlib tdlib) {

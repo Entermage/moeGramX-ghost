@@ -15,7 +15,7 @@ import android.os.SystemClock;
 public class Harness {
   static void check(boolean b,String s){if(!b)throw new AssertionError(s);}
   static TdApi.Message m(long chat,long topic,long id){TdApi.Message m=new TdApi.Message();m.chatId=chat;m.id=id;m.topicId=new TdApi.MessageTopicForum(topic);return m;}
-  static void put(Tdlib d,long topic,long id){MessageHistoryPreview.put(d,100,topic,new TdApi.Message[]{m(100,topic,id),m(100,topic,id-1)},id-1,7,false);}
+  static void put(Tdlib d,long topic,long id){MessageHistoryPreview.put(d,100,topic,new TdApi.Message[]{m(100,topic,id),m(100,topic,id-1)},id-1,7,false,0);}
   public static void main(String[] args){
     Tdlib d=new Tdlib();put(d,5,30);put(d,6,80);
     var first=MessageHistoryPreview.get(d,100,5,29,false);
@@ -125,13 +125,13 @@ public class Harness {
                                  '  public void displayHistoryPreview (')
         code = '''import java.util.*;public class Harness {
   static class MessageHistoryPreview {static final int OFFSET_TOP=Integer.MIN_VALUE;}
-  static class TGMessage {long id;int builtWidth;TGMessage(long id){this.id=id;}void buildLayout(int w){builtWidth=w;}int getHeight(){return 40+(int)id;}}
+  static class TGMessage {long id;int builtWidth;TGMessage(long id){this.id=id;}long getBiggestId(){return id;}void buildLayout(int w){builtWidth=w;}int getHeight(){return 40+(int)id;}}
   static class Adapter {
     ArrayList<TGMessage> rows;void resetMessages(ArrayList<TGMessage> value){rows=value;}
     TGMessage getMessage(int i){return rows.get(i);}
     int indexOfMessageContainer(long id){for(int i=0;i<rows.size();i++)if(rows.get(i).id==id)return i;return -1;}
   }
-  Adapter adapter=new Adapter();int position,offset,ready;
+  Adapter adapter=new Adapter();int position,offset,ready;long historyPreviewNewestId;
   int getRecyclerWidth(){return 300;}int getTargetHeight(){return 900;}
   void scrollToPositionWithOffsetImpl(int p,int o){position=p;offset=o;}
   void onChatAwaitFinish(){if(adapter.rows.isEmpty())throw new AssertionError("empty preview released navigation");ready++;}
@@ -139,7 +139,7 @@ public class Harness {
   public static void main(String[] args){Harness h=new Harness();ArrayList<TGMessage> page=new ArrayList<>();
     h.displayHistoryPreview(page,0,0);if(h.ready!=0)throw new AssertionError("empty preview");
     for(int i=30;i>0;i--)page.add(new TGMessage(i));
-    h.displayHistoryPreview(page,20,14);
+    h.displayHistoryPreview(page,20,14);if(h.historyPreviewNewestId!=30)throw new AssertionError("where the snapshot ends");
     if(h.ready!=1||h.adapter.rows.size()!=30||h.position!=10||h.offset!=14)throw new AssertionError("full viewport must be placed before readiness");
     h.displayHistoryPreview(page,20,MessageHistoryPreview.OFFSET_TOP);
     if(h.position!=10||h.offset!=900-60||page.get(10).builtWidth!=300)throw new AssertionError("unread anchor must sit at the top like an unread entry");

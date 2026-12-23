@@ -151,6 +151,8 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
   private static final int DELETE_STALE_CHANNELS = 27;
   private static final int RESET_CALL_CHANNELS = 28;
   private static final int ON_HIDDEN_USERS_CHANGED = 29;
+  private static final int ON_MESSAGES_DELETED = 30;
+  private static final int ON_MENTION_READ = 31;
 
   @SuppressWarnings("DeprecatedIsStillUsed")
   @Deprecated
@@ -562,6 +564,16 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
         }
         case ON_HIDDEN_USERS_CHANGED: {
           ((TdlibNotificationManager) object).onHiddenUsersChangedImpl();
+          break;
+        }
+        case ON_MESSAGES_DELETED: {
+          Object[] data = (Object[]) object;
+          ((TdlibNotificationManager) data[0]).onMessagesDeletedImpl((TdApi.UpdateDeleteMessages) data[1], (long) data[2]);
+          break;
+        }
+        case ON_MENTION_READ: {
+          Object[] data = (Object[]) object;
+          ((TdlibNotificationManager) data[0]).onMentionReadImpl((long) data[1], (long) data[2]);
           break;
         }
         case REMOVE_NOTIFICATIONS: {
@@ -3257,6 +3269,34 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
     queue.send(ON_HIDDEN_USERS_CHANGED, this);
   }
 
+  /**
+   * @param update with its message ids in ascending order
+   * @param lastReadMessageId the chat's read position at the time of the update
+   */
+  @AnyThread
+  public void onMessagesDeleted (TdApi.UpdateDeleteMessages update, long lastReadMessageId) {
+    queue.send(ON_MESSAGES_DELETED, new Object[] {this, update, lastReadMessageId});
+  }
+
+  @AnyThread
+  public void onMentionRead (TdApi.UpdateMessageMentionRead update) {
+    queue.send(ON_MENTION_READ, new Object[] {this, update.chatId, update.unreadMentionCount != 0 ? update.messageId : 0L});
+  }
+
+  @AnyThread
+  public void onUnreadMentionCount (TdApi.UpdateChatUnreadMentionCount update) {
+    if (update.unreadMentionCount == 0) {
+      queue.send(ON_MENTION_READ, new Object[] {this, update.chatId, 0L});
+    }
+  }
+
+  @AnyThread
+  public void onNewChat (TdApi.Chat chat) {
+    if (notification.areMentionsOutdated(chat)) {
+      queue.send(ON_MENTION_READ, new Object[] {this, chat.id, 0L});
+    }
+  }
+
   @AnyThread
   public void onDropNotificationData (boolean hideAll) {
     queue.send(ON_DROP_NOTIFICATION_DATA, hideAll ? 1 : 0, 0, this);
@@ -3383,6 +3423,16 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
   @NotificationThread
   private void onHiddenUsersChangedImpl () {
     notification.onHiddenUsersChanged();
+  }
+
+  @NotificationThread
+  private void onMessagesDeletedImpl (TdApi.UpdateDeleteMessages update, long lastReadMessageId) {
+    notification.onMessagesDeleted(update.chatId, update.messageIds, lastReadMessageId);
+  }
+
+  @NotificationThread
+  private void onMentionReadImpl (long chatId, long messageId) {
+    notification.onMentionRead(chatId, messageId);
   }
 
   @NotificationThread

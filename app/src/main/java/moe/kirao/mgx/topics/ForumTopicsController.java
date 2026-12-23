@@ -394,7 +394,10 @@ public final class ForumTopicsController extends RecyclerViewController<ForumTop
     tdlib.send(new TdApi.SearchChatMessages(chatId, null, "", null, 0, 0, 1, new TdApi.SearchMessagesFilterUnreadMention()), (found, error) -> runOnUiThreadOptional(() -> {
       if (found != null && found.messages.length > 0) {
         TdApi.Message message = found.messages[0];
-        if (message.topicId instanceof TdApi.MessageTopicForum) {
+        if (moe.kirao.mgx.MoexMessageFilter.isHiddenUnreadMention(tdlib, message, false)) {
+          // Nothing to open: read, and the next tap goes on with the one after it.
+          tdlib.send(new TdApi.OpenMessageContent(chatId, message.id), tdlib.typedOkHandler());
+        } else if (message.topicId instanceof TdApi.MessageTopicForum) {
           XgramForums.openTopicLink(this, chatId, (TdApi.MessageTopicForum) message.topicId, message, null);
         } else {
           XgramForums.openTopicLink(this, chatId, new TdApi.MessageTopicForum(XgramForums.GENERAL_TOPIC_ID), message, null);

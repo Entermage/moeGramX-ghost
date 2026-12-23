@@ -39,7 +39,8 @@ public class HistoryTailHarness {
     START
     READ
   }
-  static class Loader {boolean postponeEnd(){return false;}
+  static class HiddenStretch {MessageId cursor;}
+  static class Loader {HiddenStretch hiddenBelow=new HiddenStretch();boolean isPageWaiting,listCanLoadTop,listCanLoadBottom;boolean isEndReached(MessageId id){return end;}boolean postponeEnd(){return false;}boolean retryFilterReload(){return false;}
     static final int CHUNK_SIZE_SMALL=20,MODE_INITIAL=0,MODE_REPEAT_INITIAL=3;
     MessagesManager manager;Loader(MessagesManager m){manager=m;}
     final Object lock=new Object();boolean retainingHistory,retainedCanLoadTop,retainedCanLoadBottom;

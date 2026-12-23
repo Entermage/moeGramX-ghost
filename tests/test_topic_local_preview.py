@@ -200,17 +200,19 @@ public class Harness {
   final Manager manager = new Manager();
   final Object lock = new Object();
   boolean historyPreviewShown, historyPreviewAttempted, historyPreviewToEnd, unreadNavigationPending, resolvedUnreadTarget,
-    unreadNavigationStopped, unreadAnchorUnavailable, resumeUnreadOnFocus, foundUnreadAtLeastOnce,
+    unreadNavigationStopped, unreadAnchorUnavailable, resumeUnreadOnFocus, resumesWithStored, skippedUnread, foundUnreadAtLeastOnce,
     loadingSupportsFilteredContinuation, loadingLocal, loadingAllowMoreTop, loadingAllowMoreBottom, canLoadTop, canLoadBottom, isLoading; Object pausedUnreadSearch, resumeTarget;
   MoexShadowUnreadManager.HiddenUsersCallback hiddenUsersCallback; Runnable retryHiddenUsersLoad;
   Object visibleUnreadAnchor, scrollMessageId, lastFromMessageId, mergeChunk, lastHandler;
   final TreeMap<Long, Object> unreadAnchorMessages = new TreeMap<>();
   final java.util.concurrent.atomic.AtomicLong filteredEndMessageId = new java.util.concurrent.atomic.AtomicLong();
+  final java.util.Queue<Object> hiddenMentions = new java.util.ArrayDeque<>();
   void resetFilteredContinuation () { }
   int scrollHighlightMode, knownTotalMessageCount, filteredPageContinuationCount, mergeMode, retryCancels;
   Cancellable sponsoredResultHandler;
   void restoreRetainedHistory() {}
   void cancelHistoryPreviewRetry() { retryCancels++; }
+  String refusedMorePage; volatile boolean isPageWaiting; boolean listCanLoadTop, listCanLoadBottom; final Map<Long, TdApi.Message> replacedMessages = new HashMap<>(); long missedMessageId; final Set<Long> deletedMessageIds = new HashSet<>();
 
   /** Scans followed for the account now. */
   static int trackers(Tdlib t) {
@@ -395,7 +397,7 @@ public class Harness {
 
     // As the review found it: another topic's window exists, this one has none.
     h = new Harness();
-    MessageHistoryPreview.put(h.tdlib, 100, 9, new TdApi.Message[] {m(100, 9, 800)}, 800, 0, true);
+    MessageHistoryPreview.put(h.tdlib, 100, 9, new TdApi.Message[] {m(100, 9, 800)}, 800, 0, true, 0);
     h.tryLocalTopicPreview(new MessageId(0, true), false);
     h.tdlib.reply(new TdApi.Messages(page(300, 201, 300, 290, 280, 270, 260, 250)));
     h.tdlib.l.listener.onMessagesDeleted(100, new long[] {280});

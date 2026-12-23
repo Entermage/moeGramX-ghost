@@ -24,7 +24,7 @@ public class NotificationHarness {
     static class Notification {int id;Object type;Notification(int i,Object t){id=i;type=t;}}
     static class NotificationGroupTypeMessages {}
     static class NotificationGroupTypeMentions {}
-    static class UpdateNotificationGroup {int notificationGroupId=7;Object type=new NotificationGroupTypeMessages();Notification[] addedNotifications;}
+    static class UpdateNotificationGroup {int notificationGroupId=7;long chatId=9;Object type=new NotificationGroupTypeMessages();Notification[] addedNotifications;}
     static class RemoveNotification {int group,id;RemoveNotification(int g,int i){group=g;id=i;}}
   }
   static class Client {List<Integer> removed=new ArrayList<>();void send(TdApi.RemoveNotification q,Object handler){if(q.group!=7)throw new AssertionError("wrong group");removed.add(q.id);}}
@@ -32,7 +32,7 @@ public class NotificationHarness {
   static boolean lastMentionGroup;
   static class Mute {static boolean dropsNotification(Tdlib t,TdApi.Message m,boolean mentionGroup){lastMentionGroup=mentionGroup;return m.muted;}}
   final Tdlib tdlib=new Tdlib();
-  void drop(int group,int id,Object type){tdlib.client().send(new TdApi.RemoveNotification(group,id),tdlib.silentHandler());}
+  void drop(int group,long chatId,boolean mention,int id,Object type,boolean shown){if(chatId!=9||shown)throw new AssertionError("a new notification of this chat");tdlib.client().send(new TdApi.RemoveNotification(group,id),tdlib.silentHandler());}
   METHOD
   static void check(boolean b,String m){if(!b)throw new AssertionError(m);}
   static TdApi.Notification message(int id,boolean muted){return new TdApi.Notification(id,new TdApi.NotificationTypeNewMessage(muted));}

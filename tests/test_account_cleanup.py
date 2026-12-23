@@ -18,6 +18,9 @@ TG = ROOT / "app/src/main/java/org/thunderdog/challegram/telegram"
 MOEX = ROOT / "app/src/main/java/moe/kirao/mgx"
 TDAPI = ROOT / "tdlib/src/main/java/org/drinkless/tdlib/TdApi.java"
 
+# Kept for each notification, chat or request of an account.
+PREFIXES = ("DISMISS_MESSAGE_PREFIX", "DISMISS_REQUESTS_PREFIX", "NOTIFICATION_GROUP_DATA_PREFIX", "NOTIFICATION_DATA_PREFIX", "DROPPED_NOTIFICATION_PREFIX")
+
 FILES = {
     "androidx/annotation/Nullable.java": "package androidx.annotation; public @interface Nullable {}",
     "androidx/annotation/NonNull.java": "package androidx.annotation; public @interface NonNull {}",
@@ -121,6 +124,7 @@ public class CleanupHarness {
     forum.setForumLayout(11, -100, ForumSettings.FORUM_LAYOUT_LIST);
     config.setMainBlockedUsers(1, 500, new long[] {42, 43}); config.setMainBlockedUsers(11, 501, new long[] {99});
     invalidated.clear(); notified.clear();
+    for (int slotId : new int[] {1, 11}) for (String prefix : TdlibSettingsManager.PREFIXES) Settings.instance().pmc.putInt(TdlibSettingsManager.key(prefix + "7", slotId), 1);
 
     Tdlib slot = new Tdlib(1); TdlibSettingsManager settings = new TdlibSettingsManager(slot);
     slot.listeners.componentDelegates.add(settings);
@@ -144,6 +148,10 @@ public class CleanupHarness {
     check(forum.forumLayout(1, -100) == ForumSettings.FORUM_LAYOUT_GROUP && forum.lastForumTab(1, -100, -1) == -1 &&
       !forum.forumTabsOnSide(1, -100), "slot reuse must not inherit topic layouts");
     check(invalidated.equals(List.of(1)) && notified.equals(List.of("shadow_banned_users_1:[42]->[]")), "open filters drop the old list");
+    for (String prefix : TdlibSettingsManager.PREFIXES) {
+      check(!Settings.instance().pmc.contains(TdlibSettingsManager.key(prefix + "7", 1)), "slot reuse must not inherit " + prefix);
+      check(Settings.instance().pmc.contains(TdlibSettingsManager.key(prefix + "7", 11)), "a logout touches " + prefix + " of another slot");
+    }
     check(config.isShadowBanned(11, 99) && forum.forumLayout(11, -100) == ForumSettings.FORUM_LAYOUT_LIST, "other slots keep their data");
     slot.updateAuthState(new TdApi.AuthorizationStateClosing());
     slot.updateAuthState(new TdApi.AuthorizationStateClosed());
@@ -169,9 +177,11 @@ def sources(settings_text=None):
     cleanup = method(settings, "public synchronized void onPerformUserCleanup ()").replace("moe.kirao.mgx.MoexConfig.instance()", "MoexConfig.instance()")
     restart = method(settings, "public void onPerformRestart ()")
     constants = sorted(set(re.findall(r"\bkey\(([A-Z][A-Z0-9_]+), accountId\)", cleanup)))
+    assert set(PREFIXES) <= set(constants), "a logout keeps what is stored for each notification"
     fields = sorted(set(re.findall(r"\b(_[A-Za-z0-9]+) =", cleanup)))
     declarations = "\n".join([f'    static final String {c} = "{c.lower()}";' for c in constants] +
-                             [f"    Object {f};" for f in fields])
+                             [f"    Object {f};" for f in fields] +
+                             ["    static final String[] PREFIXES = {" + ", ".join(sorted(c for c in constants if c in PREFIXES)) + "};"])
     moex_methods = "\n".join(method(moex, s) for s in (
         "private static String shadowBannedUsersKey (", "public synchronized boolean isShadowBanned (",
         "public synchronized void setShadowBanned (", "public synchronized long[] getShadowBannedUsers (",

@@ -192,6 +192,7 @@ public class MessagesAdapter extends RecyclerView.Adapter<MessagesHolder> {
   // Data getters
 
   public TGMessage getTopMessage () {
+    final ArrayList<TGMessage> items = this.items;
     if (items == null)
       return null;
     // FIXME #thread-safe Replace this dumb crash fix with proper thread safety
@@ -217,7 +218,12 @@ public class MessagesAdapter extends RecyclerView.Adapter<MessagesHolder> {
   }
 
   public TGMessage getMessage (int index) {
-    return items == null || index < 0 || index >= items.size() ? null : items.get(index);
+    final ArrayList<TGMessage> items = this.items;
+    try {
+      return items == null || index < 0 || index >= items.size() ? null : items.get(index);
+    } catch (IndexOutOfBoundsException e) {
+      return null; // Removed meanwhile: the loader asks from its thread, too.
+    }
   }
 
   public TGMessage getItem (int index) {
@@ -237,6 +243,15 @@ public class MessagesAdapter extends RecyclerView.Adapter<MessagesHolder> {
       int oldestIndex = Math.min(index + 1, items.size() - 1);
       notifyItemRangeChanged(newestIndex, oldestIndex - newestIndex + 1);
     }
+  }
+
+  /** For a message that comes after the row at the index was added, but belongs before it. */
+  public void insertMessage (int index, TGMessage message) {
+    items.add(index, message);
+    notifyItemInserted(index);
+    int newestIndex = TGMessage.remergeItems(items, index, Math.max(index - 1, 0));
+    int oldestIndex = Math.min(index + 1, items.size() - 1);
+    notifyItemRangeChanged(newestIndex, oldestIndex - newestIndex + 1);
   }
 
   public int getMessageCount () {
@@ -450,11 +465,13 @@ public class MessagesAdapter extends RecyclerView.Adapter<MessagesHolder> {
     }
   }
 
-  private boolean hasMessageContainer (long messageId) {
+  private boolean hasMessageContainer (TGMessage message) {
     if (items == null) {
       return false;
     }
-    final boolean isOrderedByIds = !manager.needSort();
+    final long messageId = message.getId();
+    // An own message keeps its row once it is sent, but is then newer than those that came meanwhile
+    final boolean isOrderedByIds = !manager.needSort() && !message.isOutgoing();
     for (TGMessage item : items) {
       if (item.isDescendantOrSelf(messageId)) {
         return true;
@@ -469,7 +486,7 @@ public class MessagesAdapter extends RecyclerView.Adapter<MessagesHolder> {
   }
 
   public boolean addMessageImpl (TGMessage message, boolean top, boolean needScrollToBottom) {
-    if (manager.needRemoveDuplicates() && hasMessageContainer(message.getId()))
+    if (manager.needRemoveDuplicates() && hasMessageContainer(message))
       return false;
 
     if (manager.needSort() && items != null && !items.isEmpty()) {
@@ -623,10 +640,48 @@ public class MessagesAdapter extends RecyclerView.Adapter<MessagesHolder> {
     return -1;
   }
 
+  /** An album of which the list has a row with only some of its messages, as they came one by one, gets the others from the page. */
+  private void joinAlbums (List<TGMessage> page) {
+    for (int i = page.size() - 1; i >= 0; i--) {
+      final TGMessage album = page.get(i);
+      final TdApi.Message[] messages = album.getAllMessages();
+      if (messages.length < 2) continue;
+      int index = -1;
+      boolean hasMore = false, isInOneRow = true;
+      for (TdApi.Message message : messages) {
+        final int at = indexOfMessageContainer(message.id);
+        hasMore |= at == -1;
+        isInOneRow &= at == -1 || index == -1 || at == index;
+        if (at != -1) index = at;
+      }
+      if (index == -1) continue;
+      page.remove(i);
+      if (!page.isEmpty()) TGMessage.remergeItems(page, Math.max(i - 1, 0), Math.max(i - 1, 0));
+      if (!hasMore) continue;
+      final TGMessage row = items.get(index);
+      final TdApi.Message[] shown = row.getAllMessages();
+      boolean hasAll = isInOneRow;
+      for (TdApi.Message message : shown) hasAll &= album.isDescendantOrSelf(message.id);
+      if (hasAll) {
+        replaceItem(index, album);
+        continue;
+      }
+      final long oldest = row.getSmallestId(), newest = row.getBiggestId();
+      for (int j = messages.length - 1; j >= 0; j--) {
+        if (messages[j].id < oldest && indexOfMessageContainer(messages[j].id) == -1) row.combineWith(messages[j], false);
+      }
+      for (TdApi.Message message : messages) {
+        if (message.id > newest && indexOfMessageContainer(message.id) == -1) row.combineWith(message, true);
+      }
+      notifyItemChanged(index);
+    }
+  }
+
   public void addMessages (List<TGMessage> items, boolean fromTop) {
     if (this.items == null) {
       this.items = new ArrayList<>(INITIAL_CAPACITY);
     }
+    if (!this.items.isEmpty() && manager.needRemoveDuplicates()) joinAlbums(items);
 
     final int count = this.items.size();
 

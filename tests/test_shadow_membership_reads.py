@@ -43,8 +43,8 @@ __HARNESS__
         "public static class Error extends Object {",
         "public static class Error extends Object { public static final int CONSTRUCTOR=9; public int getConstructor(){return CONSTRUCTOR;}",
     ).replace(
-        'public String content="ordinary";',
-        'public String content="ordinary"; public boolean isOutgoing; public Object sendingState;',
+        'public java.lang.Object content="ordinary";',
+        'public java.lang.Object content="ordinary"; public boolean isOutgoing; public Object sendingState;',
     ).replace("public class TdApi {", r"""
 public class TdApi {
   public static class ChatType {public int getConstructor(){return 0;}}

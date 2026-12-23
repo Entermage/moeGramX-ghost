@@ -32,8 +32,11 @@ public class TdApi {
   }
   public static class MessageContent { public String text="Amazon secret"; }
   public static class FormattedText { public String text; public FormattedText(String t) { text=t; } }
+  public static class MessageVoiceNote extends MessageContent {}
+  public static class MessageVideoNote extends MessageContent {}
+  public static class MessageLiveLocation extends MessageContent {}
   public static class Message {
-    public long chatId=-100, id=10, userId=42;
+    public long chatId=-100, id=10, userId=42; public boolean containsUnreadMention;
     public MessageContent content=new MessageContent();
   }
   public static class Chat { public java.lang.Object photo=new java.lang.Object(); }
@@ -127,7 +130,7 @@ public class MoexConfig {
   public String getString(String k,String d) { return (String)db.getOrDefault(k,d); }
   __METHODS__
 }
-class MoexShadowUnreadManager { static boolean isInSavedMainList(org.thunderdog.challegram.telegram.Tdlib t,long u) { return false; } static void invalidateAccount(int id) {} static boolean isMainBlocked(org.thunderdog.challegram.telegram.Tdlib t,long u) { return t.chatFullyBlocked(tgx.td.ChatId.fromUserId(u)); } }
+class MoexShadowUnreadManager { static long hiddenUsersRevision(org.thunderdog.challegram.telegram.Tdlib t) { return 0; } static boolean isInSavedMainList(org.thunderdog.challegram.telegram.Tdlib t,long u) { return false; } static void invalidateAccount(int id) {} static boolean isMainBlocked(org.thunderdog.challegram.telegram.Tdlib t,long u) { return t.chatFullyBlocked(tgx.td.ChatId.fromUserId(u)); } }
 '''.replace("__METHODS__", methods)
     return sources
 

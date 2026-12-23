@@ -5215,22 +5215,29 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
     return null;
   }
 
+  // Own messages keep their place in the album once they are sent, which may happen in another order
   public final long getSmallestId () {
+    long id = msg.id;
     synchronized (this) {
-      if (combinedMessages != null && !combinedMessages.isEmpty()) {
-        return combinedMessages.get(0).id;
+      if (combinedMessages != null) {
+        for (TdApi.Message message : combinedMessages) {
+          id = Math.min(id, message.id);
+        }
       }
     }
-    return msg.id;
+    return id;
   }
 
   public final long getBiggestId () {
+    long id = msg.id;
     synchronized (this) {
-      if (combinedMessages != null && !combinedMessages.isEmpty()) {
-        return combinedMessages.get(combinedMessages.size() - 1).id;
+      if (combinedMessages != null) {
+        for (TdApi.Message message : combinedMessages) {
+          id = Math.max(id, message.id);
+        }
       }
     }
-    return msg.id;
+    return id;
   }
 
   public final TdApi.Message getOldestMessage () {
@@ -5488,6 +5495,14 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
 
   public final boolean isSending () {
     return msg.sendingState != null && msg.sendingState.getConstructor() == TdApi.MessageSendingStatePending.CONSTRUCTOR && !tdlib.qack().isMessageAcknowledged(msg.chatId, msg.id);
+  }
+
+  /** Unlike isSending() also those the server has acknowledged, but not given an identifier yet. */
+  public final boolean hasUnsentMessages () {
+    for (TdApi.Message message : getAllMessages()) {
+      if (message.sendingState != null && message.sendingState.getConstructor() == TdApi.MessageSendingStatePending.CONSTRUCTOR) return true;
+    }
+    return false;
   }
 
   public final boolean isPsa () {

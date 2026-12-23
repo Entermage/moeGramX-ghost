@@ -39,6 +39,7 @@ class EmptyCommentThreadTest(unittest.TestCase):
             'public void loadFromStart (MessageId startMessageId, boolean retain)',
             'public void loadFromMessage (MessageId messageId, final int highlightMode, boolean force)',
             'private void loadFromMessage (MessageId messageId, final int highlightMode, boolean force, @Nullable VisibleUnreadAnchor',
+            'private MessageId unreadSearchPage (',
             'private void loadUnreadSearchPage (',
         ))
         harness = r'''
@@ -104,7 +105,8 @@ public class EmptyCommentHarness {
     boolean inPreviewMode() { return false; }
     boolean isInForceTouchMode() { return false; }
   }
-  static class Loader {boolean postponeEnd(){return false;}
+  static class HiddenStretch {MessageId cursor;}
+  static class Loader {HiddenStretch hiddenBelow=new HiddenStretch();boolean postponeEnd(){return false;}
     static final int SPECIAL_MODE_NONE=0, MODE_INITIAL=0, MODE_REPEAT_INITIAL=3,
       CHUNK_SIZE_SMALL=19, CHUNK_SEARCH_OFFSET=-19,CHUNK_SIZE_SEARCH=33;
     int specialMode=SPECIAL_MODE_NONE; Object searchFilter;

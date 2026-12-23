@@ -349,6 +349,7 @@ public class MoexConfig {
     boolean oldValue = filterInChats;
     filterInChats = enabled;
     putBoolean(KEY_FILTER_IN_CHATS, enabled);
+    MoexMessageFilter.onConfigChanged();
     notifyClientListeners(KEY_FILTER_IN_CHATS, enabled, oldValue);
   }
 

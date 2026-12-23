@@ -261,7 +261,7 @@ public class ChatAnchorHarness {
         cancel = block(LOADER, "public void cancelUnreadNavigation ()")
         self.assertIn("contextId++", cancel)
         self.assertIn("lastHandler = null", cancel)
-        self.assertIn("canLoadBottom = resumeUnreadOnFocus || unreadPreviousCanLoadBottom", cancel)
+        self.assertIn("canLoadBottom = !isLoaded || unreadPreviousCanLoadBottom", cancel)
         self.assertIn("resumeUnreadOnFocus = manager.getAdapter().getMessageCount() == 0", cancel)
         self.assertIn("cancelUnreadNavigation();", block(LOADER, "public void onUserDrag ()"))
         following = block(LOADER, "private void continueUnreadSearch (")
