@@ -684,7 +684,10 @@ public class TdlibFilesManager implements GlobalConnectionListener {
   public boolean downloadAutomatically (@NonNull TdApi.File file, @Nullable TdApi.ChatType chat, @MediaDownloadType int mediaType, boolean force, long chatId, long messageId) {
     synchronized (this) {
       if (canAutomaticallyDownload(file, mediaType, chat) && (!TD.isFileLoaded(file) || force)) {
-        downloadMessageFile(file, chatId, messageId, PRIORITY_AUTOMATIC_DOWNLOAD);
+        if ((mediaType & DOWNLOAD_FLAGS_LISTED) != 0) {
+          addFileToDownloads(file, chatId, messageId, PRIORITY_AUTOMATIC_DOWNLOAD);
+        }
+        downloadFile(file);
         return true;
       }
     }
@@ -944,8 +947,23 @@ public class TdlibFilesManager implements GlobalConnectionListener {
     tdlib.client().send(new TdApi.ToggleDownloadIsPaused(download.fileId, false), tdlib.silentHandler());
   }
 
+  /** Whether a paused download could start automatically: {@link #loadPausedDownloads} must not wait then. */
+  boolean canAutomaticallyDownloadListedFiles () {
+    return ((downloadInPrivateChats | downloadInGroupChats | downloadInChannelChats) & DOWNLOAD_FLAGS_LISTED) != 0;
+  }
+
+  /**
+   * Makes TDLib read its list of downloads, which resumes the unfinished ones. Unlike a search,
+   * this doesn't read the message of each entry.
+   */
+  void resumeListedDownloads () {
+    // There is no file 0: the request fails after the list was read and changes nothing in it
+    tdlib.client().send(new TdApi.ToggleDownloadIsPaused(0, false), ignored -> { });
+  }
+
   void loadPausedDownloads (String offset) {
-    tdlib.send(new TdApi.SearchFileDownloads("", true, false, offset, 100), (found, error) -> {
+    // Optional: the instance may be paused before a page is answered. The next instance reads the list again.
+    tdlib.sendOptional(new TdApi.SearchFileDownloads("", true, false, offset, 100), Tdlib.ResultHandler.<TdApi.FoundFileDownloads>toTdlibHandler((found, error) -> {
       if (found == null) {
         return;
       }
@@ -959,7 +977,7 @@ public class TdlibFilesManager implements GlobalConnectionListener {
       if (found.files.length > 0 && !StringUtils.isEmpty(found.nextOffset)) {
         loadPausedDownloads(found.nextOffset);
       }
-    });
+    }));
   }
 
   public boolean hasPendingOperation (int fileId) {
@@ -1118,6 +1136,10 @@ public class TdlibFilesManager implements GlobalConnectionListener {
   public static final int DOWNLOAD_FLAG_MUSIC = 0x10;
   public static final int DOWNLOAD_FLAG_GIF = 0x20;
   public static final int DOWNLOAD_FLAG_VIDEO_NOTE = 0x40;
+
+  // Only documents, music and videos enter TDLib's list of downloads, see addFileToDownloads
+  private static final int DOWNLOAD_FLAGS_LISTED =
+    DOWNLOAD_FLAG_VIDEO | DOWNLOAD_FLAG_FILE | DOWNLOAD_FLAG_MUSIC;
 
   private static final int DOWNLOAD_PRIVATE_SHIFT = 8;
   private static final int DOWNLOAD_GROUPS_SHIFT = 16;

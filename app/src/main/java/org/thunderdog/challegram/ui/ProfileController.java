@@ -23,6 +23,7 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
@@ -60,7 +61,6 @@ import org.thunderdog.challegram.U;
 import org.thunderdog.challegram.component.MediaCollectorDelegate;
 import org.thunderdog.challegram.component.attach.AvatarPickerManager;
 import org.thunderdog.challegram.component.base.SettingView;
-import org.thunderdog.challegram.component.dialogs.ChatView;
 import org.thunderdog.challegram.config.Config;
 import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.data.ContentPreview;
@@ -1631,10 +1631,6 @@ public class ProfileController extends ViewController<ProfileController.Args> im
     };
     ViewSupport.setThemedBackground(contentView, ColorId.background, this);
     contentView.setLayoutParams(FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-    ChatView personalChatView = new ChatView(context, tdlib);
-    personalChatView.setLayoutParams(FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    personalChatView.setVisibility(View.GONE);
 
     // ViewPager with shared media
     pager = new RtlViewPager(context);
@@ -3392,6 +3388,8 @@ public class ProfileController extends ViewController<ProfileController.Args> im
 
   private int xgramTopicId;
   @Nullable private TdApi.ForumTopic xgramTopic;
+  private static final long XGRAM_TOPIC_FRESH_MS = 2000; // longer than a page takes to open
+  private long xgramTopicReceivedAt; // UI thread. elapsedRealtime of the last answer, 0 before the first one
   @Nullable private String xgramTopicLink;
   @Nullable private moe.kirao.mgx.topics.TopicHeaderIcon xgramTopicIcon;
 
@@ -3408,6 +3406,7 @@ public class ProfileController extends ViewController<ProfileController.Args> im
       if (topic != null) {
         moe.kirao.mgx.topics.XgramTopicMute.onSettings(tdlib, chat.id, topic);
         xgramTopic = topic;
+        xgramTopicReceivedAt = SystemClock.elapsedRealtime();
         xgramOnTopicChanged();
       }
     }));
@@ -3421,6 +3420,11 @@ public class ProfileController extends ViewController<ProfileController.Args> im
         }
       }));
     }
+  }
+
+  /** The answer came while the page was opening. A page restored below another one may get its first focus much later. */
+  private boolean xgramTopicIsFresh () {
+    return xgramTopicReceivedAt != 0 && SystemClock.elapsedRealtime() - xgramTopicReceivedAt < XGRAM_TOPIC_FRESH_MS;
   }
 
   /** XGram: the notifications row follows the topic (muted from this page, or from anywhere else). */
@@ -5700,8 +5704,8 @@ public class ProfileController extends ViewController<ProfileController.Args> im
   @Override
   public void onFocus () {
     super.onFocus();
-    if (xgramTopicId != 0) {
-      xgramLoadTopic(); // XGram: after editing or muting the topic
+    if (xgramTopicId != 0 && (oneShot || !xgramTopicIsFresh())) {
+      xgramLoadTopic(); // XGram: after editing or muting the topic. The first focus repeats only a failed or old request
     }
     if (!oneShot) {
       oneShot = true;

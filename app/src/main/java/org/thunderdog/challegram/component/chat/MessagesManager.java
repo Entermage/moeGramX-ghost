@@ -1400,10 +1400,7 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
       }
       fresh.sort((a,b) -> Long.compare(b.getBiggestId(), a.getBiggestId()));
     }
-    TGMessage previous = null;
-    for (int i=fresh.size()-1; i>=0; i--) {
-      TGMessage row = fresh.get(i); row.mergeWith(previous, i==0); row.prepareLayout(); previous=row;
-    }
+    TGMessage.remergeAll(fresh);
     adapter.resetMessages(fresh);
     for (TGMessage row : oldRows) if (!fresh.contains(row)) row.onDestroy();
     int position = adapter.indexOfMessageContainer(anchorId);
@@ -1424,13 +1421,15 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
       if (fresh.get(i).wouldCombineWith(album[0])) edge = fresh.get(i);
     }
     if (edge == null) return;
+    boolean isCombined = false;
     for (int i = album.length - 1; i >= 0 && isContinuous; i--) {
-      if (album[i].id < oldest) edge.combineWith(album[i], false);
+      if (album[i].id < oldest) isCombined |= edge.combineWith(album[i], false);
     }
     for (TdApi.Message message : album) {
       if (message.id > newest && (isEnd || isContinuous && message.id <= historyPreviewNewestId) &&
-          !MoexMessageFilter.shouldHideInChat(tdlib, message, isChannel())) edge.combineWith(message, true);
+          !MoexMessageFilter.shouldHideInChat(tdlib, message, isChannel())) isCombined |= edge.combineWith(message, true);
     }
+    if (isCombined) edge.rebuildLayout(); // combineWith rebuilds only the content, not what is around it
   }
 
   /**

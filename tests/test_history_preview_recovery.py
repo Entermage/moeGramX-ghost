@@ -294,8 +294,9 @@ public class Harness {
     boolean supportsHistoryPreview () { return true; }
     void retryHiddenUsersOnFocus () { }
     boolean canLoadBottom () { return retainingHistory ? retainedCanLoadBottom : canLoadBottom; }
-    MessageId getStartTop () { return manager.adapter.rows.isEmpty() ? null : new MessageId(100, manager.adapter.rows.get(manager.adapter.rows.size() - 1).id); }
-    MessageId getStartBottom () { return manager.adapter.rows.isEmpty() ? null : new MessageId(100, manager.adapter.rows.get(0).id); }
+    int edges; // each looks through all rows
+    MessageId getStartTop () { edges++; return manager.adapter.rows.isEmpty() ? null : new MessageId(100, manager.adapter.rows.get(manager.adapter.rows.size() - 1).id); }
+    MessageId getStartBottom () { edges++; return manager.adapter.rows.isEmpty() ? null : new MessageId(100, manager.adapter.rows.get(0).id); }
     TdApi.Message[] finishVisibleUnreadPage (boolean found) { visibleUnreadAnchor = null; return fallback; }
     void processMessages (long context, TdApi.Message[] messages, int count, String next, long nextId, boolean find, Object missing) { processed.add(context); }
     // TDLib transport double: records the function instead of sending it.
@@ -858,6 +859,28 @@ public class Harness {
     loader.manager.adapter.rows.remove(1); check(loader.loadMore(true), "a page refused before that wait, maybe stored since, is asked for");
   }
 
+  /** Each frame of a scroll near an end asks for more, mostly where nothing is left: that must not cost a look through all rows. */
+  static void scrollAtReachedEnd () {
+    for (int kind = 0; kind < 3; kind++) {
+      MessagesLoader loader = searching(0, kind); loader.loadFromStart(new MessageId(100, 0)); loader.publish(); looper.clear();
+      for (long id = 900; id > 600; id -= 10) loader.manager.adapter.rows.add(new TGMessage(id));
+      for (int wait = 0; wait < 2; wait++) {
+        if (wait == 1) loader.noteServerWait(flood(300), loader.historyKey(), true, new MessageId(100, 300));
+        for (boolean top : new boolean[] {true, false}) {
+          loader.canLoadTop = !top; loader.canLoadBottom = top; loader.edges = 0; int sent = loader.requests.size();
+          for (int i = 0; i < 20; i++) check(!loader.loadMore(top), "nothing is left there");
+          check(loader.edges == 0 && loader.requests.size() == sent && pending() == 0, "rows are looked through at an end that is reached");
+        }
+      }
+      // A page was read that ends the list, but the rows before it are still shown: the end counts for those.
+      loader.historyPreviewAllowedAt.clear(); loader.refusedPages.clear(); loader.isPageWaiting = true; loader.canLoadTop = loader.canLoadBottom = false; loader.listCanLoadTop = loader.listCanLoadBottom = false;
+      check(!loader.loadMore(true) && !loader.loadMore(false) && loader.edges == 0, "nor while a page waits");
+      loader.isPageWaiting = false; loader.canLoadTop = loader.canLoadBottom = true; loader.edges = 0;
+      check(loader.loadMore(false) && loader.last().from.getMessageId() == 900 && loader.edges == 1, "one look for the page below, " + loader.edges); loader.publish(); loader.edges = 0;
+      check(loader.loadMore(true) && loader.last().from.getMessageId() == 610 && loader.edges == 1, "one look for the page above, " + loader.edges);
+    }
+  }
+
   /** The server refuses the pages of a topic for good, but a new message arrived. */
   static void refusedPages () {
     for (int kind = 0; kind < 3; kind++) {
@@ -1175,6 +1198,7 @@ public class Harness {
       case "first-page-message": messageBeforeFirstPage(); break;
       case "hidden-wait": hiddenPagesWithinServerWait(); break;
       case "scroll-wait": scrollWithinServerWait(); break;
+      case "scroll-end": scrollAtReachedEnd(); break;
       case "unread-wait-changed": changedWithinServerWait(); break;
       case "unread-end": endWhileSearching(); break;
       case "filter-changed": changedBeforeFirstPage(); break;
@@ -1430,6 +1454,17 @@ class HistoryPreviewRecoveryTest(unittest.TestCase):
 
     def test_scrolling_asks_for_nothing_within_the_servers_wait(self):
         self.assert_passes("scroll-wait")
+
+    def test_scrolling_at_a_reached_end_reads_only_flags(self):
+        self.assert_passes("scroll-end")
+
+    def test_negative_rows_looked_through_at_a_reached_end(self):
+        self.negative("    if (fromTop ? !canLoadTop() : !(isPageWaiting ? listCanLoadBottom : hasMoreBelow)) {", "    if (false) {",
+                      "scroll-end", "rows are looked through at an end that is reached")
+
+    def test_negative_rows_looked_through_for_the_server(self):
+        self.negative("    if (refusedPages.isEmpty()) return false; // without looking through the rows for their edge\n", "",
+                      "scroll-end", "one look for the page below")
 
     def test_negative_message_before_the_first_page_ends_the_retries(self):
         self.negative("(failedMode == MODE_INITIAL || failedMode == MODE_MORE_TOP) && !historyPublished && !historyPreviewShown)) {", "false)) {",

@@ -85,6 +85,7 @@ import org.thunderdog.challegram.config.Config;
 import org.thunderdog.challegram.config.Device;
 import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.data.InlineResult;
+import org.thunderdog.challegram.data.TGChat;
 import org.thunderdog.challegram.data.TGReaction;
 import org.thunderdog.challegram.mediaview.MediaViewController;
 import org.thunderdog.challegram.navigation.ActivityResultHandler;
@@ -1300,9 +1301,29 @@ public abstract class BaseActivity extends FragmentActivity implements View.OnTo
     }
   }
 
+  // Activities of any kind between their onStart and onStop: the ones that can be seen. Both UI thread only
+  private static int startedCount;
+  private boolean isStarted;
+
+  private void setStarted (boolean isStarted) {
+    if (this.isStarted != isStarted) {
+      this.isStarted = isStarted;
+      startedCount += isStarted ? 1 : -1;
+      TGChat.setChangesHeld(startedCount == 0);
+    }
+  }
+
+  @Override
+  protected void onStart () {
+    super.onStart();
+    setStarted(true);
+  }
+
   @Override
   protected void onStop () {
     super.onStop();
+    // Not in onPause: a paused activity may be visible, e.g. in split screen, picture-in-picture or under a dialog
+    setStarted(false);
     // The dialog of the request only pauses the activity, so it's left once stopped, e.g. by Home
     if (isRequestingMicForCall) {
       isRequestingMicForCall = false;

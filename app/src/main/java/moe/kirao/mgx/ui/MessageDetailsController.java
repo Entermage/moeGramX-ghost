@@ -94,6 +94,7 @@ public class MessageDetailsController extends RecyclerViewController<MessageDeta
   private final Args args;
   private SettingsAdapter adapter;
   private ContentInfo contentInfo;
+  private @Nullable ChatUtils.AuthorInfo fetchedAuthor; // UI thread
 
   public MessageDetailsController (Context context, Tdlib tdlib, Args args) {
     super(context, tdlib);
@@ -346,8 +347,16 @@ public class MessageDetailsController extends RecyclerViewController<MessageDeta
     ChatUtils.AuthorInfo localInfo = ChatUtils.resolveUserLocal(tdlib, getAuthorId());
     if (localInfo != null) {
       after.runWithData(localInfo);
+    } else if (fetchedAuthor != null) {
+      after.runWithData(fetchedAuthor);
     } else {
-      ChatUtils.processAuthorRequest(tdlib, getAuthorId(), after);
+      ChatUtils.processAuthorRequest(tdlib, getAuthorId(), info -> {
+        // A failed lookup is reported without a name. It is tried again the next time.
+        if (info != null && info.name() != null) {
+          fetchedAuthor = info;
+        }
+        after.runWithData(info);
+      });
     }
   }
 

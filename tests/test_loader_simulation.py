@@ -223,6 +223,11 @@ class LoaderSimulationTest(unittest.TestCase):
         self.assertEqual((states["opened again"]["preview"], states["then"]["from"]), ("true", 5610), "not from the end of the page")
         self.nothing_missing(states)
 
+    def snapshot_given_up(self, states):
+        for what in ("page", "left"):
+            self.assertEqual((states[what]["came"], states[what]["late"], states[what]["destroyed"], states[what]["preview"]), ("true", 0, 5, "false"), "no row is built for nothing")
+        self.assertGreater(states["page"]["rows"], 0)
+
     def one_error(self, states):
         self.assertGreater(states["refused again"]["asked"], 4, "it is asked for by itself")
         self.assertEqual(states["refused again"]["errors"], 1)
@@ -239,7 +244,7 @@ class LoaderSimulationTest(unittest.TestCase):
             "shown": self.users_shown_again, "shown-failing": self.users_shown_again_while_it_fails, "dropped": self.refusal_of_a_closed_chat,
             "alone": self.nothing_around_the_shown_row, "left": self.nothing_missing, "left-end": self.nothing_missing, "hidden-place": self.snapshot_replaced, "hidden-place-failing": self.snapshot_replaced,
             "arrow-shown": self.nothing_missing, "arrow-nothing": self.reload_after_the_arrow, "scrolled": self.stays_where_it_is, "scrolled-far": self.stays_where_it_is, "row-deleted": self.row_deleted,
-            "deleted": self.deleted_messages, "new-after-snapshot": self.message_after_a_snapshot, "new-on-snapshot": self.message_on_a_snapshot, "new-after-end": self.message_after_the_end, "refused-again": self.one_error,
+            "deleted": self.deleted_messages, "new-after-snapshot": self.message_after_a_snapshot, "snapshot-late": self.snapshot_given_up, "new-on-snapshot": self.message_on_a_snapshot, "new-after-end": self.message_after_the_end, "refused-again": self.one_error,
             **{name: self.nothing_missing for name, _ in self.TAKEN_BACK.values()}, "sent-first": self.nothing_missing, "deleted-only": self.nothing_missing, "first-visible": self.nothing_missing, "new-meanwhile": self.goes_on_after_the_snapshot,
         }
         with ThreadPoolExecutor(4) as pool:
@@ -306,6 +311,11 @@ class LoaderSimulationTest(unittest.TestCase):
             for what, noticed in zip(self.TAKEN_BACK, pool.map(is_noticed, self.TAKEN_BACK.values())):
                 with self.subTest(what):
                     self.assertTrue(noticed)
+
+    def test_negative_snapshot_built_to_the_end(self):
+        for condition in ("contextId != currentContextId", "historyPublished"):
+            with self.subTest(condition):
+                self.rejected("snapshot-late", self.snapshot_given_up, "if (preview != null && (contextId != currentContextId || historyPublished)) {", f"if (preview != null && {condition}) {{")
 
     def test_negative_page_before_the_snapshots_rows(self):
         self.rejected("new-meanwhile", self.goes_on_after_the_snapshot, " && newestRow.getMessageId() > hiddenBelow.cursor.getMessageId()) hiddenBelow.cursor = newestRow;", " && false) hiddenBelow.cursor = newestRow;")

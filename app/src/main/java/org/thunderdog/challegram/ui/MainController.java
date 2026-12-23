@@ -912,6 +912,20 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
   }
 
   @Override
+  protected boolean isChatMessageSearchFilterReady () {
+    ChatsController c = findChatsControllerForSearchMessages();
+    TdApi.ChatList chatList = c != null ? c.chatList() : null;
+    // A folder consists of chats from the main list and the archive. After the start TDLib tells all three step by step
+    return !TD.isChatListFolder(chatList) ||
+      (areAllChatsKnown(chatList) && areAllChatsKnown(ChatPosition.CHAT_LIST_MAIN) && areAllChatsKnown(ChatPosition.CHAT_LIST_ARCHIVE));
+  }
+
+  private boolean areAllChatsKnown (TdApi.ChatList chatList) {
+    int totalCount = tdlib.getTotalChatsCount(chatList); // -1 until it is told
+    return totalCount != -1 && tdlib.chatList(chatList).count(null) >= totalCount;
+  }
+
+  @Override
   protected int getChatMessagesSearchTitle () {
     ChatsController c = findChatsControllerForSearchMessages();
     ChatFilter filter = c != null ? c.getFilter() : null;
@@ -1083,7 +1097,10 @@ public class MainController extends ViewPagerController<Void> implements Menu, M
       paddingLeft = paddingRight = 0;
       recyclerView.setPadding(0, 0, 0, 0);
     } else {
-      recyclerView.setClipToPadding(false);
+      if (recyclerView.getClipToPadding()) {
+        // RecyclerView requests a layout even for the same value, and this runs on each download progress event.
+        recyclerView.setClipToPadding(false);
+      }
       recyclerView.setPadding(Screen.dp(12), 0, Screen.dp(12), 0);
       int menuWidth = Screen.dp(44f);
       if (Passcode.instance().isEnabled()) {

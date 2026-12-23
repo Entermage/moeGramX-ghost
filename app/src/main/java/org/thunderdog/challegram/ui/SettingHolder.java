@@ -74,6 +74,7 @@ import org.thunderdog.challegram.navigation.DrawerItemView;
 import org.thunderdog.challegram.navigation.ViewController;
 import org.thunderdog.challegram.support.RippleSupport;
 import org.thunderdog.challegram.support.ViewSupport;
+import org.thunderdog.challegram.telegram.TGLegacyManager;
 import org.thunderdog.challegram.telegram.Tdlib;
 import org.thunderdog.challegram.theme.ColorId;
 import org.thunderdog.challegram.theme.Theme;
@@ -579,6 +580,49 @@ public class SettingHolder extends RecyclerView.ViewHolder {
       if (item != null && item.getBoolValue()) {
         c.drawColor(Theme.fillingColor());
       }
+    }
+  }
+
+  /** Personal channel row: hands the lifecycle of the row to the views that hold media. UI thread only. */
+  private static class ProfileChatWrapView extends FrameLayoutFix implements AttachDelegate, Destroyable {
+    private final SmallChatView chatView;
+    private final CustomTextView subtitleView;
+    private boolean isRecycled;
+
+    public ProfileChatWrapView (Context context, SmallChatView chatView, CustomTextView subtitleView) {
+      super(context);
+      this.chatView = chatView;
+      this.subtitleView = subtitleView;
+    }
+
+    @Override
+    public void attach () {
+      if (isRecycled) {
+        isRecycled = false;
+        subtitleView.setAllowAsync(true);
+        // performDestroy removed it, but emoji that are still loading must redraw the text again
+        TGLegacyManager.instance().addEmojiListener(subtitleView);
+      }
+      chatView.attach();
+      subtitleView.attach();
+    }
+
+    @Override
+    public void detach () {
+      chatView.detach();
+      subtitleView.detach();
+    }
+
+    @Override
+    public void performDestroy () {
+      chatView.performDestroy();
+      subtitleView.performDestroy();
+      // The row may be bound again. Its views are empty now, so the next text is laid out at once:
+      // an asynchronous layout would show the row without it first. The title needs a new measure pass,
+      // because setChat lays it out without the padding.
+      isRecycled = true;
+      subtitleView.setAllowAsync(false);
+      chatView.forceLayout();
     }
   }
 
@@ -2503,11 +2547,13 @@ public class SettingHolder extends RecyclerView.ViewHolder {
         int textLeftMargin = Screen.dp(72f);
         int textRightMargin = Screen.dp(16f);
 
-        FrameLayoutFix wrapView = new FrameLayoutFix(context);
+        SmallChatView chatView = new SmallChatView(context, tdlib);
+        CustomTextView subtitleView = new CustomTextView(context, tdlib);
+
+        ProfileChatWrapView wrapView = new ProfileChatWrapView(context, chatView, subtitleView);
         wrapView.setClipChildren(false);
         wrapView.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        SmallChatView chatView = new SmallChatView(context, tdlib);
         chatView.setId(R.id.chat);
         chatView.setPadding(0, 0, Screen.dp(60), 0);
         chatView.setOnClickListener(onClickListener);
@@ -2540,7 +2586,6 @@ public class SettingHolder extends RecyclerView.ViewHolder {
         columnParams.rightMargin = textRightMargin;
         textColumn.setLayoutParams(columnParams);
 
-        CustomTextView subtitleView = new CustomTextView(context, tdlib);
         subtitleView.setId(R.id.message);
         subtitleView.setTextSize(14f);
         subtitleView.setTextColorId(ColorId.textLight);
@@ -2561,6 +2606,11 @@ public class SettingHolder extends RecyclerView.ViewHolder {
         textColumn.addView(membersView);
 
         wrapView.addView(textColumn);
+
+        if (themeProvider != null) {
+          // Not every screen destroys its list, and a list that is only removed from the window tells its rows nothing
+          themeProvider.addDestroyListener(wrapView);
+        }
 
         return new SettingHolder(wrapView);
       }

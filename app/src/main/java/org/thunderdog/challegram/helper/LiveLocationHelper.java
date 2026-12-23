@@ -27,6 +27,7 @@ import android.view.MotionEvent;
 import android.view.View;
 
 import androidx.annotation.Nullable;
+import androidx.annotation.UiThread;
 
 import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.BaseActivity;
@@ -81,7 +82,7 @@ public class LiveLocationHelper implements LiveLocationManager.Listener, FactorA
   private final BaseActivity context;
   private final Tdlib tdlib;
   private final long chatId;
-  private final @Nullable TdApi.MessageTopic topicId;
+  private @Nullable TdApi.MessageTopic topicId; // UI thread only
   private final @Nullable View targetView;
   private final boolean onBackground;
 
@@ -115,14 +116,34 @@ public class LiveLocationHelper implements LiveLocationManager.Listener, FactorA
     this.clickHelper = chatId != 0 ? new ClickHelper(this) : null;
   }
 
+  private static final long CHAT_MESSAGES_RECENT_MS = 60_000;
+  private boolean isLoadingChatMessages; // UI thread only
+  private long chatMessagesLoadedAt; // UI thread only, 0 if they couldn't be loaded
+
+  /**
+   * XGram: goes on with another topic of the same chat, unless its live locations have to be requested again.
+   * They belong to the whole chat: the list with its timers, the subscriptions and a pending request stay valid.
+   */
+  @UiThread
+  public boolean switchToTopic (@Nullable TdApi.MessageTopic topicId) {
+    if (isDestroyed || !(isLoadingChatMessages ||
+        chatMessagesLoadedAt != 0 && SystemClock.elapsedRealtime() - chatMessagesLoadedAt < CHAT_MESSAGES_RECENT_MS)) {
+      return false;
+    }
+    this.topicId = topicId;
+    return true;
+  }
+
   public LiveLocationHelper init () {
     if (chatId != 0) {
+      isLoadingChatMessages = true;
       tdlib.client().send(new TdApi.SearchChatRecentLocationMessages(chatId, 100), object -> {
         if (isDestroyed) {
           return;
         }
         ArrayList<TdApi.Message> messages = new ArrayList<>();
-        if (object.getConstructor() == TdApi.Messages.CONSTRUCTOR) {
+        final boolean isLoaded = object.getConstructor() == TdApi.Messages.CONSTRUCTOR;
+        if (isLoaded) {
           TdApi.Message[] msgs = ((TdApi.Messages) object).messages;
           messages.ensureCapacity(msgs.length);
           for (TdApi.Message message : msgs) {
@@ -134,6 +155,8 @@ public class LiveLocationHelper implements LiveLocationManager.Listener, FactorA
         }
         UI.post(() -> {
           if (!isDestroyed) {
+            isLoadingChatMessages = false;
+            chatMessagesLoadedAt = isLoaded ? SystemClock.elapsedRealtime() : 0;
             setChatMessages(messages);
           }
         });

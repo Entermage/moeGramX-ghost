@@ -80,13 +80,18 @@ class HistoryPreviewTest(unittest.TestCase):
         production=method((SRC/'component/chat/MessagesManager.java').read_text(),'  public void replaceHistoryPreview (') + method((SRC/'component/chat/MessagesManager.java').read_text(),'  private void completeAlbum (')
         return {'Harness.java':'''import java.util.*;
           public class Harness {
-          static class TdApi {static class Message {long id;Message(long id){this.id=id;}}}
+          static class TdApi {static class Message {long id,mediaAlbumId;Message(long id){this.id=id;}}}
           static class View {Object getParent(){return this;}}
-          static class TGMessage {long[] ids;boolean destroyed,hidden;String text="old";TGMessage(long...ids){this.ids=ids;}
+          static class TGMessage {long[] ids;long albumId;int layouts;boolean destroyed,hidden,isLayoutOld;String text="old";TGMessage(long...ids){this.ids=ids;}
             long getBiggestId(){return ids[0];}long getSmallestId(){return ids[ids.length-1];}
             boolean isSponsoredMessage(){return false;}boolean isThreadHeader(){return false;}
-            TdApi.Message[] getAllMessages(){return Arrays.stream(ids).mapToObj(TdApi.Message::new).toArray(TdApi.Message[]::new);}
-            void mergeWith(TGMessage p,boolean b){}void prepareLayout(){}void onDestroy(){destroyed=true;}boolean wouldCombineWith(TdApi.Message m){return false;}boolean combineWith(TdApi.Message m,boolean b){return false;}}
+            TdApi.Message[] getAllMessages(){TdApi.Message[] all=new TdApi.Message[ids.length];
+              for(int i=0;i<all.length;i++){all[i]=new TdApi.Message(ids[ids.length-1-i]);all[i].mediaAlbumId=albumId;}return all;} // the oldest first
+            static List<TGMessage> merged;// As if no merge changed: then the real one keeps the layouts too.
+            static void remergeAll(List<TGMessage> l){merged=List.copyOf(l);}void rebuildLayout(){layouts++;isLayoutOld=false;}void onDestroy(){destroyed=true;}
+            boolean wouldCombineWith(TdApi.Message m){return albumId!=0&&albumId==m.mediaAlbumId;}
+            boolean combineWith(TdApi.Message m,boolean atBottom){if(!wouldCombineWith(m))return false;
+              long[] all=new long[ids.length+1];System.arraycopy(ids,0,all,atBottom?1:0,ids.length);all[atBottom?0:ids.length]=m.id;ids=all;isLayoutOld=true;return true;}}
           static class Adapter {ArrayList<TGMessage> rows=new ArrayList<>();int getMessageCount(){return rows.size();}
             TGMessage getMessage(int p){return p<0||p>=rows.size()?null:rows.get(p);}
             int indexOfMessageContainer(long id){for(int i=0;i<rows.size();i++)for(long v:rows.get(i).ids)if(v==id)return i;return -1;}
@@ -99,11 +104,17 @@ class HistoryPreviewTest(unittest.TestCase):
         '''+production+'''
           static void check(boolean b,String s){if(!b)throw new AssertionError(s);}
           static ArrayList<TGMessage> rows(long...ids){ArrayList<TGMessage> r=new ArrayList<>();for(long id:ids)r.add(new TGMessage(id));return r;}
+          static TGMessage album(long id,long...ids){TGMessage r=new TGMessage(ids);r.albumId=id;return r;}
+          /** The page has {@code album} and the row {@code next} beside it, the snapshot only has {@code shown}. */
+          static void replaceAlbum(TGMessage album,TGMessage shown,long next){Harness h=new Harness();h.adapter.rows.add(shown);
+            ArrayList<TGMessage> page=rows(next);page.add(next>album.ids[0]?1:0,album);
+            h.replaceHistoryPreview(page,raw(page.stream().flatMapToLong(r->Arrays.stream(r.ids)).toArray()),false,true,false,true,false);
+            check(h.adapter.rows.contains(album)&&!h.adapter.rows.contains(shown)&&h.adapter.rows.size()==2,"one row for the album");}
           static TdApi.Message[] raw(long...ids){return Arrays.stream(ids).mapToObj(TdApi.Message::new).toArray(TdApi.Message[]::new);}
           public static void main(String[] args){
             Harness h=new Harness();h.adapter.rows=rows(3,2,1);h.manager.first=2;
             h.replaceHistoryPreview(rows(4,3,2),raw(4,3,2),false,true,false,true,false);
-            check(h.adapter.rows.size()==4&&h.scrolled==3&&h.offset==17,"anchor survives append");
+            check(h.adapter.rows.size()==4&&h.scrolled==3&&h.offset==17,"anchor survives append");check(h.adapter.rows.equals(TGMessage.merged),"all rows are merged, in their final order");
             h=new Harness();h.bottom=true;h.adapter.rows=rows(3,2,1);h.replaceHistoryPreview(rows(4,3,2),raw(4,3,2),false,true,false,true,false);check(h.scrolled==0&&h.offset==0,"follow bottom");
             h=new Harness();h.adapter.rows=rows(3,2,1);TGMessage removed=h.adapter.rows.get(1);h.replaceHistoryPreview(rows(4,3,1),raw(4,3,1),false,true,false,true,false);check(h.adapter.indexOfMessageContainer(2)==-1&&removed.destroyed,"authoritative deletion");
             h=new Harness();h.adapter.rows=rows(3,2,1);h.replaceHistoryPreview(rows(9,8),raw(9,8),false,true,false,true,false);check(h.adapter.rows.size()==2,"disjoint windows");
@@ -116,6 +127,16 @@ class HistoryPreviewTest(unittest.TestCase):
             h=new Harness();h.adapter.rows=rows(5,3,1);h.replaceHistoryPreview(rows(4,3,2),raw(4,3,2),false,true,false,false,false);check(h.adapter.rows.size()==3,"another filter");
             h=new Harness();h.adapter.rows=rows(3,2,1);h.manager.first=2;h.replaceHistoryPreview(rows(9,8,7),raw(9,8,7),false,true,true,true,false);check(h.scrolled==0&&h.offset==0&&h.adapter.rows.size()==3,"arrow end page at the bottom");
             h=new Harness();h.adapter.rows=rows(5,4,3);h.manager.first=2;h.replaceHistoryPreview(rows(6,5,4),raw(6,5,4),false,true,true,true,false);check(h.scrolled==0&&h.adapter.rows.size()==4,"arrow end page joins an overlapping snapshot at the bottom");
+            TGMessage album=album(7,4,3);replaceAlbum(album,album(7,4,3,2,1),5);
+            check(Arrays.equals(album.ids,new long[]{4,3,2,1}),"older rest of the album");check(!album.isLayoutOld&&album.layouts==1,"an album that got more is laid out once, afterwards");
+            album=album(7,3,2);replaceAlbum(album,album(7,5,4,3,2),0);
+            check(Arrays.equals(album.ids,new long[]{5,4,3,2}),"newer rest of the album");check(!album.isLayoutOld&&album.layouts==1,"an album that got more is laid out once, afterwards");
+            album=album(7,4,3);replaceAlbum(album,album(7,4,3),5);
+            check(Arrays.equals(album.ids,new long[]{4,3})&&album.layouts==0,"an album with nothing to add keeps its layout");
+            hidden.add(4L);album=album(7,3,2);replaceAlbum(album,album(7,4,3,2),0);hidden.clear();
+            check(Arrays.equals(album.ids,new long[]{3,2})&&album.layouts==0,"an album with only hidden ones to add keeps its layout");
+            album=album(7,4,3);replaceAlbum(album,album(8,4,3,2,1),5);
+            check(Arrays.equals(album.ids,new long[]{4,3})&&album.layouts==0,"another album isn't joined");
             System.out.println("merge and viewport checks passed");}}'''}
 
     def test_merge_and_viewport(self):
@@ -124,6 +145,15 @@ class HistoryPreviewTest(unittest.TestCase):
     def test_arrow_end_viewport_negative_control(self):
         s=self.merge_sources();s['Harness.java']=s['Harness.java'].replace('if (followBottom || toEnd) scrollToPositionWithOffsetImpl(0, 0);','if (followBottom) scrollToPositionWithOffsetImpl(0, 0);')
         r=self.run_java(s);self.assertNotEqual(r.returncode,0);self.assertIn('arrow end page at the bottom',r.stderr)
+
+    def test_album_layout_negative_controls(self):
+        for old,new,message in (('    if (isCombined) edge.rebuildLayout();','    ','an album that got more is laid out once, afterwards'),
+                                ('if (isCombined) edge.rebuildLayout();','edge.rebuildLayout();','an album with nothing to add keeps its layout'),
+                                ('isCombined |= edge.combineWith(album[i], false)','edge.combineWith(album[i], false)','an album that got more is laid out once, afterwards'),
+                                ('isCombined |= edge.combineWith(message, true)','edge.combineWith(message, true)','an album that got more is laid out once, afterwards')):
+            with self.subTest(old):
+                s=self.merge_sources();self.assertEqual(s['Harness.java'].count(old),1);s['Harness.java']=s['Harness.java'].replace(old,new)
+                r=self.run_java(s);self.assertNotEqual(r.returncode,0);self.assertIn(message,r.stderr)
 
     def test_disjoint_merge_negative_control(self):
         s=self.merge_sources();s['Harness.java']=s['Harness.java'].replace('isContinuous = overlap && sameFilter;','isContinuous = sameFilter;')

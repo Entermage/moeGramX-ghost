@@ -74,9 +74,11 @@ public class NotificationCacheHarness {
     static Settings instance() { return INSTANCE; }
     boolean needNotificationAppVersionUpdate(int accountId) { return false; }
   }
+  interface ResultHandler { void onResult(Object result); }
   static class Client {
     final List<Integer> removed=new ArrayList<>(), removedFrom=new ArrayList<>();
-    void send(TdApi.RemoveNotification query,Object handler) { removed.add(query.id); removedFrom.add(query.group); }
+    final ArrayDeque<ResultHandler> waiting=new ArrayDeque<>(); // for TDLib's answers, in the order of removed
+    void send(TdApi.RemoveNotification query,ResultHandler handler) { removed.add(query.id); removedFrom.add(query.group); waiting.add(handler); }
   }
   // Topic settings double; XgramTopicMute's own decision has a production-class suite (test_forum_notification).
   static class Mute {
@@ -106,10 +108,10 @@ public class NotificationCacheHarness {
     }
     final Client client=new Client();
     Client client() { return client; }
-    Object silentHandler() { return null; }
+    int answers; ResultHandler silentHandler() { return result -> answers++; }
     TdlibSettings settings=new TdlibSettings();
     TdlibSettings settings() { return settings; }
-    boolean isUnauthorized() { return false; }
+    boolean unauthorized; boolean isUnauthorized() { return unauthorized; }
     TdApi.User chatUser(long id) { return new TdApi.User(); }
     boolean pending;
     Tdlib context() { return this; }
@@ -121,6 +123,8 @@ public class NotificationCacheHarness {
       return chat.id==123 ? new TdApi.NotificationSettingsScopeGroupChats() : new TdApi.NotificationSettingsScope();
     }
     boolean allowNotificationSound(long chatId) { return true; }
+    // The production one sends it to the queue that the updates of TDLib go through.
+    Helper helper; void onNotificationRemoved(int groupId) { helper.onNotificationRemoved(groupId); }
   }
   static class TdlibNotification implements Comparable<TdlibNotification> {
     final TdApi.Notification raw; final TdlibNotificationGroup group; final int id;
@@ -168,13 +172,16 @@ public class NotificationCacheHarness {
     final Tdlib tdlib=new Tdlib(); final NotificationContext context=new NotificationContext();
     final ArrayList<TdlibNotification> notifications=new ArrayList<>();
     final Map<Integer,TdlibNotificationGroup> groups=new HashMap<>();
-    int hides, displays, alerts, rebuilds; boolean haveRebuilt;
+    int hides, displays, alerts, rebuilds; boolean haveRebuilt, locked;
+    Helper() { context.helper=this; }
+    /** TDLib answers the oldest removal. */
+    void answer() { tdlib.client.waiting.remove().onResult(null); }
     void rebuild() { rebuilds++; }
     void retainIcons() {}
     final List<Integer> displayedIds=new ArrayList<>();
     boolean accept(TdApi.NotificationGroupType type) { return true; }
     /* DROP_METHOD */
-    boolean allowNotificationPreview() { return true; }
+    boolean allowNotificationPreview() { return !locked; }
     TdlibNotificationGroup findNotificationGroup(int id) { return groups.get(id); }
     int indexOfNotification(int id) {
       for(int i=0;i<notifications.size();i++) if(notifications.get(i).getId()==id) return i;
@@ -526,8 +533,125 @@ public class NotificationCacheHarness {
     }
     h.onMentionRead(123,1100); check(h.tdlib.settings.dropped.isEmpty() && h.dropped.size()==1,"a read one isn't");
   }
+  static List<Integer> ids(int from,int to) { List<Integer> ids=new ArrayList<>(); for(int id=from;id<=to;id++) ids.add(id); return ids; }
+  /** Seven notifications, 201 to 207: as many as TDLib gives of a chat. The next one takes the place of 201. */
+  static Helper fullGroup() {
+    Helper h=hiding(); TdApi.Notification[] shown=new TdApi.Notification[7];
+    for (int i=0;i<7;i++) shown[i]=message(201+i,2001+i);
+    h.updateGroup(sounding(7,shown)); check(h.displays==1 && h.alerts==1 && h.displayedIds.equals(ids(201,207)),"a full group");
+    return h;
+  }
+  static void droppedFromFullGroup() {
+    Helper h=fullGroup();
+    h.updateGroup(sounding(8,new TdApi.Notification[]{mutedTopic(208,2008)},201));
+    check(h.displays==1,"the chat isn't shown without what TDLib gives back right away");
+    h.updateGroup(update(8,new TdApi.Notification[]{message(201,2001)},208)); h.answer();
+    check(h.displays==2 && h.alerts==1 && h.displayedIds.equals(ids(201,207)) && h.groups.get(4).getTotalCount()==7,"shown once with TDLib's answer, silently, "+h.displays);
+    check(h.tdlib.answers==1,"errors go on being logged");
+    // Two in one update: each has its own answer.
+    h=fullGroup(); h.updateGroup(sounding(9,new TdApi.Notification[]{mutedTopic(208,2008),from(HIDDEN,message(209,2009))},201,202));
+    h.updateGroup(update(9,new TdApi.Notification[]{message(202,2002)},208)); h.answer(); check(h.displays==2 && h.displayedIds.equals(ids(202,207)),"the first answer is shown");
+    h.updateGroup(update(9,new TdApi.Notification[]{message(201,2001)},209)); h.answer(); check(h.displays==3 && h.displayedIds.equals(ids(201,207)),"and the second");
+    // The next one is dropped before the answer to the one before it.
+    h=fullGroup(); h.updateGroup(sounding(8,new TdApi.Notification[]{mutedTopic(208,2008)},201)); h.updateGroup(sounding(9,new TdApi.Notification[]{mutedTopic(209,2009)},202));
+    check(h.displays==1,"both wait"); h.updateGroup(update(9,new TdApi.Notification[]{message(202,2002)},208)); h.answer(); h.updateGroup(update(9,new TdApi.Notification[]{message(201,2001)},209)); h.answer();
+    check(h.displays==3 && h.displayedIds.equals(ids(201,207)),"each is followed by one draw");
+  }
+  static void droppedWithoutAnswer() {
+    // TDLib can't give back the old one: its answer changes nothing in the lists.
+    Helper h=fullGroup(); h.updateGroup(sounding(8,new TdApi.Notification[]{mutedTopic(208,2008)},201)); h.updateGroup(update(8,null,208));
+    check(h.displays==2 && h.displayedIds.equals(ids(202,207)),"what is gone doesn't stay on the screen"); h.answer(); check(h.displays==2,"nor is it shown twice");
+    // No update of the group at all: it was removed already, or TDLib is closing.
+    h=fullGroup(); h.updateGroup(sounding(8,new TdApi.Notification[]{mutedTopic(208,2008)},201)); h.answer();
+    check(h.displays==2 && h.alerts==1 && h.displayedIds.equals(ids(202,207)),"shown without an update of the group"); h.onNotificationRemoved(4); check(h.displays==2,"once");
+    // TDLib isn't asked to remove a push that is dropped, so nothing is waited for.
+    h=fullGroup(); h.updateGroup(sounding(8,new TdApi.Notification[]{from(HIDDEN,push(208,2008))},201));
+    check(h.tdlib.client.removed.isEmpty() && h.displays==2 && h.displayedIds.equals(ids(202,207)),"a dropped push has no answer");
+    // Nor when something new is shown.
+    h=fullGroup(); h.updateGroup(sounding(9,new TdApi.Notification[]{mutedTopic(208,2008),message(209,2009)},201,202));
+    check(h.displays==2 && h.alerts==2 && h.displayedIds.equals(List.of(203,204,205,206,207,209)),"a real message is shown at once and rings");
+  }
+  static void droppedMeanwhile() {
+    // Dismissed before the answer.
+    Helper h=fullGroup(); h.updateGroup(sounding(8,new TdApi.Notification[]{mutedTopic(208,2008)},201)); TdlibNotificationGroup group=h.groups.get(4); group.setNotificationData(group.maxNotificationId(),0);
+    h.updateGroup(update(8,new TdApi.Notification[]{message(201,2001)},208)); h.answer(); check(h.displays==1 && group.isHidden(),"a dismissed chat doesn't come back");
+    h.updateGroup(sounding(9,new TdApi.Notification[]{message(209,2009)},201)); check(h.displays==2 && h.alerts==2,"the next message brings it back");
+    h=fullGroup(); h.updateGroup(sounding(8,new TdApi.Notification[]{mutedTopic(208,2008)},201)); group=h.groups.get(4); group.setNotificationData(group.maxNotificationId(),0); h.answer(); check(h.displays==1,"nor without an update");
+    // Read, or everything dropped with the account.
+    h=fullGroup(); h.updateGroup(sounding(8,new TdApi.Notification[]{mutedTopic(208,2008)},201)); h.updateGroup(update(0,null,202,203,204,205,206,207,208)); h.answer(); check(h.displays==1 && h.hides==1 && h.groups.isEmpty(),"a read chat goes");
+    h=fullGroup(); h.updateGroup(sounding(8,new TdApi.Notification[]{mutedTopic(208,2008)},201)); h.onDropNotificationData(true); int hides=h.hides; h.answer(); check(h.displays==1 && h.hides==hides,"nothing of a closed account comes back");
+    h=fullGroup(); h.updateGroup(sounding(8,new TdApi.Notification[]{mutedTopic(208,2008)},201)); h.tdlib.unauthorized=true; h.answer(); check(h.displays==1,"nor of one that logs out");
+    // Dropped messages pushed out everything: the chat goes at once, and is back with the answer.
+    h=fullGroup(); TdApi.Notification[] burst=new TdApi.Notification[7]; for (int i=0;i<7;i++) burst[i]=mutedTopic(208+i,2008+i);
+    h.updateGroup(sounding(14,burst,201,202,203,204,205,206,207)); check(h.hides==1 && h.groups.isEmpty() && h.displays==1,"nothing is left to show");
+    h.updateGroup(update(14,new TdApi.Notification[]{message(207,2007)},208)); h.answer(); check(h.displays==2 && h.alerts==1 && h.displayedIds.equals(List.of(207)),"back silently");
+  }
+  /** What is on the screen, against TDLib's lists of one chat (NotificationManager of the version in use). */
+  static class Phone extends Helper {
+    final ArrayDeque<Runnable> queue=new ArrayDeque<>(); final List<TdApi.Notification> all=new ArrayList<>(); final Random r;
+    List<Integer> screen=List.of(); int screenTotal, total, lastId=100, answered; boolean covered;
+    Phone(int seed) { r=new Random(seed); tdlib.hiddenUsers.add(666L); }
+    @Override void hideNotificationGroup(TdlibNotificationGroup group) { screen=List.of(); }
+    @Override void displayNotificationGroup(TdlibNotificationGroup group,boolean alert,long chatId) { displays++; draw(group); }
+    @Override void rebuild() { covered=locked; for (TdlibNotificationGroup group:groups.values()) if (!group.isHidden()) draw(group); }
+    void draw(TdlibNotificationGroup group) { covered=locked; if (locked) return; screen=visible(group); screenTotal=group.getTotalCount(); }
+    static List<Integer> visible(TdlibNotificationGroup group) { List<Integer> ids=new ArrayList<>(); for (TdlibNotification n:group.notifications()) if (!n.isHidden()) ids.add(n.getId()); return ids; }
+    void send(TdApi.UpdateNotificationGroup update) { queue.add(()->updateGroup(update)); }
+    void receive(int count) {
+      TdApi.Notification[] added=new TdApi.Notification[count]; int old=all.size(), shown=Math.min(old,7);
+      for (int i=0;i<count;i++) { lastId++; added[i]=r.nextInt(3)>0?from(HIDDEN,message(lastId,lastId*10L)):message(lastId,lastId*10L); all.add(added[i]); }
+      total+=count; int[] removed=new int[Math.max(0,shown+count-7)]; for (int i=0;i<removed.length;i++) removed[i]=all.get(old-shown+i).id;
+      send(r.nextBoolean()?sounding(total,added,removed):update(total,added,removed));
+    }
+    /** @param deleted false when only the notification goes: the message stays in the total */
+    void remove(int id,boolean deleted) {
+      int old=all.size(), pos=0; while (pos<old && all.get(pos).id!=id) pos++; if (pos==old) return;
+      all.remove(pos); if (deleted) total--; if (pos+7<old) { if (deleted) send(update(total,null)); return; }
+      boolean back=old>7 && r.nextInt(4)>0; // else TDLib doesn't have its message anymore
+      send(update(total,back?new TdApi.Notification[]{all.get(old-8)}:null,id));
+    }
+    void answerNext() {
+      if (answered==tdlib.client.removed.size()) return;
+      int id=tdlib.client.removed.get(answered++); if (r.nextInt(30)>0) remove(id,false); // else it only answers, with an error
+      queue.add(this::answer);
+    }
+    /** Of a dropped one maybe before the removal comes, which has nothing left to do then. */
+    void deleteOne() { if (all.isEmpty()) return; TdApi.Notification n=all.get(r.nextInt(all.size())); remove(n.id,((TdApi.NotificationTypeNewMessage) n.type).message.senderId!=HIDDEN); }
+    void dismiss() { TdlibNotificationGroup group=groups.get(4); if (group!=null && !screen.isEmpty()) { group.setNotificationData(group.maxNotificationId(),0); screen=List.of(); } }
+    void check(String when) {
+      TdlibNotificationGroup group=groups.get(4); if (locked || !queue.isEmpty() || answered<tdlib.client.removed.size()) return;
+      List<Integer> expected=group==null || group.isHidden()?List.of():visible(group);
+      NotificationCacheHarness.check(screen.equals(expected) && (expected.isEmpty() || !covered && screenTotal==group.getTotalCount()),"shows "+screen+" of "+screenTotal+" instead of "+expected+", "+when);
+    }
+  }
+  static void simulated() {
+    int quiet=0, displays=0;
+    for (int seed=0;seed<4000;seed++) {
+      Phone phone=new Phone(seed); boolean slow=seed%2==0, locks=seed%3==0; // a chat dismissed while the app is locked follows its own rules
+      for (int step=0;step<60;step++) {
+        switch (phone.r.nextInt(12)) {
+          case 0: case 1: case 2: phone.receive(1+phone.r.nextInt(phone.r.nextInt(8)==0?7:2)); break;
+          case 3: phone.deleteOne(); break;
+          case 4: if (!locks && phone.r.nextInt(4)==0) phone.dismiss(); break;
+          case 5: if (locks && phone.r.nextInt(4)==0) { phone.locked=!phone.locked; phone.queue.add(phone::rebuild); } break;
+          case 6: case 7: phone.answerNext(); break;
+          default: if (!phone.queue.isEmpty()) phone.queue.remove().run();
+        }
+        while (!slow && phone.r.nextInt(8)>0 && (!phone.queue.isEmpty() || phone.answered<phone.tdlib.client.removed.size())) { if (phone.queue.isEmpty()) phone.answerNext(); else phone.queue.remove().run(); }
+        phone.check("seed "+seed+" step "+step); if (phone.queue.isEmpty()) quiet++;
+      }
+      if (phone.locked) { phone.locked=false; phone.queue.add(phone::rebuild); }
+      while (!phone.queue.isEmpty() || phone.answered<phone.tdlib.client.removed.size()) { if (phone.queue.isEmpty()) phone.answerNext(); else phone.queue.remove().run(); }
+      phone.check("seed "+seed+" at the end"); displays+=phone.displays;
+    }
+    System.out.println("Simulated: "+quiet+" states without anything on its way, "+displays+" draws");
+  }
   public static void main(String[] args) {
     switch(args[0]) {
+      case "dropped-full": droppedFromFullGroup(); break;
+      case "dropped-no-answer": droppedWithoutAnswer(); break;
+      case "dropped-meanwhile": droppedMeanwhile(); break;
+      case "simulated": simulated(); break;
       case "stale-and-current": staleAndCurrent(); break;
       case "no-removed-ids": noRemovedIds(); break;
       case "nonempty": nonempty(); break;

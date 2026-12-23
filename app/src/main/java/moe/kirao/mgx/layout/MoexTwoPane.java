@@ -74,8 +74,8 @@ public final class MoexTwoPane implements NavigationStack.ChangeListener, Lang.L
   private boolean isActive, destroyed, updatePosted, updating, activityFocused = true;
   private int leftWidth, dragListWidth = -1;
   private int listStart, listEnd, chatStart, chatEnd, gutterStart, gutterEnd;
-  // Read by the message loader before the chat's view has been measured.
-  private volatile int chatPaneWidth;
+  // Written on the UI thread. Read by the loaders of messages and chat lists before their views have been measured.
+  private volatile int chatPaneWidth, listPaneWidth;
   private final MoexPaneResizeGesture expandedResizeGesture = new MoexPaneResizeGesture();
   private int expandedResizeListWidth;
   private boolean expandedResizeStreamOwned;
@@ -288,6 +288,10 @@ public final class MoexTwoPane implements NavigationStack.ChangeListener, Lang.L
     View leftView = leftNavigation.getValue();
     leftView.setLayoutParams(new FrameLayout.LayoutParams(leftWidth, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.LEFT | Gravity.TOP));
     container.addView(leftView, Math.min(1, container.getChildCount()));
+    // Publish the widths before chat navigation and the chat lists start their background layout. At the start of the
+    // activity nothing is measured yet: the panes will share the width of the window.
+    int containerWidth = container.getMeasuredWidth();
+    computeSplit(containerWidth > 0 ? containerWidth : Screen.currentWidth());
     if (!reuse) leftNavigation.initController(leftMain);
     divider = new DividerView(context);
     divider.setLayoutParams(new FrameLayout.LayoutParams(Screen.dp(GUTTER_DP), ViewGroup.LayoutParams.MATCH_PARENT));
@@ -303,8 +307,6 @@ public final class MoexTwoPane implements NavigationStack.ChangeListener, Lang.L
     isActive = true;
     if (reuse && activityFocused) focusLeft();
     else if (!activityFocused) leftNavigation.onBlur();
-    // Publish the width before chat navigation starts its background message layout.
-    computeSplit(container.getMeasuredWidth());
     container.requestLayout();
   }
 
@@ -324,6 +326,7 @@ public final class MoexTwoPane implements NavigationStack.ChangeListener, Lang.L
     gutterStart = split.gutterStart;
     gutterEnd = split.gutterEnd;
     chatPaneWidth = Math.max(0, chatEnd - chatStart);
+    listPaneWidth = Math.max(0, listEnd - listStart);
   }
 
   /** Whether {@link #onMeasure} measures this child of the activity content. */
@@ -335,7 +338,7 @@ public final class MoexTwoPane implements NavigationStack.ChangeListener, Lang.L
   /** Called after the activity content's normal measurement, before it lays out its children. */
   public void onMeasure (ViewGroup parent) {
     if (!isActive || leftNavigation == null) {
-      chatPaneWidth = 0;
+      chatPaneWidth = listPaneWidth = 0;
       return;
     }
     computeSplit(parent.getMeasuredWidth());
@@ -434,6 +437,25 @@ public final class MoexTwoPane implements NavigationStack.ChangeListener, Lang.L
   public static int chatPaneWidth (@Nullable BaseActivity context) {
     MoexTwoPane panes = context != null ? context.moexTwoPane() : null;
     return panes != null ? panes.chatPaneWidth : 0;
+  }
+
+  /**
+   * The width that rows of a chat list will probably get: they are laid out on the TDLib thread, before they are
+   * measured. A row measured with another width is laid out again.
+   */
+  public static int chatListWidth (ViewController<?> chatList) {
+    MoexTwoPane panes = chatList.context().moexTwoPane();
+    int width = 0;
+    if (panes != null) {
+      ViewController<?> owner = chatList.getParentOrSelf();
+      NavigationController own = owner.navigationController();
+      if (owner == panes.leftMain || panes.isLeftNavigation(own)) {
+        width = panes.listPaneWidth;
+      } else if (own == panes.navigation) {
+        width = panes.chatPaneWidth;
+      }
+    }
+    return width > 0 ? width : Screen.currentWidth();
   }
 
   private static volatile long highlightedChatId;
@@ -773,7 +795,7 @@ public final class MoexTwoPane implements NavigationStack.ChangeListener, Lang.L
     if (keepLeft) detachLeft();
     else removeLeft();
     isActive = false;
-    chatPaneWidth = 0;
+    chatPaneWidth = listPaneWidth = 0;
     container.requestLayout();
   }
 
@@ -958,7 +980,7 @@ public final class MoexTwoPane implements NavigationStack.ChangeListener, Lang.L
     Lang.removeLanguageListener(this);
     removeLeft();
     isActive = false;
-    chatPaneWidth = 0;
+    chatPaneWidth = listPaneWidth = 0;
     highlightedChatId = 0;
     highlightedAccountId = -1;
   }

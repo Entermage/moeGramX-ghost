@@ -117,6 +117,7 @@ public class WallpaperView extends View implements ThemeChangeListener, ChatStyl
         animateChange();
       } else {
         this.wallpaper = wallpaper;
+        updateLayer();
         requestFiles(receiver, wallpaper);
         if (manager.useBubbles() && manager.getAdapter() != null) {
           manager.getAdapter().invalidateAllMessages();
@@ -166,6 +167,7 @@ public class WallpaperView extends View implements ThemeChangeListener, ChatStyl
   @Override
   public void onChatStyleChanged (Tdlib tdlib, int newChatStyle) {
     if (this.tdlib == tdlib) {
+      updateLayer();
       requestFiles(receiver, this.wallpaper);
       manager.controller().updateShadowColor();
     }
@@ -179,6 +181,29 @@ public class WallpaperView extends View implements ThemeChangeListener, ChatStyl
       }
 
       setWallpaper(wallpaper, true);
+    }
+  }
+
+  @Override
+  protected void onAttachedToWindow () {
+    super.onAttachedToWindow();
+    // The chat is set by now. It was not when the wallpaper was, and useBubbles() depends on it.
+    updateLayer();
+  }
+
+  /**
+   * An inverted pattern takes two nested full-size offscreen layers to draw, and they are replayed on
+   * each frame that moves anything above this view. The picture itself rarely changes, so it is kept
+   * in a hardware layer, which is the same picture. A stale choice costs memory or speed, never pixels.
+   *
+   * UI thread only. Never from onDraw, because it invalidates the view.
+   */
+  public void updateLayer () {
+    // A fully transparent view (the blur preview) is not drawn, but its layer would still be allocated.
+    boolean needLayer = wallpaper != null && wallpaper.isPatternInverted() && getAlpha() != 0f && manager.useBubbles();
+    int layerType = needLayer ? LAYER_TYPE_HARDWARE : LAYER_TYPE_NONE;
+    if (getLayerType() != layerType) {
+      setLayerType(layerType, null);
     }
   }
 
@@ -244,6 +269,7 @@ public class WallpaperView extends View implements ThemeChangeListener, ChatStyl
     if (finalFactor == 1f) {
       wallpaper = previewWallpaper;
       previewWallpaper = null;
+      updateLayer();
 
       DoubleImageReceiver tempReceiver = receiver;
       receiver = preview;

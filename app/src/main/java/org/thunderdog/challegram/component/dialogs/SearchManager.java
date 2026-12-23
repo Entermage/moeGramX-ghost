@@ -14,6 +14,8 @@
  */
 package org.thunderdog.challegram.component.dialogs;
 
+import android.os.SystemClock;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
@@ -172,6 +174,8 @@ public class SearchManager {
     void onPerformNewSearch (boolean isDefault); // Clear chats, public chats & messages result
     default boolean customFilter (TdApi.Chat chat) { return true; }
     default boolean filterMessageSearchResultSource (TdApi.Chat chat) { return true; }
+    // Whether all chats the filter accepts are known. After the start a folder learns its chats step by step
+    default boolean isMessageSearchFilterReady () { return false; }
     default void modifyFoundChat (TGFoundChat foundChat) { }
 
     boolean onAddTopChats (ArrayList<TGFoundChat> topChats, boolean updateData, boolean isSilent);
@@ -282,6 +286,13 @@ public class SearchManager {
 
   public void onQueryChanged (@NonNull TdApi.ChatList chatList, @NonNull String query) {
     performSearch(chatList, query, FORCE_MODE_NONE);
+  }
+
+  /**
+   * Drops the running search for good, when the screen is destroyed.
+   */
+  public void cancel () {
+    incrementContextId();
   }
 
   // Implementation
@@ -934,6 +945,8 @@ public class SearchManager {
   private static class MessagesList {
     private final ArrayList<TGFoundMessage> messages;
     private String nextOffset;
+    // When everything after the messages was read, or 0. UI thread only
+    private long endReachedAt;
 
     public MessagesList (int initialCapacity) {
       this.messages = new ArrayList<>(initialCapacity);
@@ -967,6 +980,9 @@ public class SearchManager {
       listener.onRemoveMessages(size);
     }
   }
+
+  private static final int FILTERED_PAGE_SIZE = 100; // the most one request can return
+  private static final long END_RECHECK_DELAY_MS = 15_000;
 
   private void searchMessages (final int currentContextId, final TdApi.ChatList chatList, final String query, final boolean isMore) {
     if (this.contextId != currentContextId || isLoadingMessages) {
@@ -1031,7 +1047,10 @@ public class SearchManager {
               }
             }
             if (foundMessageList.isEmpty() && !StringUtils.isEmpty(foundMessages.nextOffset)) {
-              tdlib.send(new TdApi.SearchMessages(chatList, query, foundMessages.nextOffset, loadCount, null, null, 0, 0), this);
+              // The filter may drop everything the account has, so read on in large pages. Not while the folder is loading:
+              // they would overtake it, and matches of chats it doesn't have yet are dropped
+              final int pageSize = listener.isMessageSearchFilterReady() ? Math.max(loadCount, FILTERED_PAGE_SIZE) : loadCount;
+              tdlib.send(new TdApi.SearchMessages(chatList, query, foundMessages.nextOffset, pageSize, null, null, 0, 0), this);
               return;
             }
             messages = foundMessageList.toArray(new TGFoundMessage[0]);
@@ -1070,6 +1089,9 @@ public class SearchManager {
     if (addedMessagesCount == 0) {
       if (!isMore) {
         clearMessages();
+      } else if (foundMessages != null && messageList != null && listener.isMessageSearchFilterReady()) {
+        // Scrolling there would read all of it again each time. An error doesn't get here, it is retried at once
+        messageList.endReachedAt = SystemClock.elapsedRealtime();
       }
       onEndReached();
       return;
@@ -1081,6 +1103,7 @@ public class SearchManager {
     this.messageList.messages.ensureCapacity(this.messageList.messages.size() + foundMessages.length);
     Collections.addAll(this.messageList.messages, foundMessages);
     this.messageList.nextOffset = nextOffset;
+    this.messageList.endReachedAt = 0;
 
     if (isMore) {
       listener.onAddMoreMessages(oldMessagesCount, messageList.messages);
@@ -1098,7 +1121,8 @@ public class SearchManager {
   private boolean isLoadingMessages;
 
   public void loadMoreMessages () {
-    if (!isLoadingMessages && messageList != null && !messageList.isEmpty() && !StringUtils.isEmpty(messageList.nextOffset)) {
+    if (!isLoadingMessages && messageList != null && !messageList.isEmpty() && !StringUtils.isEmpty(messageList.nextOffset) &&
+        (messageList.endReachedAt == 0 || SystemClock.elapsedRealtime() - messageList.endReachedAt >= END_RECHECK_DELAY_MS)) {
       searchMessages(contextId, lastChatList, lastQuery, true);
     }
   }

@@ -907,6 +907,24 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
     }
   }
 
+  /**
+   * Merges all {@code items} (ordered newest first) again, after rows from elsewhere were put next to each other.
+   * Their layouts may have been built in the background already, and are kept unless the merge changes them.
+   */
+  @UiThread
+  public static void remergeAll (List<TGMessage> items) {
+    for (int index = items.size() - 1; index >= 0; index--) {
+      TGMessage message = items.get(index);
+      TGMessage top = index + 1 < items.size() ? items.get(index + 1) : null;
+      final int layoutFlags = message.flags & MERGE_LAYOUT_FLAGS;
+      message.mergeWith(top, index == 0, index > 0);
+      // The padding of the newest one also depends on the bottom bar, which may have been shown since.
+      if (index == 0 || message.width == 0 || layoutFlags != (message.flags & MERGE_LAYOUT_FLAGS)) {
+        message.prepareLayout();
+      }
+    }
+  }
+
   private static boolean showUnreadAlways (TGMessage msg) {
     return msg instanceof TGMessageMedia || msg instanceof TGMessageSticker;
   }

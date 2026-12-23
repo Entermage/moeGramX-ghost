@@ -91,38 +91,48 @@ public class DownloadsController extends RecyclerViewController<Void> implements
   }
 
   private void load (String offset) {
-    tdlib.send(new TdApi.SearchFileDownloads("", false, false, offset, PAGE_SIZE), (found, error) -> runOnUiThreadOptional(() -> {
-      if (found != null) {
-        for (TdApi.FileDownload download : found.files) {
-          addDownload(download, false);
-        }
-        if (found.files.length > 0 && !StringUtils.isEmpty(found.nextOffset)) {
-          load(found.nextOffset);
-          return;
-        }
+    tdlib.send(new TdApi.SearchFileDownloads("", false, false, offset, PAGE_SIZE), (found, error) -> {
+      // Up to PAGE_SIZE rows, so they are built here on the TDLib thread, like the shared media lists do.
+      // The lists, the results map and the adapter are changed only on the main thread.
+      final InlineResult<?>[] pageResults = new InlineResult<?>[found != null ? found.files.length : 0];
+      for (int i = 0; i < pageResults.length; i++) {
+        pageResults[i] = createResult(found.files[i]);
       }
-      Collections.sort(completed, (a, b) -> Integer.compare(b.completeDate, a.completeDate));
-      isLoaded = true;
-      buildCells();
-    }));
+      runOnUiThreadOptional(() -> {
+        if (found != null) {
+          for (int i = 0; i < pageResults.length; i++) {
+            addDownload(found.files[i], pageResults[i], false);
+          }
+          if (found.files.length > 0 && !StringUtils.isEmpty(found.nextOffset)) {
+            load(found.nextOffset);
+            return;
+          }
+        }
+        Collections.sort(completed, (a, b) -> Integer.compare(b.completeDate, a.completeDate));
+        isLoaded = true;
+        buildCells();
+      });
+    });
   }
 
-  private void addDownload (TdApi.FileDownload download, boolean atTop) {
+  /** Any thread. Null when the download cannot be shown. */
+  private @Nullable InlineResult<?> createResult (TdApi.FileDownload download) {
     if (download.message == null) {
-      removeDownload(download.fileId);
-      return;
+      return null;
     }
-    InlineResult<?> result;
     if (download.message.content.getConstructor() == TdApi.MessageVideo.CONSTRUCTOR) {
       TdApi.Video video = ((TdApi.MessageVideo) download.message.content).video;
       TdApi.Document document = new TdApi.Document(StringUtils.isEmpty(video.fileName) ? Lang.getString(R.string.Video) : video.fileName, video.mimeType, video.minithumbnail, video.thumbnail, video.video);
-      result = new InlineResultCommon(context, tdlib, download.message, document).setMessage(download.message);
-    } else {
-      result = InlineResult.valueOf(context, tdlib, download.message);
-      if (result instanceof InlineResultCommon && Td.isAudio(download.message.content)) {
-        ((InlineResultCommon) result).setIsTrack(false);
-      }
+      return new InlineResultCommon(context, tdlib, download.message, document).setMessage(download.message);
     }
+    InlineResult<?> result = InlineResult.valueOf(context, tdlib, download.message);
+    if (result instanceof InlineResultCommon && Td.isAudio(download.message.content)) {
+      ((InlineResultCommon) result).setIsTrack(false);
+    }
+    return result;
+  }
+
+  private void addDownload (TdApi.FileDownload download, @Nullable InlineResult<?> result, boolean atTop) {
     if (result == null) {
       removeDownload(download.fileId);
       return;
@@ -341,7 +351,7 @@ public class DownloadsController extends RecyclerViewController<Void> implements
 
   @Override
   public void updateFileAddedToDownloads (TdApi.FileDownload fileDownload, TdApi.DownloadedFileCounts counts) {
-    runOnUiThreadOptional(() -> addDownload(fileDownload, true));
+    runOnUiThreadOptional(() -> addDownload(fileDownload, createResult(fileDownload), true));
   }
 
   @Override

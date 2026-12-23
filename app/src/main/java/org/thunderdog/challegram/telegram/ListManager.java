@@ -81,6 +81,18 @@ public abstract class ListManager<T> implements Destroyable, Iterable<T>, TdlibP
     // Implement in the child if the count may desync from the list size
   }
 
+  /**
+   * Whether the total count isn't requested on its own, because the first page tells it, too.
+   */
+  protected boolean isTotalCountLoadedWithItems () {
+    return false;
+  }
+
+  @UiThread
+  protected void onLoadError (TdApi.Object error, boolean isFirstPage) {
+    UI.showError(error);
+  }
+
   @UiThread
   public final void loadInitialChunk (@Nullable Runnable after) {
     if (items.isEmpty()) {
@@ -119,7 +131,7 @@ public abstract class ListManager<T> implements Destroyable, Iterable<T>, TdlibP
         if (object.getConstructor() == TdApi.Error.CONSTRUCTOR) {
           runOnUiThread(() -> {
             isLoading = false;
-            UI.showError(object);
+            onLoadError(object, state == STATE_INITIALIZING);
           });
           // Do not call after: loadAll uses it to request the next page, and an
           // error must not trigger an automatic retry loop. Explicit retry is OK.
@@ -212,6 +224,11 @@ public abstract class ListManager<T> implements Destroyable, Iterable<T>, TdlibP
       }
       onEndReached(reverse);
     } else {
+      if (isTotalCountLoadedWithItems() && totalCount == COUNT_UNKNOWN && data.totalCount != COUNT_UNKNOWN) {
+        // Before the items: a list that is complete must not ask for more, and its listeners see the final count.
+        totalCount = data.totalCount;
+        notifyTotalCountChanged(totalCount);
+      }
       this.state = this.items.size() + data.items.size() == totalCount ? STATE_FULL : STATE_INITIALIZED;
       int startIndex = this.items.size();
       if (startIndex == 0 || !reverse) {

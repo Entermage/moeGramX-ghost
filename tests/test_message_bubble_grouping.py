@@ -18,10 +18,11 @@ MESSAGE = SRC / 'data/TGMessage.java'
 ADAPTER = SRC / 'component/chat/MessagesAdapter.java'
 
 MESSAGE_METHODS = (
-    'mergeWith', 'clearMerge', 'remergeItems', 'setIsBottom', 'isBottomMessage', 'setHeaderEnabled',
+    'mergeWith', 'clearMerge', 'remergeItems', 'remergeAll', 'setIsBottom', 'isBottomMessage', 'setHeaderEnabled',
     'setShowUnreadBadge', 'updateShowBadge', 'getMergeIndex', 'getMergeTime', 'setMergeBottom',
     'setNeedExtraPadding', 'setNeedExtraPresponsoredPadding', 'hasBadge', 'hasUnreadBadge',
     'isFirstUnread', 'isBelowHeader', 'hasDate', 'isForward', 'compareTo', 'getSmallestId', 'getBiggestId',
+    'notifyBubbleChanged', 'getBubbleViewPaddingBottom',
 )
 ADAPTER_METHODS = (
     'replaceItem', 'removeItem', 'addMessages', 'addMessageImpl', 'hasMessageContainer',
@@ -99,6 +100,7 @@ class Manager {
   boolean dedup, sort;
   boolean needRemoveDuplicates () { return dedup; }
   boolean needSort () { return sort; }
+  void onMessageHeightChanged (TGMessage message, int oldHeight, int newHeight) { }
   Controller controller () { return new Controller(); }
 }
 class Config { static final boolean TEST_MULTI_SPONSORED_MESSAGES = false; }
@@ -108,7 +110,8 @@ class TGMessage implements Comparable<TGMessage> {
   __CONSTANTS__
   private int flags;
   protected int mergeTime, mergeIndex;
-  protected int height;
+  protected int width = 400, height;
+  int built; // the layout flags at the last layout
   private boolean needSponsorSmallPadding;
   protected TdApi.Message msg = new TdApi.Message();
   private final Library tdlib = new Library();
@@ -116,6 +119,7 @@ class TGMessage implements Comparable<TGMessage> {
   static boolean bubbles = true;
   static long lastReadId;
   static int rebuilds, merges;
+  boolean hasStaleLayout () { return width == 0 || built != (flags & MERGE_LAYOUT_FLAGS); }
 
   TGMessage (long id, int date, long sender) {
     msg.id = id; msg.date = date; msg.sender = sender;
@@ -184,10 +188,20 @@ class TGMessage implements Comparable<TGMessage> {
   private String genDate () { return ""; }
   void setDate (String date) { }
   private boolean updateBadgeText () { merges++; return false; }
-  protected final void buildBubble (boolean force) { }
-  public int computeHeight () { return 0; }
-  public void rebuildLayout () { rebuilds++; }
-  public void prepareLayout () { rebuilds++; }
+  // The height as far as the merge changes it: what is above and in the bubble, and the padding below it
+  static final int xBubbleViewPadding = 30, xBubbleViewPaddingSmall = 15;
+  final List<Object> inlineKeyboard = null;
+  final Manager manager = new Manager();
+  int contentEdge;
+  boolean useBubble () { return bubbles; }
+  boolean hasAnyTargetToInvalidate () { return false; }
+  boolean keepsTopOnHeightChange () { return false; }
+  void onBubbleHasChanged () { }
+  private int topPart () { return ((flags & FLAG_HEADER_ENABLED) != 0 ? 400 : 0) + ((flags & FLAG_SHOW_DATE) != 0 ? 1000 : 0) + ((flags & FLAG_SHOW_BADGE) != 0 ? 2000 : 0); }
+  protected final void buildBubble (boolean force) { if (bubbles) { contentEdge = topPart(); notifyBubbleChanged(); } }
+  public int computeHeight () { return contentEdge + (bubbles ? getBubbleViewPaddingBottom() : 20) + ((flags & FLAG_EXTRA_PADDING) != 0 ? 7 : 0); }
+  public void rebuildLayout () { rebuilds++; built = flags & MERGE_LAYOUT_FLAGS; contentEdge = topPart(); buildBubble(true); height = computeHeight(); }
+  public void prepareLayout () { width = 400; rebuildLayout(); }
   void requestLayout () { }
   void invalidate () { }
   void onDestroy () { }
@@ -202,7 +216,8 @@ class MessagesAdapter {
   boolean replaced;
   final List<int[]> changed = new ArrayList<>();
   int getItemCount () { return items == null ? 0 : items.size(); }
-  int indexOfMessageContainer (long id) { for (int i = 0; i < getItemCount(); i++) if (items.get(i).isDescendantOrSelf(id)) return i; return -1; }
+  int lookups;
+  int indexOfMessageContainer (long id) { lookups++; for (int i = 0; i < getItemCount(); i++) if (items.get(i).isDescendantOrSelf(id)) return i; return -1; }
   void notifyItemRangeChanged (int start, int count) { changed.add(new int[] {start, count}); }
   void notifyItemChanged (int index) { }
   void notifyItemRemoved (int index) { }
@@ -457,6 +472,65 @@ public class Harness {
     expectCanonical(burst, "long group");
   }
 
+  /** A page of albums that lies beyond the rows must not be looked for in each of them. */
+  static void albumPages () {
+    for (boolean fromTop : new boolean[] {true, false}) {
+      ArrayList<TGMessage> shown = new ArrayList<>(), albums = new ArrayList<>();
+      for (int i = 0; i < 300; i++) shown.add(m(10_000 + i * 10L, 10_000 + i * 10, 1));
+      for (int i = 0; i < 5; i++) { long id = (fromTop ? 1_000 : 20_000) + i * 100L; albums.add(album(id, id + 10, id + 20)); }
+      MessagesAdapter adapter = adapter(shown);
+      adapter.manager.dedup = true;
+      adapter.addMessages(page(albums), fromTop);
+      check(adapter.lookups == 0, "album messages looked for in rows they can't be in: " + adapter.lookups);
+      check(adapter.items.size() == 305, "all albums are added");
+      expectCanonical(adapter, "albums beyond the rows");
+    }
+  }
+
+  /** A page and the rows of a snapshot around it, each with its layout, become one list. */
+  static void joinedParts (int trials) {
+    int rows = 0, needless = 0;
+    TGMessage.lastReadId = Long.MAX_VALUE;
+    for (int trial = 0; trial < trials; trial++) {
+      TGMessage.bubbles = random.nextInt(4) != 0;
+      ArrayList<TGMessage> messages = chain(1000, 1_000_000, 2 + random.nextInt(30));
+      if (random.nextInt(4) == 0) messages.get(random.nextInt(messages.size())).setShowUnreadBadge(true);
+      if (random.nextInt(4) == 0) messages.get(0).threadHeader = true;
+      ArrayList<TGMessage> expected = new ArrayList<>(), joined = new ArrayList<>();
+      for (List<TGMessage> list : List.of(expected, joined)) {
+        Random parts = new Random(trial);
+        for (int from = 0; from < messages.size(); ) {
+          int to = Math.min(messages.size(), from + 1 + parts.nextInt(12));
+          ArrayList<TGMessage> part = new ArrayList<>();
+          for (TGMessage message : messages.subList(from, to)) part.add(message.copySpec());
+          part = page(part);
+          for (TGMessage message : part) if (parts.nextInt(20) == 0) message.width = 0; else message.prepareLayout();
+          list.addAll(0, part);
+          from = to;
+        }
+      }
+      // As it was done before: every row merged as the newest one so far, and laid out again
+      TGMessage previous = null;
+      for (int i = expected.size() - 1; i >= 0; i--) {
+        TGMessage row = expected.get(i); row.mergeWith(previous, i == 0); row.prepareLayout(); previous = row;
+      }
+      int changed = 1;
+      for (int i = 1; i < joined.size(); i++) if (joined.get(i).width == 0 || joined.get(i).built != expected.get(i).built) changed++;
+      TGMessage.rebuilds = 0;
+      TGMessage.remergeAll(joined);
+      check(TGMessage.rebuilds == changed, "trial " + trial + ": " + TGMessage.rebuilds + " layouts for " + changed + " changed rows");
+      for (int i = 0; i < joined.size(); i++) {
+        check(joined.get(i).state().equals(expected.get(i).state()), "trial " + trial + ": index " + i + " is " + joined.get(i).state() + " instead of " + expected.get(i).state());
+        check(!joined.get(i).hasStaleLayout(), "trial " + trial + ": stale layout at " + i);
+        check(joined.get(i).height == expected.get(i).height, "trial " + trial + ": height at " + i + " is " + joined.get(i).height + " instead of " + expected.get(i).height);
+      }
+      rows += joined.size(); needless += joined.size() - changed;
+      checks++;
+    }
+    System.out.println("joined_parts rows=" + rows + " kept_layouts=" + needless);
+    check(needless > rows / 2, "most layouts must be kept, got " + needless + " of " + rows);
+  }
+
   static TGMessage randomMessage (long id, int date) {
     TGMessage message = m(id, date, 1 + random.nextInt(3));
     message.outgoing = message.msg.sender == 1;
@@ -566,7 +640,8 @@ public class Harness {
   public static void main (String[] args) {
     String mode = args.length > 0 ? args[0] : "all";
     if (mode.equals("all") || mode.equals("scenarios")) scenarios();
-    if (mode.equals("all") || mode.equals("cost")) cost();
+    if (mode.equals("all") || mode.equals("cost")) { cost(); albumPages(); }
+    if (mode.equals("all") || mode.equals("parts")) joinedParts(3000);
     if (mode.equals("all") || mode.equals("random")) randomized(400);
     System.out.println(checks + " canonical list comparisons passed");
   }
@@ -612,7 +687,53 @@ class MessageBubbleGroupingTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('canonical list comparisons passed', r.stdout)
 
+    def test_joined_parts_keep_their_layouts(self):
+        r = self.run_harness(mode='parts')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('joined_parts', r.stdout)
+
+    def test_group_tail_changes_the_height_without_a_layout(self):
+        # Why a row laid out before the newer one is merged with it doesn't keep the padding of a group's end:
+        # setIsBottom builds the bubble by force, and that ends with the height.
+        text = MESSAGE.read_text()
+        self.assertIn('        buildBubble(true);\n', methods(text, ('setIsBottom',)))
+        bubble = methods(text, ('buildBubble',))
+        self.assertEqual(bubble.count('return;'), 1)
+        self.assertIn('&& !force) {\n        return;', bubble)
+        self.assertTrue(re.search(r'\n      notifyBubbleChanged\(\);\n(?:      //.*\n)?    }\n  }$', bubble))
+        old = '    height = computeHeight();\n    onBubbleHasChanged();\n'
+        self.assertIn(old, text)
+        r = self.run_harness(message_text=text.replace(old, '    onBubbleHasChanged();\n'), mode='parts')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(': height at ', r.stderr)
+
     # Negative controls: put the old behaviour back into the production text
+
+    def test_joined_parts_negative_controls(self):
+        text = MESSAGE.read_text()
+        old = '      if (index == 0 || message.width == 0 || layoutFlags != (message.flags & MERGE_LAYOUT_FLAGS)) {\n'
+        self.assertIn(old, text)
+        for new, message in (('      if (true) {\n', 'changed rows'),
+                             ('      if (index == 0 || layoutFlags != (message.flags & MERGE_LAYOUT_FLAGS)) {\n', 'changed rows'),
+                             ('      if (index == 0 || message.width == 0) {\n', 'changed rows')):
+            with self.subTest(new):
+                r = self.run_harness(message_text=text.replace(old, new), mode='parts')
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(message, r.stderr)
+
+    def test_album_lookups_beyond_the_rows_fail(self):
+        text = ADAPTER.read_text()
+        old = '      if (album.getBiggestId() < oldestShown || album.getSmallestId() > newestShown) continue;\n'
+        self.assertIn(old, text)
+        r = self.run_harness(adapter_text=text.replace(old, ''), mode='cost')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("looked for in rows they can't be in", r.stderr)
+        # The oldest or newest row may have some of the messages itself
+        for new in (old.replace(' < oldestShown', ' <= oldestShown'), old.replace(' > newestShown', ' >= newestShown')):
+            with self.subTest(new):
+                r = self.run_harness(adapter_text=text.replace(old, new), mode='scenarios')
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn('album ', r.stderr)
 
     def test_unconditional_group_tail_fails(self):
         text = MESSAGE.read_text()

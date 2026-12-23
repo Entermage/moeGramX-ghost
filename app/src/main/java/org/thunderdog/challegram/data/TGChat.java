@@ -21,6 +21,7 @@ import android.view.View;
 
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
+import androidx.annotation.UiThread;
 
 import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.R;
@@ -61,6 +62,8 @@ import org.thunderdog.challegram.v.MessagesRecyclerView;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -70,6 +73,7 @@ import java.util.concurrent.TimeUnit;
 import moe.kirao.mgx.MoexConfig;
 import moe.kirao.mgx.MoexMessageFilter;
 import moe.kirao.mgx.MoexShadowUnreadManager;
+import moe.kirao.mgx.layout.MoexTwoPane;
 import moe.kirao.mgx.topics.ForumUnreadBadges;
 
 import me.vkryl.android.AnimatorUtils;
@@ -100,6 +104,7 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
   private static final int FLAG_SHOW_FAKE = 1 << 16;
   private static final int FLAG_MESSAGE = 1 << 17;
   private static final int FLAG_CHANGES_POSTED = 1 << 18;
+  private static final int FLAG_CHANGES_HELD = 1 << 19; // with the one above. Both UI thread only, as chatsWithChanges
 
   private static final int ARCHIVE_PREVIEW_LIMIT = 9;
   private static final int FILTERED_PREVIEW_PAGE_SIZE = 100;
@@ -120,8 +125,10 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
   private long lastChangesLayoutAt;
   private static final ArrayList<TGChat> chatsWithChanges = new ArrayList<>();
   private static boolean isChangesFramePosted;
+  // No activity is started, so nobody sees a row. UI thread only, as the list above
+  private static boolean changesHeld;
   private static final Choreographer.FrameCallback changesFrame =
-    frameTimeNanos -> layoutPostedChanges();
+    frameTimeNanos -> layoutPostedChanges(false);
   // Test hooks: how long changes waited for their layout, for the tools of floods
   private long changesPendingSince;
   private static long changesLagMax, changesLagSum, changesLagCount;
@@ -247,7 +254,7 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
     this.scheduleAnimator.setValue(hasScheduledMessages(), false);
     checkOnline();
     if (makeMeasures) {
-      buildLayout(Screen.currentWidth());
+      buildLayout(MoexTwoPane.chatListWidth(context));
     }
   }
 
@@ -279,7 +286,7 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
     setCounter(false);
     this.scheduleAnimator.setValue(hasScheduledMessages(), false);
     if (makeMeasures) {
-      buildLayout(Screen.currentWidth());
+      buildLayout(MoexTwoPane.chatListWidth(context));
     }
   }
 
@@ -369,7 +376,7 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
   }
 
   public void makeMeasures () {
-    buildLayout(Screen.currentWidth());
+    buildLayout(MoexTwoPane.chatListWidth(context));
   }
 
   private void buildLayout (int width) {
@@ -492,7 +499,55 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
       flags |= FLAG_CHANGES_POSTED;
       chatsWithChanges.add(this);
     }
+    if (changesHeld) {
+      if ((pendingChanges & CHANGE_COUNTER) != 0) {
+        // Not held: later on it may be unknown how many messages are hidden, and the row has to keep the present number
+        pendingChanges &= ~CHANGE_COUNTER;
+        setCounter(false);
+      }
+      flags = BitwiseUtils.setFlag(flags, FLAG_CHANGES_HELD, isPlainText());
+    }
     postChangesFrame();
+  }
+
+  /**
+   * Whether the row is complete as soon as it is laid out. Any other one takes a while: TDLib is asked for the messages
+   * it is about, or a picture, a custom emoji or a reaction is loaded, and a placeholder is shown until then.
+   */
+  private boolean isPlainText () {
+    if (showDraft() && TD.hasCustomEmoji(((TdApi.DraftMessageContentText) chat.draftMessage.content).text)) {
+      return false;
+    }
+    TdApi.Message message = chat != null ? chat.lastMessage : null;
+    if (message == null) {
+      return true;
+    }
+    if (message.content.getConstructor() != TdApi.MessageText.CONSTRUCTOR ||
+        message.interactionInfo != null && !Td.isEmpty(message.interactionInfo.reactions)) {
+      return false;
+    }
+    TdApi.MessageText content = (TdApi.MessageText) message.content;
+    return !TD.hasCustomEmoji(content.text) && (content.linkPreview == null || !MediaPreview.hasMedia(content.linkPreview)) &&
+      !MoexMessageFilter.matches(tdlib, message);
+  }
+
+  /**
+   * While no activity is started, changes of attached rows of plain text wait: they aren't laid out for nobody. Once
+   * one starts, every row gets its present state before the first frame. Other rows aren't held, or that frame would
+   * show their placeholders.
+   */
+  @UiThread
+  public static void setChangesHeld (boolean areHeld) {
+    if (changesHeld == areHeld) {
+      return;
+    }
+    if (!areHeld) {
+      if (isChangesFramePosted) {
+        Choreographer.getInstance().removeFrameCallback(changesFrame);
+      }
+      layoutPostedChanges(true); // still held: without an animation from what was there before
+    }
+    changesHeld = areHeld;
   }
 
   private static void postChangesFrame () {
@@ -502,25 +557,30 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
     final long now = SystemClock.uptimeMillis();
     long delay = Long.MAX_VALUE;
     for (int i = 0; i < chatsWithChanges.size(); i++) {
-      final long layoutAt = chatsWithChanges.get(i).lastChangesLayoutAt;
-      delay = Math.min(delay, layoutAt + Config.CHAT_CHANGES_INTERVAL_MS - now);
+      final TGChat chat = chatsWithChanges.get(i);
+      if ((chat.flags & FLAG_CHANGES_HELD) == 0) {
+        delay = Math.min(delay, chat.lastChangesLayoutAt + Config.CHAT_CHANGES_INTERVAL_MS - now);
+      }
+    }
+    if (delay == Long.MAX_VALUE) {
+      return;
     }
     isChangesFramePosted = true;
     Choreographer.getInstance().postFrameCallbackDelayed(changesFrame, Math.max(0, delay));
   }
 
-  private static void layoutPostedChanges () {
+  private static void layoutPostedChanges (boolean allAtOnce) {
     isChangesFramePosted = false;
     final long now = SystemClock.uptimeMillis();
     for (int i = chatsWithChanges.size() - 1; i >= 0; i--) {
       final TGChat chat = chatsWithChanges.get(i);
       if ((chat.flags & FLAG_ATTACHED) == 0) {
         chatsWithChanges.remove(i);
-        chat.flags &= ~FLAG_CHANGES_POSTED;
-      } else if (now >= chat.lastChangesLayoutAt + Config.CHAT_CHANGES_INTERVAL_MS) {
+        chat.flags &= ~(FLAG_CHANGES_POSTED | FLAG_CHANGES_HELD);
+      } else if (allAtOnce || (chat.flags & FLAG_CHANGES_HELD) == 0 && now >= chat.lastChangesLayoutAt + Config.CHAT_CHANGES_INTERVAL_MS) {
         chatsWithChanges.remove(i);
-        chat.flags &= ~FLAG_CHANGES_POSTED;
-        if (Config.ENABLE_TEST_HOOKS) {
+        chat.flags &= ~(FLAG_CHANGES_POSTED | FLAG_CHANGES_HELD);
+        if (Config.ENABLE_TEST_HOOKS && !changesHeld) {
           final long lag = now - chat.changesPendingSince;
           changesLagMax = Math.max(changesLagMax, lag);
           changesLagSum += lag;
@@ -966,8 +1026,11 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
 
   public boolean needAnimateChanges () {
     View view = currentViews.findAnyTarget();
+    if (view == null || changesHeld) {
+      return false;
+    }
     ViewController<?> c = ViewController.findRoot(view);
-    return view != null && (c == null || c.isAttachedToNavigationController());
+    return c == null || c.isAttachedToNavigationController();
   }
 
   public int getUnreadCount () {
@@ -1057,7 +1120,7 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
           !isShadowBannedUnreadCountCurrent()) {
         refreshShadowBannedUnreadCount();
       }
-    }, 100);
+    }, 150); // TDLib tells the read position 100 ms after the messages were viewed
   }
 
   private void completeShadowBannedUnreadRequest (long requestGeneration, int rawUnreadCount,
@@ -1312,7 +1375,7 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
       this.timeWidth = (int) U.measureText(time, ChatView.getTimePaint());
     }
     layoutTime();
-    setReactions(UI.inUiThread());
+    setReactions(UI.inUiThread() && !changesHeld);
     setViews();
     return changed;
   }
@@ -1763,53 +1826,116 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
     }
   }
 
+  // Requests that other rows of the same chat, one in each folder, can join. UI thread only
+  private static final ArrayList<FilteredPreviewRequest> filteredPreviewRequests = new ArrayList<>();
+
   private void requestFilteredPreview (long lastMessageId) {
     if (filteredPreviewRequestMessageId == lastMessageId) return;
     filteredPreviewRequestMessageId = lastMessageId;
-    long requestGeneration = ++filteredPreviewRequestGeneration;
-    requestFilteredPreviewPage(lastMessageId, lastMessageId, requestGeneration, 1);
-  }
-
-  private void requestFilteredPreviewPage (long lastMessageId, long fromMessageId, long requestGeneration, int page) {
-    tdlib.send(new TdApi.GetChatHistory(chat.id, fromMessageId, 0, FILTERED_PREVIEW_PAGE_SIZE, false), (messages, error) -> {
-      TdApi.Message fallback = null;
-      long nextFromMessageId = 0;
-      boolean success = error == null && messages != null;
-      if (success && messages.messages != null) {
-        for (TdApi.Message candidate : messages.messages) {
-          if (candidate == null || candidate.id >= fromMessageId) continue;
-          if (!MoexMessageFilter.matches(tdlib, candidate)) {
-            fallback = candidate;
-            break;
-          }
-          if (nextFromMessageId == 0 || candidate.id < nextFromMessageId) {
-            nextFromMessageId = candidate.id;
-          }
-        }
-      }
-      final TdApi.Message finalFallback = fallback;
-      final long finalNextFromMessageId = nextFromMessageId;
-      tdlib.ui().post(() -> {
-        if (filteredPreviewRequestGeneration != requestGeneration || isDestroyed) return;
-        if (chat.lastMessage == null || chat.lastMessage.id != lastMessageId) {
-          filteredPreviewRequestMessageId = 0;
+    filteredPreviewRequestGeneration++;
+    long filterRevision = MoexMessageFilter.revision(tdlib);
+    // A row that is still being built on the TDLib thread asks alone: the answer to another one could come too early.
+    boolean isShared = UI.inUiThread();
+    if (isShared) {
+      for (FilteredPreviewRequest request : filteredPreviewRequests) {
+        if (request.tdlib == tdlib && request.chatId == chat.id && request.lastMessageId == lastMessageId &&
+            request.filterRevision == filterRevision) {
+          request.rows.put(this, filteredPreviewRequestGeneration);
           return;
         }
-        if (!success) {
-          filteredPreviewRequestMessageId = 0;
-        } else if (finalFallback != null) {
-          completeFilteredPreviewRequest(lastMessageId, finalFallback);
-        } else if (finalNextFromMessageId != 0 && finalNextFromMessageId < fromMessageId && page < FILTERED_PREVIEW_MAX_PAGES) {
-          tdlib.ui().postDelayed(() -> {
-            if (filteredPreviewRequestGeneration == requestGeneration && !isDestroyed) {
-              requestFilteredPreviewPage(lastMessageId, finalNextFromMessageId, requestGeneration, page + 1);
+      }
+    }
+    FilteredPreviewRequest request = new FilteredPreviewRequest(tdlib, chat.id, lastMessageId, filterRevision);
+    request.rows.put(this, filteredPreviewRequestGeneration);
+    if (isShared) {
+      filteredPreviewRequests.add(request);
+    }
+    request.loadPage(lastMessageId, 1);
+  }
+
+  private boolean isFilteredPreviewAwaited (long lastMessageId, long requestGeneration) {
+    if (filteredPreviewRequestGeneration != requestGeneration || isDestroyed) return false;
+    if (chat.lastMessage == null || chat.lastMessage.id != lastMessageId) {
+      filteredPreviewRequestMessageId = 0;
+      return false;
+    }
+    return true;
+  }
+
+  private static final class FilteredPreviewRequest {
+    final Tdlib tdlib;
+    final long chatId, lastMessageId, filterRevision;
+    // The rows that wait, with their filteredPreviewRequestGeneration. Filled before the request is sent, then UI thread only
+    final Map<TGChat, Long> rows = new LinkedHashMap<>();
+
+    FilteredPreviewRequest (Tdlib tdlib, long chatId, long lastMessageId, long filterRevision) {
+      this.tdlib = tdlib;
+      this.chatId = chatId;
+      this.lastMessageId = lastMessageId;
+      this.filterRevision = filterRevision;
+    }
+
+    void loadPage (long fromMessageId, int page) {
+      tdlib.send(new TdApi.GetChatHistory(chatId, fromMessageId, 0, FILTERED_PREVIEW_PAGE_SIZE, false), (messages, error) -> {
+        TdApi.Message fallback = null;
+        long nextFromMessageId = 0;
+        boolean success = error == null && messages != null;
+        if (success && messages.messages != null) {
+          for (TdApi.Message candidate : messages.messages) {
+            if (candidate == null || candidate.id >= fromMessageId) continue;
+            if (!MoexMessageFilter.matches(tdlib, candidate)) {
+              fallback = candidate;
+              break;
             }
-          }, FILTERED_PREVIEW_PAGE_GAP_MS);
-        } else {
-          completeFilteredPreviewRequest(lastMessageId, null);
+            if (nextFromMessageId == 0 || candidate.id < nextFromMessageId) {
+              nextFromMessageId = candidate.id;
+            }
+          }
         }
+        final TdApi.Message finalFallback = fallback;
+        final long finalNextFromMessageId = nextFromMessageId;
+        tdlib.ui().post(() -> {
+          if (!isAwaited()) return;
+          if (success && finalFallback == null && finalNextFromMessageId != 0 &&
+              finalNextFromMessageId < fromMessageId && page < FILTERED_PREVIEW_MAX_PAGES) {
+            tdlib.ui().postDelayed(() -> {
+              if (isAwaited()) {
+                loadPage(finalNextFromMessageId, page + 1);
+              }
+            }, FILTERED_PREVIEW_PAGE_GAP_MS);
+          } else {
+            finish(success, finalFallback);
+          }
+        });
       });
-    });
+    }
+
+    /** Forgets the rows that are gone or show another message by now. The request goes on while any row is left. */
+    private boolean isAwaited () {
+      Iterator<Map.Entry<TGChat, Long>> iterator = rows.entrySet().iterator();
+      while (iterator.hasNext()) {
+        Map.Entry<TGChat, Long> entry = iterator.next();
+        if (!entry.getKey().isFilteredPreviewAwaited(lastMessageId, entry.getValue())) {
+          iterator.remove();
+        }
+      }
+      if (rows.isEmpty()) {
+        filteredPreviewRequests.remove(this);
+        return false;
+      }
+      return true;
+    }
+
+    private void finish (boolean success, @Nullable TdApi.Message fallback) {
+      filteredPreviewRequests.remove(this); // first, as a row may ask again while it is built with the answer
+      for (TGChat row : rows.keySet()) {
+        if (success) {
+          row.completeFilteredPreviewRequest(lastMessageId, fallback);
+        } else {
+          row.filteredPreviewRequestMessageId = 0;
+        }
+      }
+    }
   }
 
   private void completeFilteredPreviewRequest (long lastMessageId, @Nullable TdApi.Message fallback) {
@@ -1970,6 +2096,11 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
     boolean nowIsAttached = (flags & FLAG_ATTACHED) != 0;
     if (isAttached != nowIsAttached) {
       flags = BitwiseUtils.setFlag(flags, FLAG_ATTACHED, isAttached);
+      if (!isAttached && (flags & FLAG_CHANGES_POSTED) != 0) {
+        // Its changes are applied once it is attached again. Held ones could keep a destroyed activity for hours.
+        flags &= ~(FLAG_CHANGES_POSTED | FLAG_CHANGES_HELD);
+        chatsWithChanges.remove(this);
+      }
       if (statusHelper != null) {
         if (isAttached) {
           statusHelper.attachToChat(chat.id, null);

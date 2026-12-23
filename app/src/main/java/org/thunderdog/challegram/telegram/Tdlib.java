@@ -1466,7 +1466,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       }
       case Status.READY: {
         setLoggingOut(false);
-        files().loadPausedDownloads("");
+        loadDownloadList(context);
         break;
       }
       default:
@@ -1513,6 +1513,38 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     if (newStatus == Status.READY && stressTest > 0) {
       clientHolder().sendClose();
     }
+  }
+
+  private static final long DOWNLOAD_LIST_DELAY_MS = 5000;
+
+  @TdlibThread
+  private void loadDownloadList (ClientHolder holder) {
+    if (files().canAutomaticallyDownloadListedFiles()) {
+      files().loadPausedDownloads("");
+      return;
+    }
+    // The first search reads the message of every entry. No paused file can start by itself
+    // with these settings, so the chat list doesn't have to wait for that.
+    files().resumeListedDownloads();
+    searchDownloadListLater(holder);
+  }
+
+  private void searchDownloadListLater (ClientHolder holder) {
+    ui().postDelayed(() -> {
+      // Also while sending: an instance paused or replaced by now must not be started for this
+      synchronized (clientLock) {
+        if (client != holder || instancePaused || authorizationStatus() != Status.READY) {
+          return;
+        }
+        if (restartScheduledTime != 0 && restartTimeout <= DOWNLOAD_LIST_DELAY_MS) {
+          // Started only for a push or not used lately: it closes before the next check,
+          // unless something needs it again
+          searchDownloadListLater(holder);
+          return;
+        }
+        files().loadPausedDownloads("");
+      }
+    }, DOWNLOAD_LIST_DELAY_MS);
   }
 
   @TdlibThread

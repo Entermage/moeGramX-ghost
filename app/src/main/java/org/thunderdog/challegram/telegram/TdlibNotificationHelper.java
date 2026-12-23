@@ -213,6 +213,9 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
     return unknownMentionChats.remove(chat.id) && chat.unreadMentionCount == 0;
   }
 
+  /** How many removals drop() asked TDLib for. Only used on the notification thread. */
+  private int requestedRemovals;
+
   private void drop (int notificationGroupId, long chatId, boolean isMention, int notificationId, TdApi.NotificationType type, boolean isShown) {
     if (type instanceof TdApi.NotificationTypeNewPushMessage) {
       final long messageId = ((TdApi.NotificationTypeNewPushMessage) type).messageId;
@@ -230,7 +233,22 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
         dropped.add(notificationId, notificationGroupId, chatId, message.id, isMention);
       }
     }
-    tdlib.client().send(new TdApi.RemoveNotification(notificationGroupId, notificationId), tdlib.silentHandler());
+    requestedRemovals++;
+    tdlib.client().send(new TdApi.RemoveNotification(notificationGroupId, notificationId), result -> {
+      tdlib.silentHandler().onResult(result);
+      context.onNotificationRemoved(notificationGroupId);
+    });
+  }
+
+  /**
+   * TDLib handled a removal asked for by drop(), or refused it. The update of the group comes before this answer,
+   * so a draw that still waits for it would never happen: nothing was left to remove, or TDLib is closing.
+   */
+  public void onNotificationRemoved (int notificationGroupId) {
+    final TdlibNotificationGroup group = findNotificationGroup(notificationGroupId);
+    if (group == null || !group.needsRedraw() || tdlib.isUnauthorized()) return;
+    if (!allowNotificationPreview()) return; // locked meanwhile: everything is rebuilt then, and again after unlocking
+    onGroupChanged(group, false, 0, null);
   }
 
   private long lastReadMessageId (long chatId) {
@@ -396,6 +414,7 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
     if (!accept(update.type))
       return;
     dropped.onRemovedByTdlib(update.removedNotificationIds);
+    final int previousRemovals = requestedRemovals;
     final int droppedCount = dropHiddenUserNotifications(update) + dropMutedTopicNotifications(update) + dropMutedGroupPinNotifications(update);
     TdlibNotificationGroup group = findNotificationGroup(update.notificationGroupId);
     int shownCount = update.addedNotifications != null ? update.addedNotifications.length : 0;
@@ -441,7 +460,7 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
         Collections.sort(notifications);
       }
 
-      if (visualChangeCount == 0) // Nothing visually changed
+      if (visualChangeCount == 0 && !group.needsRedraw()) // Nothing visually changed
         return;
 
       if (group.isEmpty() || tdlib.isUnauthorized()) {
@@ -467,13 +486,20 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
             }
           }
         }
-        if (!hasVisualChange) {
+        if (!hasVisualChange && !group.needsRedraw()) {
           // nothing changed visually, ignoring update
           return;
         }
       }
       if (!allowNotificationPreview() && isSilent) {
         // nothing changed visually, ignoring update
+        return;
+      }
+      if (isSilent && requestedRemovals != previousRemovals && addedNotifications == null && !group.isHidden()) {
+        // To make room for what was just dropped, TDLib took out the oldest notification. It gives it back right away
+        // when it handles the removal, so showing the chat without it in between is wasted. That update draws even if
+        // it changes nothing here, and onNotificationRemoved does if it doesn't come.
+        group.setNeedsRedraw(true);
         return;
       }
     } else {
@@ -525,6 +551,7 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
       edited.markAsEdited(false);
     }
     group.markAsVisible();
+    group.setNeedsRedraw(false);
     displayNotificationGroup(group, needNotification, notificationSettingsChatId);
   }
 

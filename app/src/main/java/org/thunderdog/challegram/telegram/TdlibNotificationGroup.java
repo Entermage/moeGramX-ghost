@@ -48,6 +48,10 @@ public class TdlibNotificationGroup implements Iterable<TdlibNotification> {
 
   private int hiddenNotificationId, flags;
 
+  // A change that isn't on the screen yet, because another update of the group follows at once.
+  // Only used on the notification thread.
+  private boolean needsRedraw;
+
   public TdlibNotificationGroup (Tdlib tdlib, TdApi.NotificationGroup group) {
     this.tdlib = tdlib;
     this.id = group.id;
@@ -436,6 +440,14 @@ public class TdlibNotificationGroup implements Iterable<TdlibNotification> {
   public void markAsVisible () {
     // Called when group becomes displayed
     setNotificationData(this.hiddenNotificationId, (this.flags & ~FLAG_HIDDEN_GLOBALLY) | FLAG_VISIBLE);
+  }
+
+  public boolean needsRedraw () {
+    return needsRedraw;
+  }
+
+  public void setNeedsRedraw (boolean needsRedraw) {
+    this.needsRedraw = needsRedraw;
   }
 
   public boolean needRemoveDismissedMessages () {

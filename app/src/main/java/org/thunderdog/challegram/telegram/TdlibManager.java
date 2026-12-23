@@ -358,9 +358,25 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
 
   private final MoexConfig.SettingsChangeListener moexProxyListener = (key, newValue, oldValue) -> {
     if (MoexConfig.KEY_DISABLE_PROXY_ON_VPN.equals(key)) {
+      registerVpnListenerIfNeeded();
       applyCurrentProxyState();
     }
   };
+
+  // Atomic: the constructor and the settings screen may be on different threads
+  private final AtomicBoolean vpnListenerRegistered = new AtomicBoolean();
+
+  private void registerVpnListenerIfNeeded () {
+    if (!MoexConfig.disableProxyOnVpn || vpnListenerRegistered.getAndSet(true)) {
+      return;
+    }
+    // Stays registered when the setting is turned off again, it does nothing then
+    SystemUtils.registerVpnStateListener(() -> {
+      if (MoexConfig.disableProxyOnVpn) {
+        applyCurrentProxyState();
+      }
+    });
+  }
 
   private void applyCurrentProxyState () {
     int proxyId = Settings.instance().getEffectiveProxyId();
@@ -413,11 +429,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     load(firstInstanceId, forceService, reason);
     Settings.instance().addProxyListener(proxyChangeListener);
     MoexConfig.instance().addSettingsListener(moexProxyListener);
-    SystemUtils.registerVpnStateListener(() -> {
-      if (MoexConfig.disableProxyOnVpn) {
-        applyCurrentProxyState();
-      }
-    });
+    registerVpnListenerIfNeeded();
     notificationQueue().init();
 
     watchDog.register();

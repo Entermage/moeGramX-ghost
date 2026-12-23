@@ -642,10 +642,19 @@ public class MessagesAdapter extends RecyclerView.Adapter<MessagesHolder> {
 
   /** An album of which the list has a row with only some of its messages, as they came one by one, gets the others from the page. */
   private void joinAlbums (List<TGMessage> page) {
+    long oldestShown = Long.MAX_VALUE, newestShown = Long.MIN_VALUE;
     for (int i = page.size() - 1; i >= 0; i--) {
       final TGMessage album = page.get(i);
       final TdApi.Message[] messages = album.getAllMessages();
       if (messages.length < 2) continue;
+      if (oldestShown > newestShown) { // the first album: a page without any doesn't need it
+        for (TGMessage row : items) {
+          oldestShown = Math.min(oldestShown, row.getSmallestId());
+          newestShown = Math.max(newestShown, row.getBiggestId());
+        }
+      }
+      // Mostly the page lies beyond the rows: then they needn't be looked through for each message.
+      if (album.getBiggestId() < oldestShown || album.getSmallestId() > newestShown) continue;
       int index = -1;
       boolean hasMore = false, isInOneRow = true;
       for (TdApi.Message message : messages) {

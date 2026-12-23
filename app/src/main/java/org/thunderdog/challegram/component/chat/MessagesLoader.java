@@ -214,6 +214,8 @@ public class MessagesLoader implements Client.ResultHandler {
   }
 
   private boolean isNextPageOnServer (boolean fromTop) {
+    if (isServerHistory()) return true;
+    if (refusedPages.isEmpty()) return false; // without looking through the rows for their edge
     synchronized (lock) {
       final MessageId hiddenCursor = hiddenStretch(fromTop ? MODE_MORE_TOP : MODE_MORE_BOTTOM).cursor;
       return isPageOnServer(fromTop, hiddenCursor != null ? hiddenCursor : fromTop ? getStartTop() : getStartBottom());
@@ -2344,6 +2346,12 @@ public class MessagesLoader implements Client.ResultHandler {
     if (unreadNavigationStopped && manager.getUserScrollActionsCount() == unreadNavigationScrollActions) {
       return false; // No automatic retry/prefetch after a bounded search or 429. User scrolling can resume.
     }
+    // At an end that is reached, each frame of a scroll comes by here: only the flags are read, not all rows for their edge.
+    // Not by canLoadBottom(), which may find that out itself and then tells the manager.
+    final boolean hasMoreBelow = canLoadBottom; // before isPageWaiting, which is set first
+    if (fromTop ? !canLoadTop() : !(isPageWaiting ? listCanLoadBottom : hasMoreBelow)) {
+      return false;
+    }
     final long wait = onlyLocal || !isNextPageOnServer(fromTop) ? 0 : historyPreviewWaitMs();
     if (wait > 0) {
       // The server would only refuse, with an error for each scroll.
@@ -2664,6 +2672,13 @@ public class MessagesLoader implements Client.ResultHandler {
     final Settings.MessageState[] keptStates = isInitial ? manager.findKeptStates() : null;
 
     for (int j = maxIndex; j >= minIndex; j--) {
+      if (preview != null && (contextId != currentContextId || historyPublished)) {
+        // The page came first, or the chat was left. Both are final for this snapshot, so its other rows would be built for nothing.
+        UI.post(() -> {
+          for (TGMessage item : items) item.onDestroy();
+        });
+        return;
+      }
       if (hiddenMessages[j]) {
         continue;
       }

@@ -2946,6 +2946,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
     if (contentView != null) {
       updateView();
+      // This controller is reused for another chat, which may be a channel without bubbles.
+      wallpaperView.updateLayer();
     }
   }
 
@@ -3049,6 +3051,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
   }
 
   private CancellableResultHandler adminsHandler;
+  private boolean xgramSwitchingTopic; // UI thread only: updateView opens another topic of the chat shown until now
 
   private void updateView () {
     if (selectedMessageIds != null) {
@@ -3085,8 +3088,12 @@ public class MessagesController extends ViewController<MessagesController.Argume
       botHelper = null;
     }
     if (liveLocation != null) {
-      liveLocation.destroy();
-      liveLocation = null;
+      if (xgramSwitchingTopic && chat != null && !inPreviewMode && liveLocation.switchToTopic(getMessageTopicId())) {
+        topBar.forceItemVisibility(liveLocationItem, liveLocation.isVisible(), liveLocation.getVisibilityFactor()); // hidden above
+      } else {
+        liveLocation.destroy();
+        liveLocation = null;
+      }
     }
 
     if (previewMode == PREVIEW_MODE_NONE) {
@@ -3218,8 +3225,10 @@ public class MessagesController extends ViewController<MessagesController.Argume
       botHelper = null;
     }
 
-    liveLocation = new LiveLocationHelper(context, tdlib, chat.id, getMessageTopicId(), liveLocationView, false, this);
-    liveLocation.init();
+    if (liveLocation == null) {
+      liveLocation = new LiveLocationHelper(context, tdlib, chat.id, getMessageTopicId(), liveLocationView, false, this);
+      liveLocation.init();
+    }
 
     if (inputView != null) {
       inputView.setCommandListProvider(botHelper);
@@ -11867,9 +11876,33 @@ public class MessagesController extends ViewController<MessagesController.Argume
         if (topMessage == null) {
           manager.onMissedMessagesHintReceived();
         }
-        updateCounters(true);
+        if (isUnreadCountOnItsWay(topMessage)) {
+          final long generation = shadowUnreadCounterGeneration;
+          runOnUiThreadOptional(() -> {
+            // Any other refresh meanwhile, also of another chat or topic, has covered this one.
+            if (generation == shadowUnreadCounterGeneration && getChatId() == chatId) {
+              updateCounters(true);
+            }
+          }, null, UNREAD_COUNT_DELAY_MS);
+        } else {
+          updateCounters(true);
+        }
       }
     });
+  }
+
+  private static final long UNREAD_COUNT_DELAY_MS = 150; // a bit more than TDLib waits
+
+  /**
+   * In an open chat with unread messages, TDLib tells the new unread count 0.1 seconds after the new last message.
+   * How many of the messages are hidden can't be known in between, and asking for it would scan the history for
+   * a state that is over before the answer comes: until then the badge keeps its number.
+   */
+  private boolean isUnreadCountOnItsWay (@Nullable TdApi.Message topMessage) {
+    return chat != null && messageThread == null && !xgramInForumTopic() && chat.unreadCount > 0 &&
+      topMessage != null && !topMessage.isOutgoing && topMessage.sendingState == null &&
+      topMessage.id > chat.lastReadInboxMessageId &&
+      MoexShadowUnreadManager.getKnownHiddenUnreadCount(tdlib, chat) == MoexShadowUnreadManager.UNKNOWN_HIDDEN_UNREAD_COUNT;
   }
 
   @Override
@@ -12011,7 +12044,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
     moe.kirao.mgx.topics.XgramForums.setLastTab(tdlib, chat.id, tab);
     TdApi.Chat chat = this.chat;
     manager.destroy(this);
+    xgramSwitchingTopic = true;
     setArguments(moe.kirao.mgx.topics.XgramForums.tabArguments(tdlib, openedFromChatList, chat, tab));
+    xgramSwitchingTopic = false;
   }
 
   // XGram: forum topic state (counters for the scroll and mention buttons).

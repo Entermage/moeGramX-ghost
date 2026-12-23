@@ -55,8 +55,31 @@ public final class MessageListManager extends ListManager<TdApi.Message> impleme
     this.sender = sender;
     this.filter = filter;
     subscribeToUpdates();
-    loadTotalCount(null);
+    if (isTotalCountLoadedWithItems()) {
+      loadInitialChunk(null);
+    } else {
+      loadTotalCount(null);
+    }
     addChangeListener(maxMessageIdListener);
+  }
+
+  /**
+   * XGram: TDLib stores no counts of a forum topic, so its count alone is a server request as long as the one for its
+   * first messages, which tells the count as well.
+   */
+  @Override
+  protected boolean isTotalCountLoadedWithItems () {
+    return topicId instanceof TdApi.MessageTopicForum;
+  }
+
+  @Override
+  protected void onLoadError (TdApi.Object error, boolean isFirstPage) {
+    if (isFirstPage && isTotalCountLoadedWithItems()) {
+      // Nobody asked for this page: it is loaded instead of the count, whose errors aren't shown either.
+      Log.e("SearchChatMessages: %s, filter:%s, chatId:%s", TD.toErrorString(error), filter, chatId);
+    } else {
+      super.onLoadError(error, isFirstPage);
+    }
   }
 
   @Override

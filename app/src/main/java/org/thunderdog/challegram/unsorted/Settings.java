@@ -105,6 +105,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 import me.vkryl.core.ArrayUtils;
 import me.vkryl.core.BitwiseUtils;
@@ -334,6 +335,9 @@ public class Settings {
   private static final String KEY_SCROLL_CHAT_TOP_END = "_top";
   private static final String KEY_SCROLL_CHAT_STATES = "_states";
   private static final String KEY_SCROLL_CHAT_RETURN_TO_STATES = "_stack_states";
+  // Immutable, used by any thread. Compiled once: a forum has several entries for each visited topic
+  private static final Pattern SCROLL_TOPIC_KEY = Pattern.compile("^.+_(?:thread|forum|direct|saved)+\\d+$");
+  private static final Pattern SCROLL_THREAD_SUFFIX = Pattern.compile("_thread[\\d]+$");
   private static final @Deprecated String KEY_PUSH_USER_IDS = "push_user_ids";
   private static final @Deprecated String KEY_PUSH_USER_ID = "push_user_id";
   private static final String KEY_PUSH_DEVICE_TOKEN_TYPE = "push_device_token_type";
@@ -4584,7 +4588,7 @@ public class Settings {
         if (TdConstants.COMPILE_CHECK) {
           Td.assertMessageTopic_98b4a9a3();
         }
-        mismatch = key.matches("^.+_(?:thread|forum|direct|saved)+\\d+$");
+        mismatch = SCROLL_TOPIC_KEY.matcher(key).matches();
       } else {
         mismatch = !key.endsWith(topicSuffix);
       }
@@ -4635,7 +4639,7 @@ public class Settings {
     String prefix = key(KEY_SCROLL_CHAT_PREFIX + chatId, accountId);
     SharedPreferences.Editor editor = null;
     for (LevelDB.Entry entry : pmc.find(prefix)) {
-      String suffix = entry.key().substring(prefix.length()).replaceAll("_thread[\\d]+$", "");
+      String suffix = SCROLL_THREAD_SUFFIX.matcher(entry.key().substring(prefix.length())).replaceAll("");
       switch (suffix) {
         case KEY_SCROLL_CHAT_MESSAGE_ID: {
           if (entry.asLong() == oldMessageId) {

@@ -115,6 +115,13 @@ public abstract class TelegramViewController<T> extends ViewController<T> {
     return true;
   }
 
+  /**
+   * Whether the chats accepted by {@link #filterChatMessageSearchResult} are all known.
+   */
+  protected boolean isChatMessageSearchFilterReady () {
+    return false;
+  }
+
   protected void modifyFoundChat (TGFoundChat chat) { }
 
   protected void modifyFoundChatView (ListItem item, int position, BetterChatView chatView) { }
@@ -486,6 +493,11 @@ public abstract class TelegramViewController<T> extends ViewController<T> {
       @Override
       public boolean filterMessageSearchResultSource (TdApi.Chat chat) {
         return TelegramViewController.this.filterChatMessageSearchResult(chat);
+      }
+
+      @Override
+      public boolean isMessageSearchFilterReady () {
+        return TelegramViewController.this.isChatMessageSearchFilterReady();
       }
 
       @Override
@@ -1153,6 +1165,7 @@ public abstract class TelegramViewController<T> extends ViewController<T> {
   public void destroy () {
     super.destroy();
     if (chatSearchManager != null) {
+      chatSearchManager.cancel();
       TGLegacyManager.instance().removeEmojiListener(chatSearchAdapter);
       Views.destroyRecyclerView(chatSearchView);
     }

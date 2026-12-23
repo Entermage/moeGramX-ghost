@@ -28,7 +28,11 @@ def source_for(group=GROUP, helper=HELPER):
         "private void setNotificationData (", "private void increaseHiddenNotificationId (",
         "public void markAsVisible ()", "private void restoreData ()",
         "public int countWithout (", "private int indexOfNotification (",
+        "public boolean needsRedraw (", "public void setNeedsRedraw (",
     ))
+    redraw = "  private boolean needsRedraw;\n"
+    assert redraw in group.read_text(encoding="utf-8")
+    group_methods = redraw + group_methods
     helper_methods = "\n".join(block(helper, signature) for signature in (
         "public void updateGroup (", "private void onGroupChanged (",
         "private boolean dropsGroupPins (", "private boolean topicEnablesPins (", "private boolean isTopicUnknown (",
@@ -39,11 +43,14 @@ def source_for(group=GROUP, helper=HELPER):
         "private boolean isFromHiddenUser (", "private TdApi.Notification[] withoutHiddenUsers (",
         "private int dropHiddenUserNotifications (", "public void onHiddenUsersChanged (",
         "boolean areMentionsOutdated (", "public void onDropNotificationData (",
+        "public void onNotificationRemoved (",
     )).replace("moe.kirao.mgx.topics.XgramTopicMute", "Mute")
     text = helper.read_text(encoding="utf-8")
     chats = "  private final Set<Long> unknownMentionChats = Collections.newSetFromMap(new ConcurrentHashMap<>());\n"
     assert chats in text
-    dropped_field = block(helper, "private final MoexDroppedNotifications dropped =") + ");\n" + chats
+    removals = "  private int requestedRemovals;\n"
+    assert removals in text
+    dropped_field = block(helper, "private final MoexDroppedNotifications dropped =") + ");\n" + chats + removals
     drop_method = block(helper, "private int dropMutedTopicNotifications (").replace(
         "moe.kirao.mgx.topics.XgramTopicMute", "Mute")
     return (ROOT / "tests/NotificationCacheHarness.java").read_text().replace(
@@ -233,6 +240,44 @@ class NotificationCacheTest(unittest.TestCase):
     def test_negative_read_messages_left_out_of_the_count(self):
         self.filter_negative("return chat != null ? chat.lastReadInboxMessageId : 0;", "return 0;",
                              "hidden-user", "nothing is remembered about read messages")
+
+    # A dropped message of a full group: TDLib took out the oldest notification for it and gives it back in its answer.
+    WAITING = "        group.setNeedsRedraw(true);\n        return;\n"
+
+    def test_dropped_message_of_a_full_group_draws_once(self):
+        self.run_case("dropped-full")
+
+    def test_dropped_message_without_an_answer(self):
+        self.run_case("dropped-no-answer")
+
+    def test_dropped_message_and_a_change_before_the_answer(self):
+        self.run_case("dropped-meanwhile")
+
+    def test_screen_follows_tdlib(self):
+        self.run_case("simulated")
+
+    def test_negative_drawn_without_the_oldest_in_between(self):
+        self.filter_negative(self.WAITING, "", "dropped-full", "the chat isn't shown without what TDLib gives back")
+
+    def test_negative_answer_that_changes_no_list(self):
+        self.filter_negative("if (visualChangeCount == 0 && !group.needsRedraw())", "if (visualChangeCount == 0)", "dropped-no-answer",
+                             "what is gone doesn't stay on the screen")
+
+    def test_negative_no_update_of_the_group(self):
+        self.filter_negative("    onGroupChanged(group, false, 0, null);\n  }\n\n  private long lastReadMessageId", "  }\n\n  private long lastReadMessageId",
+                             "dropped-no-answer", "shown without an update of the group")
+        self.filter_negative("    onGroupChanged(group, false, 0, null);\n  }\n\n  private long lastReadMessageId", "  }\n\n  private long lastReadMessageId",
+                             "simulated", "shows [")
+
+    def test_negative_waiting_for_a_push_that_is_not_removed(self):
+        self.filter_negative("isSilent && requestedRemovals != previousRemovals &&", "isSilent && droppedCount > 0 &&", "dropped-no-answer", "a dropped push has no answer")
+
+    def test_answer_goes_through_the_queue_of_the_updates(self):
+        # Else it could overtake the update of the group that TDLib sent before it.
+        manager = BASE / "TdlibNotificationManager.java"
+        self.assertIn("queue.send(ON_NOTIFICATION_REMOVED, notificationGroupId, 0, this);", block(manager, "void onNotificationRemoved ("))
+        self.assertIn("onNotificationRemovedImpl(arg1);", block(manager, "case ON_NOTIFICATION_REMOVED:"))
+        self.assertIn("notification.onNotificationRemoved(notificationGroupId);", block(manager, "private void onNotificationRemovedImpl ("))
 
     def test_negative_previous_filter_rings_for_filtered_burst(self):
         text = HELPER.read_text()

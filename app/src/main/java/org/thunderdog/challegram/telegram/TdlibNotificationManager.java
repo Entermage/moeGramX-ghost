@@ -153,6 +153,7 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
   private static final int ON_HIDDEN_USERS_CHANGED = 29;
   private static final int ON_MESSAGES_DELETED = 30;
   private static final int ON_MENTION_READ = 31;
+  private static final int ON_NOTIFICATION_REMOVED = 32;
 
   @SuppressWarnings("DeprecatedIsStillUsed")
   @Deprecated
@@ -574,6 +575,10 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
         case ON_MENTION_READ: {
           Object[] data = (Object[]) object;
           ((TdlibNotificationManager) data[0]).onMentionReadImpl((long) data[1], (long) data[2]);
+          break;
+        }
+        case ON_NOTIFICATION_REMOVED: {
+          ((TdlibNotificationManager) object).onNotificationRemovedImpl(arg1);
           break;
         }
         case REMOVE_NOTIFICATIONS: {
@@ -3297,6 +3302,12 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
     }
   }
 
+  /** TDLib answered the removal of a notification of this group. Its updates sent before are in the queue already. */
+  @AnyThread
+  void onNotificationRemoved (int notificationGroupId) {
+    queue.send(ON_NOTIFICATION_REMOVED, notificationGroupId, 0, this);
+  }
+
   @AnyThread
   public void onDropNotificationData (boolean hideAll) {
     queue.send(ON_DROP_NOTIFICATION_DATA, hideAll ? 1 : 0, 0, this);
@@ -3433,6 +3444,11 @@ public class TdlibNotificationManager implements UI.StateListener, Passcode.Lock
   @NotificationThread
   private void onMentionReadImpl (long chatId, long messageId) {
     notification.onMentionRead(chatId, messageId);
+  }
+
+  @NotificationThread
+  private void onNotificationRemovedImpl (int notificationGroupId) {
+    notification.onNotificationRemoved(notificationGroupId);
   }
 
   @NotificationThread
