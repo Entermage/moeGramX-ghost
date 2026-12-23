@@ -203,6 +203,184 @@ int main() {
         for name in ("MessagesManager.cpp", "ForumTopicManager.cpp", "SavedMessagesManager.cpp"):
             self.assertNotIn("x_moex_ghost_read_allow_once", (self.native.parent / name).read_text())
 
+    def compile_and_run(self, name, source):
+        path = self.patched / (name + ".cpp")
+        path.write_text(source)
+        binary = self.patched / name
+        subprocess.run(["g++", "-std=c++17", "-Wall", "-Wno-unused", "-o", str(binary), str(path)], check=True)
+        return subprocess.run([str(binary)], capture_output=True, text=True)
+
+    def replayed_reads(self, change=None):
+        methods = "\n".join(block(self.native, signature) for signature in (
+            "void MessagesManager::read_history_on_server_impl(", "void MessagesManager::read_message_thread_history_on_server_impl("))
+        if change:
+            self.assertIn(change[0], methods)
+            methods = methods.replace(*change)
+        return self.compile_and_run("replay", r'''
+#include <cstdint>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+using int32=int32_t;using int64=int64_t;using uint64=uint64_t;
+struct Unit{};template<class T>struct Result{};
+template<class T>struct Promise{void set_value(T){}};
+struct PromiseCreator{template<class F>static Promise<Unit>lambda(F){return {};}};
+struct MessageId{int64 id=0;MessageId()=default;MessageId(int64 n):id(n){}bool is_valid()const{return id>0;}int64 get()const{return id;}MessageId get_prev_server_message_id()const{return *this;}
+ bool operator==(MessageId o)const{return id==o.id;}bool operator>(MessageId o)const{return id>o.id;}};
+std::ostream&operator<<(std::ostream&s,MessageId m){return s<<m.id;}
+enum class DialogType{User,Chat,Channel,SecretChat,None};enum class AccessRights{Read};
+struct DialogId{DialogType type;DialogType get_type()const{return type;}int get_channel_id()const{return 1;}int get_secret_chat_id()const{return 1;}bool operator<(DialogId o)const{return type<o.type;}};
+std::ostream&operator<<(std::ostream&s,DialogId){return s;}
+struct Reply{MessageId last_read_inbox_message_id_;};struct Message{int32 date=0;Reply reply_info;};
+struct Dialog{DialogId dialog_id;MessageId last_read_inbox_message_id;int32 last_read_inbox_message_date=0;bool need_repair_server_unread_count=false;int order=0,server_unread_count=0;};
+int64 sent=-1;
+struct ReadHistoryQuery{ReadHistoryQuery*operator->(){return this;}void send(DialogId,MessageId m){sent=m.id;}};
+struct ReadChannelHistoryQuery{ReadChannelHistoryQuery*operator->(){return this;}void send(int,MessageId m){sent=m.id;}};
+struct ReadDiscussionQuery{ReadDiscussionQuery*operator->(){return this;}void send(DialogId,MessageId,MessageId m){sent=m.id;}};
+struct DialogManager{bool have_input_peer(DialogId,bool,AccessRights){return true;}};
+struct AuthManager{bool is_bot(){return false;}};
+struct Td{bool ghost=false;DialogManager dialogs;DialogManager*dialog_manager_=&dialogs;AuthManager auth;AuthManager*auth_manager_=&auth;template<class T,class P>T create_handler(P){return {};}};
+bool is_moex_ghost_read_blocked(Td*td,DialogId){return td->ghost;}
+struct SecretChatsManager{void send_read_history(int,int32,Promise<Unit>){}};
+struct Global{int secret_chats_manager(){return 0;}bool close_flag(){return false;}}global;Global*G(){return &global;}
+template<class M>void send_closure(int,M,int,int32 date,Promise<Unit>){sent=date;}
+template<class A,class M,class...R>void send_closure(A,M,R...){}
+struct LogEventId{uint64 log_event_id=1,generation=0;};
+#define CHECK(x) if(!(x))throw std::runtime_error(#x)
+#define LOG(x) std::ostringstream()
+#define UNREACHABLE() throw std::runtime_error("unreachable")
+struct MessagesManager{
+ Td*td_;std::map<int64,Message>messages;std::map<DialogId,std::map<int64,LogEventId>>read_history_log_event_ids_;
+ int actor_id(MessagesManager*){return 0;}bool need_unread_counter(int){return true;}void repair_server_unread_count(DialogId,int,const char*){}
+ Message*get_message_force(Dialog*,MessageId id,const char*){CHECK(id.is_valid());auto it=messages.find(id.id);return it==messages.end()?nullptr:&it->second;}
+ void on_read_history_finished(DialogId,MessageId,uint64);
+ void read_history_on_server_impl(Dialog*,MessageId,bool is_from_binlog=false);
+ void read_message_thread_history_on_server_impl(Dialog*,MessageId,MessageId,bool is_from_binlog=false);
+};
+__METHODS__
+int main(){
+ int checks=0;auto expect=[&](int64 value,const char*why){++checks;if(sent!=value){std::cerr<<why<<": "<<sent<<" instead of "<<value<<"\n";exit(1);}sent=-1;};
+ Td td;MessagesManager m{&td};m.messages[10].date=1010;m.messages[50].date=1050;m.messages[5].reply_info.last_read_inbox_message_id_=MessageId(50);
+ for(auto type:{DialogType::User,DialogType::Chat,DialogType::Channel}){
+  Dialog d{DialogId{type},MessageId(50)};
+  td.ghost=true;m.read_history_on_server_impl(&d,MessageId(10),true);expect(10,"a replayed read covered messages read under Ghost Mode");
+  m.read_history_on_server_impl(&d,MessageId());expect(50,"Read until here follows the local position");
+  td.ghost=false;m.read_history_on_server_impl(&d,MessageId(10),true);expect(50,"without Ghost Mode a replay sends the latest position");
+ }
+ Dialog secret{DialogId{DialogType::SecretChat},MessageId(50),1010};
+ td.ghost=true;m.read_history_on_server_impl(&secret,MessageId(),true);expect(1010,"a replayed secret chat read covered messages read under Ghost Mode");
+ td.ghost=false;m.read_history_on_server_impl(&secret,MessageId(),true);expect(1050,"without Ghost Mode the latest date is sent");
+ Dialog channel{DialogId{DialogType::Channel},MessageId(50)};
+ td.ghost=true;m.read_message_thread_history_on_server_impl(&channel,MessageId(5),MessageId(10),true);expect(10,"a replayed thread read covered messages read under Ghost Mode");
+ td.ghost=false;m.read_message_thread_history_on_server_impl(&channel,MessageId(5),MessageId(10),true);expect(50,"without Ghost Mode the thread sends the latest position");
+ std::cout<<"Replayed reads: "<<checks<<" production-method checks passed\n";
+}
+'''.replace("__METHODS__", methods))
+
+    def test_restart_does_not_send_reads_made_under_ghost_mode(self):
+        result = self.replayed_reads()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        print(result.stdout.strip())
+
+    def test_negative_restart_sends_local_position(self):
+        result = self.replayed_reads(("bool is_exact = is_from_binlog && ", "bool is_exact = false && "))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("covered messages read under Ghost Mode", result.stderr)
+
+    def test_hidden_status_keeps_the_real_online_state(self):
+        online = self.patched / "td/telegram/OnlineManager.cpp"
+        methods = "\n".join(block(online, signature) for signature in (
+            "void OnlineManager::on_online_updated(", "void OnlineManager::on_update_status_success(",
+            "bool OnlineManager::is_online(", "void OnlineManager::set_is_online("))
+        methods += "\n" + block(self.patched / "td/telegram/UserManager.cpp", "void UserManager::on_my_hidden_online_changed(")
+        result = self.compile_and_run("online", r'''
+#include <cstdint>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+using int32=int32_t;using std::string;using std::to_string;
+struct Pmc{std::map<string,string>values;void set(string k,string v){values[k]=v;}}pmc;
+struct Db{Pmc*get_binlog_pmc(){return &pmc;}}db;
+struct Global{bool closing=false;int32 now=100000;bool close_flag(){return closing;}int32 unix_time(){return now;}Db*td_db(){return &db;}int get_option_integer(const char*,int d){return d;}}global;
+Global*G(){return &global;}
+#define LOG(x) std::ostringstream()
+#define VLOG(x) std::ostringstream()
+struct AuthManager{bool authorized=true,bot=false;bool is_authorized(){return authorized;}bool is_bot(){return bot;}};
+struct OptionManager{bool ghost=false;bool get_option_boolean(const string&k){if(k!="x_moex_ghost_online")throw std::runtime_error(k);return ghost;}};
+struct UserManager{int32 was_online_local_=0;std::vector<bool>statuses;void set_my_online_status(bool on,bool,bool){statuses.push_back(on);was_online_local_=G()->unix_time()+(on?300:-1);}void on_my_hidden_online_changed(bool);};
+std::vector<bool>sent;
+struct NetQueryRef{bool full=false;bool empty()const{return !full;}};void cancel_query(NetQueryRef&){}
+struct UpdateStatusQuery{NetQueryRef send(bool offline){sent.push_back(!offline);return {true};}};
+struct Td{AuthManager auth;AuthManager*auth_manager_=&auth;OptionManager options;OptionManager*option_manager_=&options;UserManager users;UserManager*user_manager_=&users;UpdateStatusQuery query;template<class T>T*create_handler(){return &query;}};
+struct Timeout{bool on=false;template<class F>void set_callback(F){}void set_callback_data(void*){}void set_timeout_in(double){on=true;}void cancel_timeout(){on=false;}};
+struct OnlineManager{Td*td_;bool is_online_=false,is_status_online_=false;NetQueryRef update_status_query_;Timeout online_timeout_;static void on_online_timeout_callback(void*){}
+ void on_online_updated(bool,bool);void on_update_status_success(bool);bool is_online()const;void set_is_online(bool);};
+__METHODS__
+int main(){
+ int checks=0;auto expect=[&](bool ok,const char*why){++checks;if(!ok){std::cerr<<why<<"\n";exit(1);}};
+ {Td td;OnlineManager m{&td};m.set_is_online(true);m.set_is_online(true);expect(m.is_online()&&sent==std::vector<bool>{true}&&m.online_timeout_.on,"without Ghost Mode the status is sent once");
+  m.set_is_online(false);expect(!m.is_online()&&sent==std::vector<bool>({true,false})&&!m.online_timeout_.on,"and the end of it");}
+ sent.clear();
+ {Td td;td.options.ghost=true;OnlineManager m{&td};m.set_is_online(true);
+  expect(m.is_online(),"the application must know that it is used");expect(sent.empty()&&td.users.statuses.empty()&&!m.online_timeout_.on,"a hidden status reached the server");
+  global.now+=1000;m.set_is_online(false);expect(!m.is_online()&&sent.empty()&&td.users.statuses.empty(),"a hidden status reached the server");
+  expect(td.users.was_online_local_==global.now-1&&pmc.values["my_was_online_local"]==to_string(global.now-1),"this device was used last: notifications must not wait for another one");
+  global.now+=50;m.set_is_online(false);expect(td.users.was_online_local_==global.now-51,"a repeated state changes nothing");}
+ {Td td;OnlineManager m{&td};m.set_is_online(true);sent.clear();td.options.ghost=true;m.set_is_online(true);
+  expect(m.is_online()&&sent==std::vector<bool>{false}&&!m.online_timeout_.on,"turning Ghost Mode on ends the shown status only");
+  td.options.ghost=false;m.set_is_online(true);expect(sent==std::vector<bool>({false,true}),"turning it off shows it again");}
+ {Td td;td.options.ghost=true;td.auth.authorized=false;OnlineManager m{&td};m.set_is_online(true);expect(td.users.was_online_local_==0,"nothing is saved without a login");td.auth_manager_=nullptr;m.set_is_online(false);expect(!m.is_online(),"no crash before the login exists");}
+ std::cout<<"Hidden online status: "<<checks<<" production-method checks passed\n";
+}
+'''.replace("__METHODS__", methods))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        print(result.stdout.strip())
+
+    def test_channel_reload_keeps_the_local_read_position(self):
+        source = block(self.native, "void MessagesManager::on_get_channel_dialog(")
+        start = source.index("  if (d->last_read_inbox_message_id > read_inbox_max_message_id && is_moex_ghost_read_blocked(td_, dialog_id)) {")
+        code = source[start:source.index("  if (d->server_unread_count != server_unread_count ||", start)]
+        result = self.compile_and_run("gap", r'''
+#include <algorithm>
+#include <iostream>
+using int32=int;using std::min;
+struct ServerId{int id;int get()const{return id;}};
+struct MessageId{int id=0;bool operator>(MessageId o)const{return id>o.id;}ServerId get_server_message_id()const{return {id};}MessageId get_prev_server_message_id()const{return *this;}};
+struct Dialog{MessageId last_read_inbox_message_id;};
+bool ghost;bool is_moex_ghost_read_blocked(int,int){return ghost;}
+void apply(Dialog*d,MessageId last_message_id,MessageId&read_inbox_max_message_id,int32&server_unread_count){int td_=0,dialog_id=0;
+__CODE__
+}
+int main(){
+ struct Case{bool ghost;int local,last,server,count,read,left;const char*why;};
+ int checks=0;
+ for(auto c:{Case{true,150,170,100,60,150,20,"the local position stays and at most the newer messages are unread"},Case{true,150,150,100,40,150,0,"everything was read locally"},
+   Case{true,150,170,100,5,150,5,"the server knows of fewer unread messages"},Case{true,150,170,160,8,160,8,"read further on another device"},Case{false,150,170,100,60,100,60,"without Ghost Mode the server decides"}}){
+  ghost=c.ghost;Dialog d{{c.local}};MessageId read{c.server};int32 count=c.count;apply(&d,{c.last},read,count);++checks;
+  if(read.id!=c.read||count!=c.left){std::cerr<<c.why<<": "<<read.id<<" "<<count<<"\n";return 1;}
+ }
+ std::cout<<"Channel reload under Ghost Mode: "<<checks<<" cases passed\n";
+}
+'''.replace("__CODE__", code))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        print(result.stdout.strip())
+
+    def test_local_reads_do_not_ask_for_the_unread_count(self):
+        inbox = block(self.native, "void MessagesManager::read_history_inbox(Dialog *d,")
+        self.assertRegex(inbox, r"if \(!is_local_only && [^{]*\{\s*d->need_repair_server_unread_count = true;")
+        self.assertIn('read_history_inbox(d, last_read_message_id, -1, "read_dialog_inbox", ghost_read);',
+                      block(self.native, "void MessagesManager::read_dialog_inbox("))
+        votes = block(self.patched / "td/telegram/MessageQueryManager.cpp", "void MessageQueryManager::read_message_poll_votes_on_server(")
+        self.assertIn("std::move(promise), false, true);", votes)
+        monoforum = block(self.patched / "td/telegram/SavedMessagesManager.cpp", "void SavedMessagesManager::read_monoforum_topic_messages(")
+        self.assertIn("x_moex_ghost_read_groups", monoforum)
+        self.assertNotIn("x_moex_ghost_read_private", monoforum)
+
     def test_manual_read_keeps_same_client_when_account_restarts(self):
         method = "\n".join(block(JAVA, signature) for signature in (
             "public void readMessageOnServer (", "private void readMessageOnServer ("))

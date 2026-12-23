@@ -17,6 +17,7 @@ import androidx.annotation.UiThread;
 import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.telegram.ChatListener;
 import org.thunderdog.challegram.telegram.MessageListener;
+import org.thunderdog.challegram.telegram.NotificationSettingsListener;
 import org.thunderdog.challegram.telegram.Tdlib;
 
 import java.util.ArrayList;
@@ -37,9 +38,9 @@ import me.vkryl.core.reference.ReferenceList;
  * TDLib reports pin, read and notification changes through {@code updateForumTopic}, but not changes to
  * {@code order}, {@code last_message} or {@code unread_count}. Topics affected by new, sent or deleted
  * messages are therefore refreshed with {@code getForumTopic}, batched to one request per topic per
- * {@link #REFRESH_DELAY_MS}.
+ * {@link #REFRESH_DELAY_MS}. A new message itself shows at once, from its update.
  */
-public final class ForumTopicList implements ChatListener, MessageListener, Destroyable {
+public final class ForumTopicList implements ChatListener, MessageListener, NotificationSettingsListener, Destroyable {
   public interface Listener {
     default void onTopicsLoaded (ForumTopicList list) { }
     default void onTopicInserted (ForumTopicList list, int index) { }
@@ -48,11 +49,18 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
     default void onTopicChanged (ForumTopicList list, int index) { }
     /** A page that failed or had to wait may be asked again: load it if the end of the list is on screen. */
     default void onLoadMoreAvailable (ForumTopicList list) { }
+    /** The forum, or all groups, were muted or unmuted: topics that follow them look different. */
+    default void onDefaultMuteChanged (ForumTopicList list) { }
   }
 
   private static final int FIRST_PAGE_SIZE = 20;
   private static final int NEXT_PAGE_SIZE = 100;
   private static final long REFRESH_DELAY_MS = 300;
+  /** A new message shows at once from the update; only what the update lacks is fetched, once for several messages. */
+  private static final long MESSAGE_REFRESH_DELAY_MS = 3000;
+  /** Reading moves the read position several times a second. In "All", the topics are fetched once it rests. */
+  private static final long READ_REFRESH_DELAY_MS = 2000, READ_REFRESH_MAX_WAIT_MS = 6000;
+  private static final long NEXT_PAGE_GAP_MS = 500;
   /** More pending topics than this are refreshed with one page request. */
   private static final int BATCH_THRESHOLD = 5;
   /** At most this many single-topic requests after a page request. */
@@ -60,6 +68,11 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
 
   /** The first page is fetched again at most this often (uptime ms) to follow pin and order changes made elsewhere. */
   private static final long RESYNC_INTERVAL_MS = 30_000;
+  /** As above for a list that was off the screen and missed the updates meanwhile. */
+  private static final long RESTORED_RESYNC_INTERVAL_MS = 5_000;
+  /** After a page of a refresh failed. */
+  private static final long FAILED_REFRESH_DELAY_MS = 5_000, MAX_RESYNC_RETRY_DELAY_MS = 60_000, MAX_NEXT_PAGE_RETRY_DELAY_MS = 60_000;
+  private static final int MAX_FAILED_REFRESH_PAGES = 3;
 
   /**
    * Pinned topics in their server order (ids). TDLib's {@code order} only follows the last message and the draft,
@@ -120,7 +133,11 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
   public void restoreFrom (ForumTopicList previous) {
     if (previous == null || previous == this || previous.tdlib != tdlib || previous.chatId != chatId ||
         !previous.isLoaded || previous.loadFailed || isLoaded || isLoading || isDestroyed) return;
-    topics.addAll(previous.topics);
+    for (TdApi.ForumTopic topic : previous.topics) {
+      if (!ForumUnreadBadges.isTopicDeleted(tdlib, chatId, topic.info.forumTopicId)) {
+        topics.add(topic); // one deleted while the list was covered doesn't come back
+      }
+    }
     nextOffsetDate = previous.nextOffsetDate;
     nextOffsetMessageId = previous.nextOffsetMessageId;
     nextOffsetForumTopicId = previous.nextOffsetForumTopicId;
@@ -129,16 +146,22 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
     generalChecked = previous.generalChecked;
     replacePinnedOrder(previous.pinnedTopicIds());
     localReorderVersion = previous.localReorderVersion;
-    lastResyncAt = previous.lastResyncAt;
-    lastReturnRefreshAt = previous.lastReturnRefreshAt;
+    if (!previous.hadUnfinishedRefresh) {
+      lastResyncAt = previous.lastResyncAt == 0 ? 0 :
+        Math.max(1, previous.lastResyncAt - (RESYNC_INTERVAL_MS - RESTORED_RESYNC_INTERVAL_MS));
+      lastReturnRefreshAt = previous.lastReturnRefreshAt;
+    } // else what it was still fetching is asked for again right away
     loadRetryAfter = previous.loadRetryAfter;
+    nextPageFailures = previous.nextPageFailures;
+    pagesNotBefore = previous.pagesNotBefore;
+    abandonedRefreshes = previous.abandonedRefreshes;
   }
 
   /** Lets a list whose first page failed try again: not loaded, nothing reached, offsets at the start. */
   @UiThread
   private void resetAfterFailure () {
     loadFailed = false;
-    firstPageRetries = 0;
+    firstPageRetries = nextPageFailures = 0;
     endReached = false;
     isLoaded = false;
     isLoading = false;
@@ -207,11 +230,12 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
 
   private final IntSet pendingRefresh = new IntSet();
   private boolean refreshScheduled;
+  private long refreshAt;
   private final Runnable refreshTask = this::performRefresh;
   /** A page that failed to load isn't asked again before this (uptime ms), so scrolling can't hammer an offline server. */
   private long loadRetryAfter;
   private static final int MAX_FIRST_PAGE_RETRIES = 4;
-  private int firstPageRetries;
+  private int firstPageRetries, nextPageFailures;
   /** Topics whose fetch failed once (not as deleted): they get one more try. */
   private final java.util.Set<Integer> retriedOnce = new java.util.HashSet<>();
   /** A retry of a failed or postponed page is on its way ({@link #scheduleLoadRetry}). */
@@ -232,6 +256,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
     this.chatId = chatId;
     tdlib.listeners().subscribeToChatUpdates(chatId, this);
     tdlib.listeners().subscribeToMessageUpdates(chatId, this);
+    tdlib.listeners().subscribeToSettingsUpdates(this); // of all chats, this one too
     TdApi.Chat chat = tdlib.chat(chatId);
     if (chat != null) {
       // The chat's read state when the list was made: the first read update compares with it (refreshing every unread topic otherwise).
@@ -317,14 +342,15 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
     final boolean firstPage = nextOffsetDate == 0 && nextOffsetMessageId == 0 && nextOffsetForumTopicId == 0;
     final int oldDate = nextOffsetDate, oldTopic = nextOffsetForumTopicId;
     final long oldMessage = nextOffsetMessageId;
-    ForumRequests.send(tdlib, this, new TdApi.GetForumTopics(chatId, "", 0, false, false, nextOffsetDate, nextOffsetMessageId, nextOffsetForumTopicId, limit), (result, error) -> tdlib.ui().post(() -> {
+    ForumRequests.sendEach(tdlib, this, new TdApi.GetForumTopics(chatId, "", 0, false, false, nextOffsetDate, nextOffsetMessageId, nextOffsetForumTopicId, limit), (result, error) -> {
       if (isDestroyed) {
         return;
       }
       isLoading = false;
       if (error != null) {
-        long delay = XgramTopicFlood.onError(tdlib, error, topics.isEmpty() ? 3000 : 5000);
-        if (topics.isEmpty() && !isLoaded && !listeners.isEmpty() && firstPageRetries < MAX_FIRST_PAGE_RETRIES) {
+        // The end of the list stays on the screen, so a page that keeps failing is asked for ever less.
+        long delay = XgramTopicFlood.onError(tdlib, error, topics.isEmpty() ? 3000 : Math.min(MAX_NEXT_PAGE_RETRY_DELAY_MS, FAILED_REFRESH_DELAY_MS << Math.min(nextPageFailures++, 4)));
+        if (topics.isEmpty() && !isLoaded && !listeners.isEmpty() && firstPageRetries < MAX_FIRST_PAGE_RETRIES && !XgramForums.isPermanentError(error)) {
           // An open screen keeps its spinner and tries again (FLOOD_WAIT after a burst is common), instead of "No topics".
           firstPageRetries++;
           loadRetryAfter = android.os.SystemClock.uptimeMillis() + delay;
@@ -337,9 +363,10 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
         } else {
           // Keep what's loaded and try the next page again a bit later, without waiting for the next scroll.
           loadRetryAfter = android.os.SystemClock.uptimeMillis() + delay;
-          scheduleLoadRetry(delay);
+          if (!XgramForums.isPermanentError(error)) scheduleLoadRetry(delay);
         }
       } else {
+        nextPageFailures = 0;
         for (TdApi.ForumTopic topic : result.topics) {
           if (ForumUnreadBadges.isTopicDeleted(tdlib, chatId, topic.info.forumTopicId)) {
             continue; // Deleted here after the page was asked for: it doesn't come back.
@@ -370,7 +397,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
       if (firstPage && error == null) {
         checkGeneral();
       }
-    }));
+    });
   }
 
   /**
@@ -453,14 +480,31 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
   // Refreshing single topics
 
   private void scheduleRefresh (int forumTopicId) {
+    scheduleRefresh(forumTopicId, REFRESH_DELAY_MS);
+  }
+
+  private void scheduleRefresh (int forumTopicId, long delay) {
     if (forumTopicId == 0 || isDestroyed) {
       return;
     }
     pendingRefresh.add(forumTopicId);
-    if (!refreshScheduled) {
-      refreshScheduled = true;
-      tdlib.ui().postDelayed(refreshTask, REFRESH_DELAY_MS);
+    postRefresh(delay);
+  }
+
+  /** The earliest deadline asked for counts: more changes can't put it off. */
+  private void postRefresh (long delay) {
+    long now = android.os.SystemClock.uptimeMillis();
+    delay = Math.max(delay, refreshNotBefore - now);
+    long at = now + delay;
+    if (refreshScheduled) {
+      if (refreshAt <= at) {
+        return;
+      }
+      tdlib.ui().removeCallbacks(refreshTask);
     }
+    refreshScheduled = true;
+    refreshAt = at;
+    tdlib.ui().postDelayed(refreshTask, delay);
   }
 
   private void performRefresh () {
@@ -468,11 +512,10 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
     if (isDestroyed || pendingRefresh.isEmpty()) {
       return;
     }
-    long floodWait = XgramTopicFlood.waitMs(tdlib);
-    if (floodWait > 0) {
-      // The server asked to wait: the topics stay pending until then (more may join them meanwhile).
-      refreshScheduled = true;
-      tdlib.ui().postDelayed(refreshTask, floodWait);
+    long wait = Math.max(XgramTopicFlood.waitMs(tdlib), refreshNotBefore - android.os.SystemClock.uptimeMillis());
+    if (wait > 0) {
+      // The server asked to wait, or a page just failed: the topics stay pending until then (more may join them).
+      postRefresh(wait);
       return;
     }
     int[] forumTopicIds = pendingRefresh.toArray();
@@ -485,64 +528,146 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
       fetchSingles(ids);
       return;
     }
+    long pause = pagesNotBefore - android.os.SystemClock.uptimeMillis();
+    if (pause > 0) {
+      // Pages keep failing: the unread topics are asked for after the pause, all others show what updates tell. A page
+      // asked for since the pause began doesn't answer this, so it is noted again.
+      resyncLater(pause, false);
+      return;
+    }
     // Many topics at once (a read in "All", a burst of messages): one page instead of one request per topic, which
     // ends in FLOOD_WAIT. Topics not on that page are fetched one by one, a few at a time.
-    lastResyncAt = android.os.SystemClock.uptimeMillis();
+    final long askedAt = android.os.SystemClock.uptimeMillis();
     final int requestedReorderVersion = localReorderVersion;
-    ForumRequests.send(tdlib, this, new TdApi.GetForumTopics(chatId, "", 0, false, false, 0, 0, 0, firstPageLimit()), (result, error) -> tdlib.ui().post(() -> {
+    refreshesRunning++;
+    ForumRequests.sendEach(tdlib, this, new TdApi.GetForumTopics(chatId, "", 0, false, false, 0, 0, 0, firstPageLimit()), (result, error) -> {
       if (isDestroyed) {
         return;
       }
+      refreshesRunning--;
       java.util.Set<Integer> left = new java.util.LinkedHashSet<>();
       for (int forumTopicId : forumTopicIds) {
         left.add(forumTopicId);
       }
-      if (result != null) {
-        applyFirstPage(result, requestedReorderVersion);
-        for (TdApi.ForumTopic topic : result.topics) {
-          left.remove(topic.info.forumTopicId);
-        }
-      } else {
-        XgramTopicFlood.onError(tdlib, error, 0);
-        if (XgramTopicFlood.waitMs(tdlib) > 0) {
-          // A flood wait: one request per topic now would only fail too. All of them wait and go as one page again.
-          for (int forumTopicId : forumTopicIds) {
-            scheduleRefresh(forumTopicId);
-          }
-          return;
-        }
+      if (result == null) {
+        refreshAgain(left, error);
+        return;
       }
-      // Topics further down than the page: one by one, a few at a time (as single fetches, not as another page).
-      fetchSingles(new ArrayList<>(left));
-    }));
+      lastResyncAt = Math.max(lastResyncAt, askedAt);
+      applyFirstPage(result, requestedReorderVersion);
+      for (TdApi.ForumTopic topic : result.topics) {
+        left.remove(topic.info.forumTopicId);
+      }
+      fetchBelowPage(left, result, topics.size() / NEXT_PAGE_SIZE + 1);
+    });
   }
+
+  /** Requests of refreshes on their way, or with their next page waiting. */
+  private int refreshesRunning;
+  /** The list was released before all it wanted to refresh was in. */
+  private boolean hadUnfinishedRefresh;
+  private int failedRefreshPages, abandonedRefreshes;
+  /** After a page failed, nothing is refreshed before this time (uptime ms), whatever changes meanwhile. */
+  private long refreshNotBefore;
+  /** After giving up, no pages of many topics are asked for before this time, however much is read meanwhile. */
+  private long pagesNotBefore;
+
+  /**
+   * A page with these topics failed: they are asked for again together, after the flood wait or a few seconds. One
+   * request per topic instead would only fail too. After a few failures that aren't flood waits, the first page and
+   * the unread topics are asked for much later, or by the next return to the list.
+   */
+  @UiThread
+  private void refreshAgain (java.util.Set<Integer> forumTopicIds, TdApi.Error error) {
+    long delay = Math.max(FAILED_REFRESH_DELAY_MS, XgramTopicFlood.onError(tdlib, error, 0));
+    refreshNotBefore = Math.max(refreshNotBefore, android.os.SystemClock.uptimeMillis() + delay);
+    if (XgramForums.isPermanentError(error) || error.code != 429 && ++failedRefreshPages >= MAX_FAILED_REFRESH_PAGES) {
+      failedRefreshPages = 0;
+      lastReturnRefreshAt = lastResyncAt = 0;
+      // Offline (504) nothing is sent while the old request waits. A server that keeps failing is asked ever less.
+      long pause = error.code == 504 ? MAX_RESYNC_RETRY_DELAY_MS : MAX_RESYNC_RETRY_DELAY_MS << Math.min(abandonedRefreshes++, 4);
+      pagesNotBefore = android.os.SystemClock.uptimeMillis() + pause;
+      if (!XgramForums.isPermanentError(error)) {
+        resyncLater(pause, true);
+      }
+      return;
+    }
+    for (int forumTopicId : forumTopicIds) {
+      scheduleRefresh(forumTopicId, delay);
+    }
+  }
+
+  /**
+   * Topics further down than {@code page}: many of them with the pages that follow it, a few of them one by one.
+   * One request per topic took minutes in a forum with hundreds of unread topics.
+   */
+  @UiThread
+  private void fetchBelowPage (java.util.Set<Integer> left, TdApi.ForumTopics page, int pagesLeft) {
+    boolean hasNextPage = page.topics.length > 0 &&
+      (page.nextOffsetDate != 0 || page.nextOffsetMessageId != 0 || page.nextOffsetForumTopicId != 0);
+    if (left.size() <= BATCH_THRESHOLD || !hasNextPage || pagesLeft <= 0) {
+      pagesNotBefore = failedRefreshPages = abandonedRefreshes = 0; // only now: a first page that comes doesn't make up for the next one
+      fetchSingles(new ArrayList<>(left));
+      return;
+    }
+    refreshesRunning++;
+    postRetry(() -> ForumRequests.sendEach(tdlib, this, new TdApi.GetForumTopics(chatId, "", 0, false, false, page.nextOffsetDate, page.nextOffsetMessageId, page.nextOffsetForumTopicId, NEXT_PAGE_SIZE), (result, error) -> {
+      if (isDestroyed) {
+        return;
+      }
+      refreshesRunning--;
+      if (result == null) {
+        refreshAgain(left, error);
+        return;
+      }
+      for (TdApi.ForumTopic topic : result.topics) {
+        putTopicImpl(topic);
+        left.remove(topic.info.forumTopicId);
+      }
+      fetchBelowPage(left, result, pagesLeft - 1);
+    }), Math.max(NEXT_PAGE_GAP_MS, XgramTopicFlood.waitMs(tdlib)));
+  }
+
+  /** Topics to fetch one by one. Shared by everyone who asks, so a topic isn't fetched twice. */
+  private final java.util.LinkedHashSet<Integer> singleFetches = new java.util.LinkedHashSet<>();
+  private boolean singleFetchesScheduled;
 
   /** Fetches topics one by one, {@link #MAX_SINGLE_FETCHES} a second, after any flood wait. */
   @UiThread
   private void fetchSingles (List<Integer> forumTopicIds) {
-    if (isDestroyed || forumTopicIds.isEmpty()) {
-      return;
-    }
-    long floodWait = XgramTopicFlood.waitMs(tdlib);
-    if (floodWait > 0) {
-      postRetry(() -> fetchSingles(forumTopicIds), floodWait);
-      return;
-    }
-    int count = Math.min(MAX_SINGLE_FETCHES, forumTopicIds.size());
-    for (int i = 0; i < count; i++) {
-      fetchTopic(forumTopicIds.get(i));
-    }
-    if (count < forumTopicIds.size()) {
-      List<Integer> later = new ArrayList<>(forumTopicIds.subList(count, forumTopicIds.size()));
-      postRetry(() -> fetchSingles(later), 1000);
+    singleFetches.addAll(forumTopicIds);
+    if (!singleFetchesScheduled) {
+      fetchNextSingles();
     }
   }
 
+  @UiThread
+  private void fetchNextSingles () {
+    singleFetchesScheduled = false;
+    if (isDestroyed || singleFetches.isEmpty()) {
+      return;
+    }
+    long floodWait = XgramTopicFlood.waitMs(tdlib);
+    if (floodWait <= 0) {
+      Iterator<Integer> it = singleFetches.iterator();
+      for (int i = 0; i < MAX_SINGLE_FETCHES && it.hasNext(); i++) {
+        int forumTopicId = it.next();
+        it.remove();
+        fetchTopic(forumTopicId);
+      }
+    }
+    // Also with none left: more may be asked for right after these.
+    singleFetchesScheduled = true;
+    postRetry(this::fetchNextSingles, floodWait > 0 ? floodWait : 1000);
+  }
+
   private void fetchTopic (int forumTopicId) {
-    ForumRequests.send(tdlib, this, new TdApi.GetForumTopic(chatId, forumTopicId), (topic, error) -> tdlib.ui().post(() -> {
+    refreshesRunning++;
+    ForumRequests.sendEach(tdlib, this, new TdApi.GetForumTopic(chatId, forumTopicId), (topic, error) -> {
       if (isDestroyed) {
         return;
       }
+      refreshesRunning--;
       if (error == null) {
         retriedOnce.remove(forumTopicId);
         putTopic(topic);
@@ -563,7 +688,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
           retriedOnce.remove(forumTopicId); // gave up for now; the next update of this topic tries again
         }
       }
-    }));
+    });
   }
 
   @UiThread
@@ -581,6 +706,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
     XgramTopicReadOutbox.set(tdlib, chatId, topic);
     XgramTopicMute.onSettings(tdlib, chatId, topic);
     ForumUnreadBadges.onTopicLoaded(tdlib, chatId, topic);
+    retriedOnce.remove(topic.info.forumTopicId); // came with a page meanwhile
     int oldIndex = indexOf(topic.info.forumTopicId);
     // A topic pinned or unpinned since the last fetch (or one not seen before): keep the pinned order in step before
     // the comparator places it. A fresh pin goes on top, as it does on the server.
@@ -866,29 +992,94 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
    */
   @UiThread
   public boolean resyncFirstPage (boolean force) {
+    return resyncFirstPage(force, false);
+  }
+
+  /** @param unreadBelow fetch the unread topics below the page too, from where the page ends */
+  @UiThread
+  private boolean resyncFirstPage (boolean force, boolean unreadBelow) {
     if (isDestroyed || !isLoaded || loadFailed) {
       return false;
     }
-    long now = android.os.SystemClock.uptimeMillis();
-    if (!force && lastResyncAt != 0 && now - lastResyncAt < RESYNC_INTERVAL_MS) {
-      return false;
+    final long now = android.os.SystemClock.uptimeMillis();
+    if (!force) {
+      if (resyncsRunning > 0) {
+        resyncUnreadBelow |= unreadBelow;
+        return true; // its answer is on the way
+      }
+      long wait = Math.max(lastResyncAt != 0 ? lastResyncAt + RESYNC_INTERVAL_MS - now : 0, XgramTopicFlood.waitMs(tdlib));
+      if (wait > 0) {
+        if (unreadBelow) {
+          resyncLater(wait, false);
+        }
+        return false;
+      }
     }
-    if (!force && XgramTopicFlood.waitMs(tdlib) > 0) {
-      return false; // the server asked to wait; the next return or resume asks again
-    }
-    lastResyncAt = now;
+    resyncUnreadBelow |= unreadBelow;
     final int requestedReorderVersion = localReorderVersion;
-    ForumRequests.send(tdlib, this, new TdApi.GetForumTopics(chatId, "", 0, false, false, 0, 0, 0, firstPageLimit()), (result, error) -> tdlib.ui().post(() -> {
+    resyncsRunning++;
+    ForumRequests.sendEach(tdlib, this, new TdApi.GetForumTopics(chatId, "", 0, false, false, 0, 0, 0, firstPageLimit()), (result, error) -> {
       if (isDestroyed) {
         return;
       }
+      resyncsRunning--;
       if (result == null) {
-        XgramTopicFlood.onError(tdlib, error, 0);
+        if (XgramForums.isPermanentError(error)) {
+          return; // the next return to the list asks again
+        }
+        long backoff = Math.min(MAX_RESYNC_RETRY_DELAY_MS, FAILED_REFRESH_DELAY_MS << Math.min(resyncFailures++, 4));
+        resyncLater(Math.max(FAILED_REFRESH_DELAY_MS, XgramTopicFlood.onError(tdlib, error, backoff)), true);
         return;
       }
+      resyncFailures = 0;
+      // Only now: a page that never came must not keep the next return from asking.
+      lastResyncAt = Math.max(lastResyncAt, now);
       applyFirstPage(result, requestedReorderVersion);
-    }));
+      if (resyncUnreadBelow) {
+        resyncUnreadBelow = false;
+        java.util.Set<Integer> left = new java.util.LinkedHashSet<>();
+        for (TdApi.ForumTopic topic : topics) {
+          if (isUnread(topic)) {
+            left.add(topic.info.forumTopicId);
+          }
+        }
+        for (TdApi.ForumTopic topic : result.topics) {
+          left.remove(topic.info.forumTopicId);
+        }
+        fetchBelowPage(left, result, topics.size() / NEXT_PAGE_SIZE + 1);
+      }
+    });
     return true;
+  }
+
+  private int resyncsRunning, resyncFailures;
+  /** The page on its way was also asked for the unread topics below it. */
+  private boolean resyncUnreadBelow;
+  private boolean resyncScheduled, resyncScheduledForce;
+  private long resyncScheduledAt, resyncWantedAt;
+
+  /** The first page was wanted but could not be asked for, or didn't come: it is asked for at the earliest time wanted. */
+  @UiThread
+  private void resyncLater (long delay, boolean force) {
+    resyncWantedAt = android.os.SystemClock.uptimeMillis();
+    resyncScheduledForce |= force;
+    final long at = resyncWantedAt + delay;
+    if (resyncScheduled && resyncScheduledAt <= at) {
+      return;
+    }
+    resyncScheduled = true;
+    resyncScheduledAt = at;
+    postRetry(() -> {
+      if (!resyncScheduled || resyncScheduledAt != at) {
+        return; // asked for earlier instead
+      }
+      boolean forced = resyncScheduledForce;
+      resyncScheduled = resyncScheduledForce = false;
+      // Without a screen the next one asks again; and a page asked for since then answers this too.
+      if (!listeners.isEmpty() && lastResyncAt <= resyncWantedAt) {
+        resyncFirstPage(forced, true);
+      }
+    }, delay);
   }
 
   /**
@@ -996,25 +1187,41 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
         return;
       }
       lastChatReadInboxMessageId = serverReadId;
-      refreshUnreadTopics();
+      scheduleReadRefresh();
     });
+  }
+
+  private long readRefreshSince;
+  private final Runnable readRefreshTask = () -> {
+    readRefreshSince = 0;
+    refreshUnreadTopics();
+  };
+
+  @UiThread
+  private void scheduleReadRefresh () {
+    if (isDestroyed) {
+      return;
+    }
+    long now = android.os.SystemClock.uptimeMillis();
+    if (readRefreshSince == 0) {
+      readRefreshSince = now;
+    }
+    tdlib.ui().removeCallbacks(readRefreshTask);
+    tdlib.ui().postDelayed(readRefreshTask, Math.max(0, Math.min(READ_REFRESH_DELAY_MS, readRefreshSince + READ_REFRESH_MAX_WAIT_MS - now)));
+  }
+
+  private static boolean isUnread (TdApi.ForumTopic topic) {
+    return topic.unreadCount > 0 || topic.unreadMentionCount > 0 || topic.unreadReactionCount > 0;
   }
 
   /** Fetches the real counters of every topic that looks unread (batched with other refreshes). */
   @UiThread
   public void refreshUnreadTopics () {
-    refreshUnreadTopics(0);
-  }
-
-  /** As {@link #refreshUnreadTopics()}, for the topics from {@code fromIndex} on. */
-  @UiThread
-  private void refreshUnreadTopics (int fromIndex) {
     if (isDestroyed) {
       return;
     }
-    for (int i = Math.max(0, fromIndex); i < topics.size(); i++) {
-      TdApi.ForumTopic topic = topics.get(i);
-      if (topic.unreadCount > 0 || topic.unreadMentionCount > 0 || topic.unreadReactionCount > 0) {
+    for (TdApi.ForumTopic topic : topics) {
+      if (isUnread(topic)) {
         scheduleRefresh(topic.info.forumTopicId);
       }
     }
@@ -1023,7 +1230,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
   /**
    * A screen shows this list again (a cached list reused, or the topic list back in front): what changed meanwhile
    * without an update, such as the order, last messages and counters, is fetched again. The first page comes in one
-   * request (throttled); unread topics below it are refreshed one by one.
+   * request (throttled), unread topics below it with the next pages.
    */
   @UiThread
   public void refreshOnReturn () {
@@ -1039,15 +1246,16 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
       loadMore();
       return;
     }
-    int firstPage = firstPageLimit();
-    boolean resynced = resyncFirstPage();
+    boolean resynced = resyncFirstPage(false, true);
     long now = android.os.SystemClock.uptimeMillis();
     if (!resynced && lastReturnRefreshAt != 0 && now - lastReturnRefreshAt < RETURN_REFRESH_INTERVAL_MS) {
       // Back again right away (in and out of topics): what changed since the last time came through updates.
       return;
     }
     lastReturnRefreshAt = now;
-    refreshUnreadTopics(resynced ? firstPage : 0);
+    if (!resynced) {
+      refreshUnreadTopics();
+    }
   }
 
   /** The unread topics are refreshed on return at most this often (uptime ms), unless the first page is fetched. */
@@ -1194,7 +1402,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
     // Partial reads change the unread count, and a draft the order (which this update doesn't carry): fetch the
     // exact values. Fetching on every update can loop, as fetching a topic may emit this update again.
     if ((readChanged && !readFully) || draftChanged) {
-      scheduleRefresh(update.forumTopicId);
+      scheduleRefresh(update.forumTopicId, draftChanged ? REFRESH_DELAY_MS : READ_REFRESH_DELAY_MS);
     }
   }
 
@@ -1202,13 +1410,17 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
 
   @Override
   public void onNewMessage (TdApi.Message message) {
+    if (message.schedulingState != null) {
+      return; // in the topic only once it is sent, and then it arrives as another message
+    }
     int forumTopicId = forumTopicId(message.topicId);
     tdlib.ui().post(() -> {
       if (isDestroyed) {
         return;
       }
-      if (message.sendingState != null && message.schedulingState == null) {
-        // Scheduled messages also arrive here, but they aren't the topic's last message.
+      if (message.sendingState == null) {
+        ForumRequests.onNewMessage(tdlib, forumTopicId, message);
+      } else {
         int index = indexOf(forumTopicId);
         if (index != -1) {
           // A message being sent: TDLib's topic last_message only comes from the server, which doesn't know it yet, so
@@ -1219,17 +1431,68 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
           return;
         }
       }
-      scheduleRefresh(forumTopicId);
+      scheduleRefresh(forumTopicId, applyNewMessage(forumTopicId, message) ? MESSAGE_REFRESH_DELAY_MS : REFRESH_DELAY_MS);
+    });
+  }
+
+  /** Shows a new message in its row: preview, count and place. Returns false if the topic has to be fetched for that. */
+  @UiThread
+  private boolean applyNewMessage (int forumTopicId, TdApi.Message message) {
+    int index = indexOf(forumTopicId);
+    if (index == -1) {
+      return false;
+    }
+    TdApi.ForumTopic topic = topics.get(index);
+    if (topic.lastMessage == null || topic.lastMessage.sendingState != null || message.id <= topic.lastMessage.id) {
+      return false;
+    }
+    topic.lastMessage = message;
+    if (ForumTopicCounters.isIncomingAfter(message, chatId, forumTopicId, topic.lastReadInboxMessageId)) {
+      topic.unreadCount++;
+    }
+    topic.order = Math.max(topic.order, ForumTopicSnapshotUpdates.order(message));
+    notifyChanged(reposition(index));
+    return true;
+  }
+
+  // NotificationSettingsListener (TDLib thread)
+
+  @Override
+  public void onNotificationSettingsChanged (long chatId, TdApi.ChatNotificationSettings settings) {
+    if (chatId == this.chatId) {
+      notifyDefaultMuteChanged();
+    }
+  }
+
+  @Override
+  public void onNotificationSettingsChanged (TdApi.NotificationSettingsScope scope, TdApi.ScopeNotificationSettings settings) {
+    if (scope.getConstructor() == TdApi.NotificationSettingsScopeGroupChats.CONSTRUCTOR) {
+      notifyDefaultMuteChanged();
+    }
+  }
+
+  private void notifyDefaultMuteChanged () {
+    tdlib.ui().post(() -> {
+      if (isDestroyed) {
+        return;
+      }
+      for (Listener listener : listeners) {
+        listener.onDefaultMuteChanged(this);
+      }
     });
   }
 
   @Override
   public void onMessageSendSucceeded (TdApi.Message message, long oldMessageId) {
+    if (message.schedulingState != null) {
+      return;
+    }
     int forumTopicId = forumTopicId(message.topicId);
     tdlib.ui().post(() -> {
       if (isDestroyed) {
         return;
       }
+      ForumRequests.onNewMessage(tdlib, forumTopicId, message);
       int index = indexOf(forumTopicId);
       if (index != -1) {
         TdApi.ForumTopic topic = topics.get(index);
@@ -1272,12 +1535,23 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
       for (int i = 0; i < topics.size(); i++) {
         TdApi.Message lastMessage = topics.get(i).lastMessage;
         if (lastMessage != null && lastMessage.id == messageId) {
-          lastMessage.content = newContent;
+          // A copy: an open chat shows the same object, and compares its old content with the new one itself.
+          topics.get(i).lastMessage = withContent(lastMessage, newContent);
           notifyChanged(i);
           break;
         }
       }
     });
+  }
+
+  private static TdApi.Message withContent (TdApi.Message m, TdApi.MessageContent content) {
+    return new TdApi.Message(m.id, m.senderId, m.receiverId, m.chatId, m.sendingState, m.schedulingState, m.isOutgoing,
+      m.isPinned, m.isFromOffline, m.canBeSaved, m.hasTimestampedMedia, m.isChannelPost, m.isPaidStarSuggestedPost,
+      m.isPaidGramSuggestedPost, m.containsUnreadMention, m.containsUnreadPollVotes, m.date, m.editDate, m.forwardInfo,
+      m.importInfo, m.interactionInfo, m.unreadReactions, m.factCheck, m.suggestedPostInfo, m.replyTo, m.topicId,
+      m.selfDestructType, m.selfDestructIn, m.autoDeleteIn, m.viaBotUserId, m.guestBotCallerId, m.senderBusinessBotUserId,
+      m.senderBoostCount, m.senderTag, m.paidMessageStarCount, m.authorSignature, m.mediaAlbumId, m.effectId,
+      m.restrictionInfo, m.summaryLanguageCode, content, m.ephemeralContent, m.replyMarkup, m.ephemeralMessageId, m.chatInstance);
   }
 
   @Override
@@ -1286,6 +1560,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
       if (isDestroyed) {
         return;
       }
+      ForumRequests.onMessagesDeleted(tdlib, chatId, messageIds);
       for (int i = 0; i < topics.size(); i++) {
         TdApi.ForumTopic topic = topics.get(i);
         if (topic.lastMessage != null) {
@@ -1310,8 +1585,11 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
   public void performDestroy () {
     if (!isDestroyed) {
       isDestroyed = true;
+      hadUnfinishedRefresh = refreshesRunning > 0 || resyncsRunning > 0 || resyncScheduledForce || readRefreshSince != 0 ||
+        !pendingRefresh.isEmpty() || !singleFetches.isEmpty() || !retriedOnce.isEmpty();
       ForumRequests.cancel(tdlib, this);
       tdlib.ui().removeCallbacks(refreshTask);
+      tdlib.ui().removeCallbacks(readRefreshTask);
       tdlib.ui().removeCallbacksAndMessages(retryToken);
       pendingRefresh.clear();
       updatesWhileLoading.clear();
@@ -1319,6 +1597,7 @@ public final class ForumTopicList implements ChatListener, MessageListener, Dest
       fetchedWhileLoading.clear();
       tdlib.listeners().unsubscribeFromChatUpdates(chatId, this);
       tdlib.listeners().unsubscribeFromMessageUpdates(chatId, this);
+      tdlib.listeners().unsubscribeFromSettingsUpdates(this);
       listeners.clear();
     }
   }

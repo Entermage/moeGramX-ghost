@@ -326,6 +326,12 @@ public final class MoexTwoPane implements NavigationStack.ChangeListener, Lang.L
     chatPaneWidth = Math.max(0, chatEnd - chatStart);
   }
 
+  /** Whether {@link #onMeasure} measures this child of the activity content. */
+  public boolean measuresChild (View child) {
+    return isActive && leftNavigation != null && (child == navigation.getValue() ||
+      child == leftNavigation.getValue() || child == underlay || child == divider || child == handle);
+  }
+
   /** Called after the activity content's normal measurement, before it lays out its children. */
   public void onMeasure (ViewGroup parent) {
     if (!isActive || leftNavigation == null) {

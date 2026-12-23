@@ -228,6 +228,13 @@ public final class ForumTopicsController extends RecyclerViewController<ForumTop
       return;
     }
     searchResults = results;
+    if (results == null && list != null) {
+      // The rows showed what the search found: changes made meanwhile are only in the list's topics.
+      for (TGForumTopic row : rows.values()) {
+        TdApi.ForumTopic topic = list.find(row.getForumTopicId());
+        if (topic != null) row.setTopic(topic);
+      }
+    }
     if (adapter != null) {
       adapter.notifyDataSetChanged();
     }
@@ -444,10 +451,18 @@ public final class ForumTopicsController extends RecyclerViewController<ForumTop
   }
 
   private final moe.kirao.mgx.MoexShadowUnreadManager.HiddenUsersListener hiddenUsersListener = revision -> {
-    if (isDestroyed()) return;
+    if (!isDestroyed()) rebuildRows();
+  };
+
+  private void rebuildRows () {
     for (TGForumTopic row : rows.values()) row.setTopic(row.getTopic());
     if (adapter != null) adapter.notifyDataSetChanged();
-  };
+  }
+
+  @Override
+  public void onDefaultMuteChanged (ForumTopicList list) {
+    rebuildRows();
+  }
 
   private boolean xgramFocusedOnce;
 

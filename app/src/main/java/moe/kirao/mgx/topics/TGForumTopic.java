@@ -126,9 +126,9 @@ public final class TGForumTopic implements Counter.Callback, ContentPreview.Refr
       buildIcon(topic.info);
     }
     setCounter(needAnimateChanges());
-    if (currentWidth > 0) {
-      int width = currentWidth;
-      currentWidth = 0;
+    int width = currentWidth;
+    currentWidth = 0; // off the screen, the row is laid out when it comes back
+    if (width > 0 && isViewAttached) {
       checkLayout(width);
     }
     currentViews.invalidate();

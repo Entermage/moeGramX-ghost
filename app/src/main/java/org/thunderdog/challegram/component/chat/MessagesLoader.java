@@ -79,6 +79,8 @@ public class MessagesLoader implements Client.ResultHandler {
   private static final int FILTERED_PAGE_BOTTOM_OFFSET = -(FILTERED_PAGE_CHUNK_SIZE - 1);
   private static final long FILTERED_PAGE_CONTINUATION_DELAY_MS = 500L;
   private static final long FILTERED_PAGE_MAX_CONTINUATION_DELAY_MS = 5000L;
+  /** So many pages without a visible message are skipped by themselves; the next ones when the user scrolls on. */
+  private static final int FILTERED_PAGE_MAX_CONTINUATIONS = 10;
 
   private static long filteredPageContinuationDelay (int continuationCount) {
     int delayStep = Math.min(4, Math.max(0, continuationCount - 1) / 8);
@@ -138,7 +140,8 @@ public class MessagesLoader implements Client.ResultHandler {
   private @Nullable Runnable historyPreviewRetry;
   private long historyPreviewRetryContext;
   // End of a server FLOOD_WAIT (elapsedRealtime). Survives blur, focus and reuse: nothing reloads earlier.
-  private long historyPreviewAllowedAt;
+  // By chat and topic or comment thread, as the loader stays when another tab is opened.
+  private final java.util.Map<String, Long> historyPreviewAllowedAt = new java.util.concurrent.ConcurrentHashMap<>();
   // The arrow asked for the latest messages: the replacement request starts at the history end.
   private boolean historyPreviewToEnd;
 
@@ -148,19 +151,34 @@ public class MessagesLoader implements Client.ResultHandler {
   }
 
   long historyPreviewWaitMs () {
-    return Math.max(0, historyPreviewAllowedAt - SystemClock.elapsedRealtime());
+    Long allowedAt = historyPreviewAllowedAt.get(historyKey());
+    return allowedAt != null ? Math.max(0, allowedAt - SystemClock.elapsedRealtime()) : 0;
+  }
+
+  private String historyKey () {
+    return getChatId() + "_" + (messageThread != null ? messageThread.getOldestMessageId() : historyPreviewTopic());
+  }
+
+  /** Topics and comments are always asked for on the server: nothing of them is stored to open with. */
+  private boolean isServerHistory () {
+    return messageThread != null || topicId instanceof TdApi.MessageTopicForum;
+  }
+
+  /** Any thread: the server asked to wait before the next request for this history, dropped or not. */
+  private void noteServerWait (TdApi.Error error, String historyKey) {
+    long serverWait = XgramForums.retryAfterMs(error, 0);
+    if (serverWait <= 0) return;
+    long now = SystemClock.elapsedRealtime();
+    historyPreviewAllowedAt.values().removeIf(allowedAt -> allowedAt <= now);
+    historyPreviewAllowedAt.merge(historyKey, now + serverWait, Math::max);
   }
 
   private void continueHistoryPreview (long context, @Nullable TdApi.Error error) {
     if (contextId != context) return;
-    if (error != null) {
-      long serverWait = XgramForums.retryAfterMs(error, 0);
-      if (serverWait > 0) historyPreviewAllowedAt = Math.max(historyPreviewAllowedAt, SystemClock.elapsedRealtime() + serverWait);
-    }
     if (!historyPreviewShown || historyPublished || (historyPreviewRetry != null && historyPreviewRetryContext == context)) return;
     long delay = 0;
     if (error != null) {
-      if (++historyPreviewFailures > MAX_HISTORY_PREVIEW_RETRIES) return; // Focus, a drag or the arrow retries.
+      if (XgramForums.isPermanentError(error) || ++historyPreviewFailures > MAX_HISTORY_PREVIEW_RETRIES) return; // Focus, a drag or the arrow retries.
       delay = historyPreviewRetryDelay(historyPreviewFailures, error);
     }
     if (manager.isFocused()) scheduleHistoryPreviewReload(context, delay); // A blurred page resumes on focus.
@@ -173,7 +191,12 @@ public class MessagesLoader implements Client.ResultHandler {
       public void run () {
         if (historyPreviewRetry != this) return;
         historyPreviewRetry = null;
-        if (contextId == context && manager.isFocused()) reloadHistoryPreview();
+        if (contextId != context || !manager.isFocused()) return;
+        if (resumeUnreadOnFocus) {
+          resumeUnreadNavigation(); // An empty chat whose search for the first unread message was paused.
+        } else {
+          reloadHistoryPreview();
+        }
       }
     };
     historyPreviewRetry = retry;
@@ -351,12 +374,97 @@ public class MessagesLoader implements Client.ResultHandler {
     });
   }
   private int loadingMode;
-  private int filteredPageContinuationCount;
+
+  /** A stretch of hidden messages being skipped, page by page. Both directions may be at it at once. */
+  private static final class HiddenStretch {
+    int pages;
+    /** Loading goes on here, not at the last visible row. */
+    @Nullable MessageId cursor;
+    /** The next page is on its way after a delay. */
+    boolean pending;
+    /** Many pages were skipped: the next ones once the user scrolls. */
+    boolean stopped;
+    int stoppedScrollActions;
+    @Nullable Runnable onFocus;
+  }
+  private HiddenStretch hiddenInitial = new HiddenStretch(), hiddenAbove = new HiddenStretch(), hiddenBelow = new HiddenStretch();
+
+  private HiddenStretch hiddenStretch (int mode) {
+    return mode == MODE_MORE_TOP ? hiddenAbove : mode == MODE_MORE_BOTTOM ? hiddenBelow : hiddenInitial;
+  }
+
+  private void resetFilteredContinuation () {
+    synchronized (lock) {
+      hiddenInitial = new HiddenStretch();
+      hiddenAbove = new HiddenStretch();
+      hiddenBelow = new HiddenStretch();
+    }
+  }
+
+  public void resumeFilteredContinuation () {
+    for (HiddenStretch stretch : new HiddenStretch[] {hiddenInitial, hiddenAbove, hiddenBelow}) {
+      Runnable continuation = stretch.onFocus;
+      stretch.onFocus = null;
+      if (continuation != null) continuation.run();
+    }
+  }
   private MoexShadowUnreadManager.HiddenUsersCallback hiddenUsersCallback;
   private Runnable retryHiddenUsersLoad;
 
   public boolean isWaitingForHiddenUsers () {
     return hiddenUsersCallback != null;
+  }
+
+  /** The list of hidden users arrived after the history gave up waiting for it: loads what was asked for then. */
+  public boolean resumeHiddenUsersLoad () {
+    pausedUnreadSearch = null; // what it skipped may be visible now
+    if (!MoexShadowUnreadManager.areHiddenUsersReady(tdlib)) return false;
+    if (resumeUnreadOnFocus && manager.getAdapter().getMessageCount() == 0) {
+      // The search for the first unread message was dropped: the page asked for then isn't enough.
+      resumeUnreadNavigation();
+      return true;
+    }
+    Runnable retry = retryHiddenUsersLoad;
+    if (retry == null) return false;
+    retryHiddenUsersLoad = null;
+    retry.run();
+    return true;
+  }
+
+  /**
+   * The hidden users changed while the first page is on its way: it is asked for again with its own target. Loaded
+   * from the end instead, a chat would skip its unread messages.
+   */
+  public boolean restartInitialLoad () {
+    boolean isEmpty = manager.getAdapter().getMessageCount() == 0;
+    if (historyPublished || scrollMessageId == null || scrollMessageId.isHistoryEnd() || !isEmpty && !unreadNavigationPending) return false;
+    if (unreadNavigationPending && historyPreviewWaitMs() > 0) {
+      cancelUnreadNavigation(); // Paused until the server's wait ends, then it starts over or replaces the shown page.
+      pausedUnreadSearch = null;
+      return true;
+    }
+    loadFromMessage(unreadNavigationPending ? new MessageId(getChatId(), unreadNavigationBoundary) : scrollMessageId, scrollHighlightMode, isEmpty);
+    return true;
+  }
+
+  // Messages hidden by the text filter, not by their sender: the newest one of the open history.
+  private final java.util.concurrent.atomic.AtomicLong filteredEndMessageId = new java.util.concurrent.atomic.AtomicLong();
+
+  public long filteredEndMessageId () {
+    return filteredEndMessageId.get();
+  }
+
+  /** Without rows: the history was loaded from its end, and nothing in it is shown. */
+  public boolean isOnlyHiddenHistory () {
+    return historyPublished && !canLoadTop() && !canLoadBottom() && (scrollMessageId == null || scrollMessageId.isHistoryEnd());
+  }
+
+  /** Any thread. Returns whether the message is the newest of them. */
+  public boolean noteFilteredMessage (TdApi.Message message) {
+    if (specialMode != SPECIAL_MODE_NONE || searchFilter != null || message.isOutgoing || message.sendingState != null ||
+        message.chatId != getChatId() || MoexMessageFilter.isShadowBanned(tdlib, message)) return false;
+    long previous = filteredEndMessageId.get();
+    return message.id > previous && filteredEndMessageId.compareAndSet(previous, message.id);
   }
 
   public void retryHiddenUsersOnFocus () {
@@ -400,6 +508,13 @@ public class MessagesLoader implements Client.ResultHandler {
   private boolean unreadAnchorUnavailable;
   private int unreadNavigationScrollActions;
   private boolean unreadPreviousCanLoadTop, unreadPreviousCanLoadBottom, resumeUnreadOnFocus;
+  /** The search to go on with then, or null to start over. */
+  private @Nullable VisibleUnreadAnchor pausedUnreadSearch;
+  /** What to load then instead: the end, asked for by the arrow or a message being sent, or a first page that failed. */
+  private @Nullable MessageId resumeTarget;
+  private int resumeHighlightMode, initialLoadFailures;
+  /** An empty chat shows no error yet if a failed page of the search may be asked for again within this time. */
+  private static final long MAX_UNREAD_SEARCH_WAIT_MS = 15_000L;
   private long unreadNavigationBoundary;
 
   private boolean isLoadingSponsoredMessage;
@@ -471,6 +586,7 @@ public class MessagesLoader implements Client.ResultHandler {
     this.topicId = topicId;
     this.specialMode = mode;
     this.searchFilter = filter;
+    this.initialLoadFailures = 0;
     this.messageSource = newMessageSource();
     recycleMessageViewer();
     this.viewport = tdlib.messageViewer().createViewport(messageSource, manager.controller());
@@ -570,9 +686,13 @@ public class MessagesLoader implements Client.ResultHandler {
 
   private Client.ResultHandler newHandler (final boolean allowMoreTop, final boolean allowMoreBottom, boolean needFindUnread) {
     final long currentContextId = contextId;
+    final String askedHistoryKey = historyKey();
     Client.ResultHandler handler = new Client.ResultHandler() {
       @Override
       public void onResult (final TdApi.Object object) {
+        if (object.getConstructor() == TdApi.Error.CONSTRUCTOR) {
+          noteServerWait((TdApi.Error) object, askedHistoryKey);
+        }
         if (contextId != currentContextId) {
           Log.i(Log.TAG_MESSAGES_LOADER, "Ignoring messages result, because contextId has changed");
           return;
@@ -881,6 +1001,8 @@ public class MessagesLoader implements Client.ResultHandler {
 
   private void onHistoryError (long currentContextId, Client.ResultHandler handler, TdApi.Error error) {
     TdApi.Message[] unreadFallback = null;
+    boolean wasUnreadSearch = false, isPaused = false, showsError = true;
+    long pausedForMs = 0;
     final int failedMode;
     synchronized (lock) {
       if (contextId != currentContextId || lastHandler != handler) {
@@ -891,14 +1013,45 @@ public class MessagesLoader implements Client.ResultHandler {
       isLoading = false;
       mergeMode = MERGE_MODE_NONE;
       mergeChunk = null;
-      filteredPageContinuationCount = 0;
+      hiddenStretch(failedMode).pages = 0;
       restoreRetainedHistory();
+      final VisibleUnreadAnchor search = visibleUnreadAnchor;
+      if (unreadNavigationPending && search != null && search.isOnlyHidden() && manager.getAdapter().getMessageCount() == 0 &&
+          !XgramForums.isPermanentError(error)) {
+        // There is nothing to show instead, and at the end of the chat its unread messages would count as read. So the
+        // same page is asked for again: once without showing the error, then as a paused search, less and less often.
+        final int failures = search.onPageFailed();
+        final long delay = historyPreviewRetryDelay(failures, error);
+        if (failures == 1 && delay <= MAX_UNREAD_SEARCH_WAIT_MS) {
+          isLoading = true;
+          continueUnreadSearch(search, currentContextId, failedMode, delay);
+          return;
+        }
+        isPaused = resumeUnreadOnFocus = true;
+        showsError = search.showsError();
+        pausedForMs = delay;
+        pausedUnreadSearch = search;
+        visibleUnreadAnchor = null;
+        unreadNavigationPending = resolvedUnreadTarget = unreadNavigationStopped = false;
+        unreadAnchorMessages.clear();
+      } else if (!unreadNavigationPending && isServerHistory() && specialMode == SPECIAL_MODE_NONE && searchFilter == null &&
+          (failedMode == MODE_INITIAL || failedMode == MODE_REPEAT_INITIAL) && scrollMessageId != null &&
+          manager.getAdapter().getMessageCount() == 0 && !XgramForums.isPermanentError(error)) {
+        // The first page of a topic, at its end or a saved position: nothing stored can be shown instead either.
+        resumeTarget = scrollMessageId;
+        resumeHighlightMode = scrollHighlightMode;
+        canLoadTop = canLoadBottom = true; // new messages come with the page, not as the only row
+        isPaused = resumeUnreadOnFocus = true;
+        showsError = ++initialLoadFailures == 1;
+        pausedForMs = historyPreviewRetryDelay(initialLoadFailures, error);
+      }
       if (unreadNavigationPending) {
         TdApi.Message[] fallback = finishVisibleUnreadPage(false);
         if (fallback.length > 0 && !unreadAnchorUnavailable) {
           unreadFallback = fallback;
           isLoading = true;
         } else {
+          wasUnreadSearch = true;
           unreadNavigationPending = false;
           unreadAnchorMessages.clear();
         }
@@ -908,6 +1061,8 @@ public class MessagesLoader implements Client.ResultHandler {
       processMessages(currentContextId, unreadFallback, -1, null, 0, true, null);
     }
     final boolean hasFallback = unreadFallback != null;
+    final boolean isUnreadSearch = wasUnreadSearch, isPausedSearch = isPaused, isNewError = showsError;
+    final long retryDelay = pausedForMs;
     UI.post(() -> {
       if (contextId != currentContextId) return;
       // A failed page load leaves the shown history intact; only an initial load or snapshot reports it.
@@ -915,7 +1070,20 @@ public class MessagesLoader implements Client.ResultHandler {
       if (supportsHistoryPreview() && (initialLoad || historyPreviewShown)) manager.controller().setHistoryLoadingError();
       manager.onNetworkRequestSent();
       if (unreadAnchorUnavailable) manager.onUnreadAnchorUnavailable();
-      UI.showError(error);
+      if (isNewError) UI.showError(error);
+      if (manager.getAdapter().getMessageCount() == 0) {
+        if (isPausedSearch) {
+          if (manager.isFocused()) scheduleHistoryPreviewReload(currentContextId, retryDelay);
+          return;
+        }
+        // The server refuses this page for good.
+        if (isUnreadSearch && isServerHistory()) {
+          canLoadBottom = false; // It would refuse the end as well, but new messages can be shown.
+        } else if (isUnreadSearch) {
+          loadFromStart(new MessageId(getChatId(), 0)); // Saved messages at least, instead of an empty chat.
+          return;
+        }
+      }
       if (!hasFallback) continueHistoryPreview(currentContextId, error);
     });
   }
@@ -948,6 +1116,8 @@ public class MessagesLoader implements Client.ResultHandler {
       unreadNavigationPending = resolvedUnreadTarget = unreadNavigationStopped = false;
       unreadAnchorUnavailable = false;
       resumeUnreadOnFocus = false;
+      pausedUnreadSearch = null;
+      resumeTarget = null;
     }
     scrollMessageId = null;
     scrollHighlightMode = 0;
@@ -955,7 +1125,8 @@ public class MessagesLoader implements Client.ResultHandler {
     knownTotalMessageCount = -1;
 
     foundUnreadAtLeastOnce = false;
-    filteredPageContinuationCount = 0;
+    resetFilteredContinuation();
+    filteredEndMessageId.set(0);
     loadingSupportsFilteredContinuation = false;
     loadingLocal = false;
     loadingAllowMoreTop = false;
@@ -1499,6 +1670,7 @@ public class MessagesLoader implements Client.ResultHandler {
   public void loadFromStart (MessageId startMessageId, boolean retain) {
     // Repeated arrow taps share the pending tail request instead of restarting it.
     if (retain && retainingHistory && (isLoading || hiddenUsersCallback != null)) return;
+    if (postponeEnd()) return;
     boolean previousTop = canLoadTop();
     boolean previousBottom = canLoadBottom();
     reuse();
@@ -1514,7 +1686,24 @@ public class MessagesLoader implements Client.ResultHandler {
     load(startMessageId, 0, CHUNK_SIZE_SMALL, retain ? MODE_REPEAT_INITIAL : MODE_INITIAL, true, true, true);
   }
 
+  /** An empty topic whose search waits for the server: its end isn't asked for earlier either, but instead. */
+  private boolean postponeEnd () {
+    if (!isServerHistory() || manager.getAdapter().getMessageCount() != 0) return false;
+    long wait = historyPreviewWaitMs();
+    if (wait == 0) return false;
+    cancelUnreadNavigation();
+    if (!resumeUnreadOnFocus) return false;
+    resumeTarget = new MessageId(getChatId(), 0);
+    resumeHighlightMode = MessagesManager.HIGHLIGHT_MODE_NONE;
+    scheduleHistoryPreviewReload(contextId, wait);
+    return true;
+  }
+
   public void loadFromMessage (MessageId messageId, final int highlightMode, boolean force) {
+    loadFromMessage(messageId, highlightMode, force, null);
+  }
+
+  private void loadFromMessage (MessageId messageId, final int highlightMode, boolean force, @Nullable VisibleUnreadAnchor pausedSearch) {
     boolean previousCanLoadTop = canLoadTop;
     boolean previousCanLoadBottom = canLoadBottom;
     boolean keepPreview = !force && historyPreviewShown;
@@ -1532,7 +1721,7 @@ public class MessagesLoader implements Client.ResultHandler {
         specialMode == SPECIAL_MODE_NONE && searchFilter == null &&
         !manager.controller().inPreviewMode() && !manager.controller().isInForceTouchMode() &&
         (messageId.getChatId() == 0 || messageId.getChatId() == getChatId())) {
-      visibleUnreadAnchor = new VisibleUnreadAnchor(messageId.getMessageId());
+      visibleUnreadAnchor = pausedSearch != null ? pausedSearch : new VisibleUnreadAnchor(messageId.getMessageId());
       unreadNavigationPending = true;
       unreadNavigationScrollActions = manager.getUserScrollActionsCount();
       unreadNavigationBoundary = messageId.getMessageId();
@@ -1540,11 +1729,55 @@ public class MessagesLoader implements Client.ResultHandler {
       unreadPreviousCanLoadBottom = previousCanLoadBottom;
     }
 
-    load(messageId, CHUNK_SEARCH_OFFSET, CHUNK_SIZE_SEARCH, force ? MODE_INITIAL : MODE_REPEAT_INITIAL, false, true, true);
+    final int mode = force ? MODE_INITIAL : MODE_REPEAT_INITIAL;
+    if (visibleUnreadAnchor != null && visibleUnreadAnchor.pages() > 0) {
+      loadUnreadSearchPage(visibleUnreadAnchor, mode); // goes on where it was paused
+    } else {
+      load(messageId, CHUNK_SEARCH_OFFSET, CHUNK_SIZE_SEARCH, mode, false, true, true);
+    }
+  }
+
+  private void loadUnreadSearchPage (VisibleUnreadAnchor search, int mode) {
+    if (search.pages() == 0) {
+      load(new MessageId(getChatId(), search.boundary()), CHUNK_SEARCH_OFFSET, CHUNK_SIZE_SEARCH, mode, false, true, true);
+    } else {
+      load(new MessageId(getChatId(), search.cursor()), -(VisibleUnreadAnchor.PAGE_LIMIT - 1),
+        VisibleUnreadAnchor.PAGE_LIMIT, mode, false, true, true);
+    }
+  }
+
+  /** The next page of the search, or a failed one again, after a delay. */
+  private void continueUnreadSearch (VisibleUnreadAnchor navigation, long currentContextId, int mode, long delay) {
+    tdlib.ui().postDelayed(() -> {
+      if (contextId != currentContextId || visibleUnreadAnchor != navigation || !unreadNavigationPending) return;
+      if (manager.getUserScrollActionsCount() != unreadNavigationScrollActions) {
+        cancelUnreadNavigation();
+        return;
+      }
+      synchronized (lock) {
+        isLoading = false;
+      }
+      loadUnreadSearchPage(navigation, mode);
+    }, delay);
   }
 
   public boolean isUnreadAnchorUnavailable () {
     return unreadAnchorUnavailable;
+  }
+
+  public boolean isUnreadSearchWithoutRows () {
+    return unreadNavigationPending && manager.getAdapter().getMessageCount() == 0;
+  }
+
+  /** The user drags the list, which is counted right after this. The search gives way, unless there is nothing to stay at. */
+  public void onUserDrag () {
+    synchronized (lock) {
+      if (isUnreadSearchWithoutRows()) {
+        unreadNavigationScrollActions = manager.getUserScrollActionsCount() + 1;
+        return;
+      }
+    }
+    cancelUnreadNavigation();
   }
 
   public void cancelUnreadNavigation () {
@@ -1554,6 +1787,7 @@ public class MessagesLoader implements Client.ResultHandler {
       contextId++;
       context = contextId;
       resumeUnreadOnFocus = manager.getAdapter().getMessageCount() == 0;
+      pausedUnreadSearch = resumeUnreadOnFocus && visibleUnreadAnchor != null && visibleUnreadAnchor.isOnlyHidden() ? visibleUnreadAnchor : null;
       visibleUnreadAnchor = null;
       unreadAnchorMessages.clear();
       unreadNavigationPending = resolvedUnreadTarget = unreadNavigationStopped = false;
@@ -1561,14 +1795,17 @@ public class MessagesLoader implements Client.ResultHandler {
       isLoading = false;
       mergeMode = MERGE_MODE_NONE;
       mergeChunk = null;
-      canLoadTop = unreadPreviousCanLoadTop;
-      canLoadBottom = unreadPreviousCanLoadBottom;
+      // An empty chat stays one that isn't loaded: a new message must not become its only row meanwhile.
+      canLoadTop = resumeUnreadOnFocus || unreadPreviousCanLoadTop;
+      canLoadBottom = resumeUnreadOnFocus || unreadPreviousCanLoadBottom;
     }
     UI.post(() -> {
       if (contextId != context) return;
       if (historyPreviewShown && !historyPublished) {
         // The dropped request was the snapshot's only way out; keep its rows and reload around them.
         continueHistoryPreview(context, null);
+      } else if (resumeUnreadOnFocus && manager.isFocused()) {
+        resumeUnreadNavigation(); // There is nothing to stay at.
       } else {
         manager.controller().setHistoryLoading(false, false); // Nothing is being updated anymore.
       }
@@ -1576,11 +1813,34 @@ public class MessagesLoader implements Client.ResultHandler {
   }
 
   public void resumeUnreadNavigation () {
-    if (resumeUnreadOnFocus) {
-      loadFromMessage(new MessageId(getChatId(), unreadNavigationBoundary), MessagesManager.HIGHLIGHT_MODE_UNREAD, true);
-    } else {
-      resumeHistoryPreview();
+    // Rows that came meanwhile stay: an initial load on top of them would mix up the order.
+    boolean resumeUnread = resumeUnreadOnFocus && manager.getAdapter().getMessageCount() == 0;
+    long wait = resumeUnread ? historyPreviewWaitMs() : 0;
+    if (wait > 0) {
+      scheduleHistoryPreviewReload(contextId, wait); // It stays paused until the server's wait ends.
+      return;
     }
+    resumeUnreadOnFocus = false;
+    final MessageId target = resumeTarget;
+    if (!resumeUnread) {
+      resumeHistoryPreview();
+    } else if (target == null) {
+      loadFromMessage(new MessageId(getChatId(), unreadNavigationBoundary), MessagesManager.HIGHLIGHT_MODE_UNREAD, true, pausedUnreadSearch);
+    } else if (target.isHistoryEnd()) {
+      loadFromStart(target);
+    } else {
+      loadFromMessage(target, resumeHighlightMode, true);
+    }
+  }
+
+  /** The last message the search can come to, 0 if unknown. */
+  private long unreadSearchEnd (long boundary) {
+    if (messageThread != null) return messageThread.getLastMessageId();
+    TdApi.ForumTopic topic = topicId instanceof TdApi.MessageTopicForum ? manager.controller().xgramTopicReadState() : null;
+    if (topic != null && topic.lastMessage != null && topic.lastMessage.id > boundary) {
+      return topic.lastMessage.id; // the chat's last message is mostly one of another topic
+    }
+    return chat != null && chat.lastMessage != null ? chat.lastMessage.id : 0;
   }
 
   private @Nullable TdApi.Message[] prepareVisibleUnreadPage (long currentContextId, TdApi.Message[] messages) {
@@ -1598,16 +1858,18 @@ public class MessagesLoader implements Client.ResultHandler {
     VisibleUnreadAnchor navigation = visibleUnreadAnchor;
     long[] ids = new long[messages.length];
     boolean[] visibleIncoming = new boolean[messages.length];
+    boolean visibleFound = false;
     for (int i = 0; i < messages.length; i++) {
       TdApi.Message message = messages[i];
       if (message == null || message.chatId != getChatId()) continue;
       ids[i] = message.sendingState == null ? message.id : 0;
-      visibleIncoming[i] = !message.isOutgoing && message.sendingState == null &&
-        !MoexMessageFilter.shouldHideInChat(tdlib, message, isChannel());
+      boolean isVisible = !MoexMessageFilter.shouldHideInChat(tdlib, message, isChannel());
+      visibleFound |= isVisible;
+      visibleIncoming[i] = isVisible && !message.isOutgoing && message.sendingState == null;
       unreadAnchorMessages.put(message.id, message);
     }
-    long lastMessageId = messageThread != null ? messageThread.getLastMessageId() :
-      chat != null && chat.lastMessage != null ? chat.lastMessage.id : 0;
+    long lastMessageId = unreadSearchEnd(navigation.boundary());
+    navigation.setNothingShown(manager.getAdapter().getMessageCount() == 0, visibleFound);
     VisibleUnreadAnchor.Result result = navigation.acceptPage(ids, visibleIncoming, lastMessageId);
     if (result == VisibleUnreadAnchor.Result.CONTINUE) {
       final int mode = loadingMode;
@@ -1615,18 +1877,7 @@ public class MessagesLoader implements Client.ResultHandler {
         lastHandler = null;
       }
       Log.i(Log.TAG_MESSAGES_LOADER, "Finding visible unread, page:%d", navigation.pages());
-      tdlib.ui().postDelayed(() -> {
-        if (contextId != currentContextId || visibleUnreadAnchor != navigation || !unreadNavigationPending) return;
-        if (manager.getUserScrollActionsCount() != unreadNavigationScrollActions) {
-          cancelUnreadNavigation();
-          return;
-        }
-        synchronized (lock) {
-          isLoading = false;
-        }
-        load(new MessageId(getChatId(), navigation.cursor()), -(VisibleUnreadAnchor.PAGE_LIMIT - 1),
-          VisibleUnreadAnchor.PAGE_LIMIT, mode, false, true, true);
-      }, navigation.delayMillis());
+      continueUnreadSearch(navigation, currentContextId, mode, navigation.delayMillis());
       return null;
     }
     TdApi.Message[] resultMessages = finishVisibleUnreadPage(result == VisibleUnreadAnchor.Result.FOUND);
@@ -1639,6 +1890,11 @@ public class MessagesLoader implements Client.ResultHandler {
       unreadAnchorMessages.clear();
       UI.post(() -> {
         if (contextId != currentContextId) return;
+        if (manager.getAdapter().getMessageCount() == 0) {
+          // Every unread message found is hidden, and so is what comes before them: the chat opens at its end.
+          loadFromStart(new MessageId(getChatId(), 0));
+          return;
+        }
         manager.onUnreadAnchorUnavailable();
         UI.showToast(R.string.MessageNotFound, Toast.LENGTH_SHORT);
         continueHistoryPreview(currentContextId, null);
@@ -1810,8 +2066,17 @@ public class MessagesLoader implements Client.ResultHandler {
     if (unreadNavigationStopped && manager.getUserScrollActionsCount() == unreadNavigationScrollActions) {
       return false; // No automatic retry/prefetch after a bounded search or 429. User scrolling can resume.
     }
+    final MessageId hiddenCursor;
+    synchronized (lock) {
+      HiddenStretch stretch = hiddenStretch(fromTop ? MODE_MORE_TOP : MODE_MORE_BOTTOM);
+      if (stretch.pending || stretch.stopped && manager.getUserScrollActionsCount() == stretch.stoppedScrollActions) {
+        return false;
+      }
+      stretch.stopped = false;
+      hiddenCursor = stretch.cursor;
+    }
     if (fromTop) {
-      final MessageId startTop = getStartTop();
+      final MessageId startTop = hiddenCursor != null ? hiddenCursor : getStartTop();
       if (canLoadTop() && startTop != null) {
         if (Log.isEnabled(Log.TAG_MESSAGES_LOADER)) {
           Log.i(Log.TAG_MESSAGES_LOADER, "Loading more messages on top.");
@@ -1820,7 +2085,7 @@ public class MessagesLoader implements Client.ResultHandler {
         return true;
       }
     } else {
-      final MessageId startBottom = getStartBottom();
+      final MessageId startBottom = hiddenCursor != null ? hiddenCursor : getStartBottom();
       if (canLoadBottom() && startBottom != null) {
         if (Log.isEnabled(Log.TAG_MESSAGES_LOADER)) {
           Log.i(Log.TAG_MESSAGES_LOADER, "Loading more messages on bottom.");
@@ -2026,6 +2291,7 @@ public class MessagesLoader implements Client.ResultHandler {
       hiddenMessages[i] = MoexMessageFilter.shouldHideInChat(tdlib, rawMessage, isChannel);
       if (hiddenMessages[i]) {
         filteredMessageCount++;
+        if (preview == null) noteFilteredMessage(rawMessage);
       }
     }
 
@@ -2158,7 +2424,8 @@ public class MessagesLoader implements Client.ResultHandler {
             unreadBadged = cur;
           }
         } else if (!unreadFound) {
-          if (top != null && top.getBiggestId() >= lastReadInboxMessageId ||
+          // The last read message itself may be hidden or deleted: the first one after it is unread all the same.
+          if (top != null && (top.getBiggestId() >= lastReadInboxMessageId || cur.getSmallestId() > lastReadInboxMessageId) ||
               ((messageThread != null || topicId instanceof TdApi.MessageTopicForum) && cur.getBiggestId() > lastReadInboxMessageId)) { // XGram: a topic page can start right after the read position, like a thread
             unreadFound = true;
             if (cur.isOutgoing()) {
@@ -2307,23 +2574,54 @@ public class MessagesLoader implements Client.ResultHandler {
       final int continuationMode = loadingMode;
       final boolean continuationAllowMoreTop = loadingAllowMoreTop;
       final boolean continuationAllowMoreBottom = loadingAllowMoreBottom;
-      filteredPageContinuationCount++;
-      final long continuationDelay =
-        filteredPageContinuationDelay(filteredPageContinuationCount);
-      Log.i(Log.TAG_MESSAGES_LOADER,
-        "Skipping fully filtered history page %d, mode:%d previous:%d next:%s delay:%dms",
-        filteredPageContinuationCount, continuationMode, previousRawCursor,
-        continuationMessageId, continuationDelay);
-      tdlib.ui().postDelayed(() -> {
-        if (contextId != continuationContextId || getChatId() == 0) {
-          return;
+      final boolean isInitialPage = continuationMode != MODE_MORE_TOP && continuationMode != MODE_MORE_BOTTOM;
+      final HiddenStretch stretch;
+      final long continuationDelay;
+      synchronized (lock) {
+        if (contextId != continuationContextId) return;
+        stretch = hiddenStretch(continuationMode);
+        stretch.pages++;
+        continuationDelay = filteredPageContinuationDelay(stretch.pages);
+        Log.i(Log.TAG_MESSAGES_LOADER,
+          "Skipping fully filtered history page %d, mode:%d previous:%d next:%s delay:%dms",
+          stretch.pages, continuationMode, previousRawCursor,
+          continuationMessageId, continuationDelay);
+        if (!isInitialPage) {
+          stretch.cursor = continuationMessageId;
+          isLoading = false; // the other direction may load meanwhile
+          if (stretch.pages >= FILTERED_PAGE_MAX_CONTINUATIONS) {
+            stretch.pages = 0;
+            stretch.stopped = true;
+            stretch.stoppedScrollActions = manager.getUserScrollActionsCount();
+            return;
+          }
+          stretch.pending = true;
         }
-        synchronized (lock) {
-          isLoading = false;
+      }
+      final Runnable continuation = new Runnable() {
+        @Override
+        public void run () {
+          if (contextId != continuationContextId || getChatId() == 0) {
+            return;
+          }
+          if (!manager.isFocused()) {
+            stretch.onFocus = this;
+            return;
+          }
+          synchronized (lock) {
+            if (isInitialPage) {
+              isLoading = false;
+            } else if (isLoading) {
+              tdlib.ui().postDelayed(this, FILTERED_PAGE_CONTINUATION_DELAY_MS);
+              return;
+            }
+            stretch.pending = false;
+          }
+          load(continuationMessageId, continuationOffset, FILTERED_PAGE_CHUNK_SIZE,
+            continuationMode, false, continuationAllowMoreTop, continuationAllowMoreBottom);
         }
-        load(continuationMessageId, continuationOffset, FILTERED_PAGE_CHUNK_SIZE,
-          continuationMode, false, continuationAllowMoreTop, continuationAllowMoreBottom);
-      }, continuationDelay);
+      };
+      tdlib.ui().postDelayed(continuation, continuationDelay);
       return;
     }
 
@@ -2331,8 +2629,17 @@ public class MessagesLoader implements Client.ResultHandler {
       (!continuationSupported || reachedRequestedRawEdge || !rawCursorAdvanced);
     boolean rawPageCannotProduceNewItems = messages.length == 0 ||
       totalCount == 0 && filteredMessageCount == 0;
+    // Everything up to the saved position is hidden: what comes after it isn't known, so the chat opens at its end.
+    final boolean onlyHiddenBefore = (loadingMode == MODE_INITIAL || loadingMode == MODE_REPEAT_INITIAL) &&
+      continuationSupported && !loadingLocal && !unreadNavigationResult && totalCount == 0 &&
+      (filteredMessageCount > 0 || hiddenInitial.pages > 0) &&
+      this.scrollMessageId != null && !this.scrollMessageId.isHistoryEnd();
     if (!filteredOnlyPage || filteredPageCannotAdvance) {
-      filteredPageContinuationCount = 0;
+      synchronized (lock) {
+        HiddenStretch stretch = hiddenStretch(loadingMode);
+        stretch.pages = 0;
+        stretch.cursor = null;
+      }
     }
 
     final boolean couldLoadTop = canLoadTop;
@@ -2373,6 +2680,7 @@ public class MessagesLoader implements Client.ResultHandler {
             }
             manager.onBottomEndLoaded();
             manager.onBottomEndChecked();
+            manager.viewFilteredEnd();
           });
           return;
         }
@@ -2403,6 +2711,7 @@ public class MessagesLoader implements Client.ResultHandler {
             if (!canLoadBottom) {
               manager.onBottomEndChecked();
             }
+            manager.viewFilteredEnd();
           });
           return;
         }
@@ -2440,6 +2749,10 @@ public class MessagesLoader implements Client.ResultHandler {
         for (TGMessage item : items) item.onDestroy();
         return;
       }
+      if (onlyHiddenBefore && manager.getAdapter().getMessageCount() == 0) {
+        loadFromStart(new MessageId(chatId, 0));
+        return;
+      }
       if (unreadNavigationResult && manager.getUserScrollActionsCount() != unreadNavigationScrollActions) {
         cancelUnreadNavigation();
         return;
@@ -2472,6 +2785,7 @@ public class MessagesLoader implements Client.ResultHandler {
       boolean willTryAgain = (loadingMode == MODE_INITIAL || loadingMode == MODE_REPEAT_INITIAL) && items.size() < chunkSize && items.size() > 0;
       historyPublished = true;
       endLocalTopicPreview(); // The history is in: a scan still reading isn't needed.
+      initialLoadFailures = 0;
       retainingHistory = false;
       boolean replacingPreview = historyPreviewShown;
       boolean previewToEnd = replacingPreview && historyPreviewToEnd;
@@ -2522,6 +2836,7 @@ public class MessagesLoader implements Client.ResultHandler {
         manager.onBottomEndChecked();
       }
       if (!stopUnreadPrefetch) manager.ensureContentHeight();
+      manager.viewFilteredEnd(); // without rows no layout or scroll follows that would do it
     });
   }
 

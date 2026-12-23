@@ -14,7 +14,7 @@ public class TdApi {
  public static class Function<T extends Object> extends Object {}
  public static class Error extends Object {public int code;public String message;public Error(int c,String m){code=c;message=m;}}
  public static class MessageTopicForum {public int forumTopicId;public MessageTopicForum(int id){forumTopicId=id;}}
- public static class Message {public long id,chatId;public java.lang.Object topicId;public Message(long id){this.id=id;}}
+ public static class Message {public long id,chatId;public int date;public boolean isOutgoing;public java.lang.Object topicId;public Message(long id){this.id=id;}}
  public static class ForumTopicInfo extends Object {public long chatId;public int forumTopicId;public String name;public ForumTopicInfo(long c,int i,String n){chatId=c;forumTopicId=i;name=n;}}
  public static class DraftMessage extends Object {public int date;public String text;public DraftMessage(int d,String t){date=d;text=t;}}
  public static class ChatNotificationSettings extends Object {public int muteFor;public boolean useDefaultMuteFor;public ChatNotificationSettings(int m){muteFor=m;}}

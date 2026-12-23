@@ -35,11 +35,12 @@ public final class XgramTopicFlood {
    * of a flood wait, else {@code fallbackMs} (see {@link XgramForums#retryAfterMs}).
    */
   public static long onError (Tdlib tdlib, TdApi.Error error, long fallbackMs) {
-    long delay = XgramForums.retryAfterMs(error, fallbackMs);
+    long serverWait = XgramForums.retryAfterMs(error, 0);
     if (error.code == 429) {
-      until.merge(tdlib.id(), SystemClock.uptimeMillis() + Math.max(delay, 1000), Math::max);
+      // Only what the server asked for holds for the whole account, not the caller's own longer pause.
+      until.merge(tdlib.id(), SystemClock.uptimeMillis() + Math.max(serverWait, 1000), Math::max);
     }
-    return delay;
+    return Math.max(serverWait, fallbackMs);
   }
 
   /** Any thread: milliseconds left before topic requests of the account may be sent again, 0 when they may now. */

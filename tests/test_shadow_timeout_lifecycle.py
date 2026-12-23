@@ -6,6 +6,7 @@ TDLib transport and configuration are doubles. This tests outstanding Java API
 callbacks, not native MTProto query coalescing or Android/Telegram E2E behavior.
 """
 import re
+import subprocess
 import unittest
 
 from test_chat_navigation import block
@@ -28,7 +29,8 @@ def lifecycle_sources():
         "private static boolean deferScanForCooldown (", "private static boolean finishScanAttempt (",
         "private static void onScanAttemptTimeout (", "private static void completeRequest (",
         "private static boolean isCurrent (AccountState accountState, ChatRequest",
-        "private static boolean isCurrentLocked (", "private static void deliver (",
+        "private static boolean isCurrentLocked (", "private static boolean isScanCurrentLocked (", "private static void deliver (",
+        "public static void onNewMessage (", "public static void onMessagesDeleted (",
     )
     manager = sources[KEY].replace(
         "private static void scheduleScanPump(Tdlib t,AccountState s) {}", ""
@@ -50,7 +52,7 @@ public class TdApi {
   public static class FoundChatMessages {public Message[] messages;public long nextFromMessageId;public FoundChatMessages(Message... m){messages=m;}}
   public static class GetChatHistory {public long chat,from;public GetChatHistory(long c,long f,int o,int l,boolean local){chat=c;from=f;}}
   public static class SearchChatMessages {public long chat,from;public SearchChatMessages(long c,java.lang.Object topic,String q,MessageSenderUser s,long f,int o,int l,java.lang.Object filter){chat=c;from=f;}}
-""").replace('public String content="ordinary";', 'public String content="ordinary"; public boolean isOutgoing;')
+""").replace('public String content="ordinary";', 'public String content="ordinary"; public boolean isOutgoing; public Object sendingState,schedulingState;')
     tdlib = "org/thunderdog/challegram/telegram/Tdlib.java"
     sources[tdlib] = sources[tdlib].replace("public class Tdlib {", r"""
 public class Tdlib {
@@ -106,6 +108,10 @@ COMMON = r"""
 
 
 class ShadowTimeoutLifecycleTest(unittest.TestCase):
+    def changed(self, source, old, new):
+        self.assertEqual(source.count(old), 1, old)
+        return source.replace(old, new)
+
     def run_scenario(self, scenario, mutate=None):
         sources = lifecycle_sources()
         if mutate:
@@ -240,6 +246,115 @@ class ShadowTimeoutLifecycleTest(unittest.TestCase):
     manual.answerScan(one(),null);manual.ui().advance(15000);
     check(manual.scanSends==2&&accountState(manual).activeScanRequest==newGeneration,"new manual generation resumes safely");
     success(manual);check(newGeneration.valid,"new manual generation succeeds");
+""")
+
+    BUSY = r"""
+    Tdlib t=ready();int ok=successes,no=failures;ask(t,-900,2,101);
+    TdApi.Message a=msg(101,42),b=msg(100,7);
+    onNewMessage(t,msg(102,42));ask(t,-900,3,102);
+    check(t.scanSends==1&&failures==no+1,"the older caller is told, the running scan goes on");
+    t.answerScan(new TdApi.Messages(a,b),null);t.ui().flush();
+    ChatRequest newer=accountState(t).chatRequests.get(-900L);
+    check(newer.valid&&newer.hiddenUnreadCount==2&&successes==ok+1,"the newer state is counted from the finished scan");
+    onNewMessage(t,msg(103,7));ask(t,-900,4,103);onNewMessage(t,msg(104,42));ask(t,-900,5,104);
+    check(accountState(t).chatRequests.get(-900L).hiddenUnreadCount==3&&successes==ok+3,"later messages are counted from their updates");
+    t.ui().advance(600000);check(t.scanSends==1,"a busy group needs one scan");
+    onMessagesDeleted(t,-900,new long[]{104});ask(t,-900,4,103);t.ui().advance(500);
+    check(t.scanSends==2,"after a deletion the history is asked again");
+"""
+
+    def test_busy_group_is_scanned_once(self):
+        self.run_scenario(self.BUSY, mutate=lambda s: s.replace("__HARNESS__", "static TdApi.Message msg(long id,long user){TdApi.Message m=new TdApi.Message(user);m.id=id;m.chatId=-900;return m;}\n__HARNESS__"))
+
+    def test_incomplete_scan_backs_off(self):
+        self.run_scenario(r"""
+    Tdlib t=ready();int no=failures;ask(t,-910,2,101);t.answerScan(new TdApi.Messages(),null);t.ui().flush();
+    check(failures==no+1&&t.scanSends==1,"a history that ends too early gives no count");
+    for(int i=0;i<50;i++){t.ui().advance(1000);ask(t,-910,3+i,102+i);}
+    check(t.scanSends==1&&failures==no+51,"new messages don't scan it again for a minute");
+    t.ui().advance(11000);ask(t,-910,60,160);t.ui().advance(500);check(t.scanSends==2,"then it is tried again");
+""")
+
+    MSG = "static TdApi.Message msg(long id,long user){TdApi.Message m=new TdApi.Message(user);m.id=id;m.chatId=-910;return m;}\n__HARNESS__"
+
+    def test_deletion_during_a_scan_is_no_reason_to_back_off(self):
+        scenario = r"""
+    Tdlib t=ready();int no=failures,yes=successes;ask(t,-910,2,101);
+    onMessagesDeleted(t,-910,new long[]{100});t.answerScan(new TdApi.Messages(msg(101,42)),null);t.ui().advance(500);t.answerScan(new TdApi.Messages(),null);t.ui().flush();
+    check(failures==no+1,"one of the two was deleted: no count");
+    ask(t,-910,2,102);t.ui().advance(500);check(t.scanSends==3,"the state after it is scanned at once");
+    t.answerScan(new TdApi.Messages(msg(102,42),msg(101,42)),null);t.ui().flush();check(successes==yes+1,"and gives the count");
+"""
+        self.run_scenario(scenario, mutate=lambda s: s.replace("__HARNESS__", self.MSG))
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_scenario(scenario, mutate=lambda s: self.changed(s, "request.ledgerDeletions == ledgerLocked(accountState, request.chatId).deletions())) {", "true)) {").replace("__HARNESS__", self.MSG))
+
+    def test_newer_state_waits_for_the_scan_that_may_answer_it(self):
+        self.run_scenario(r"""
+    Tdlib t=ready();ask(t,-910,2,101);t.answerScan(new TdApi.Messages(),null);t.ui().flush(); // backs off
+    int no=failures,yes=successes;
+    request(t,-910,2,90,101,callback,true);t.ui().advance(500);check(t.scanSends==2,"an urgent request tries again");
+    onNewMessage(t,msg(102,44));ask(t,-910,3,102);
+    check(failures==no+1&&successes==yes,"only the replaced state is answered with no count");
+    t.answerScan(new TdApi.Messages(msg(101,42),msg(100,44)),null);t.ui().flush();
+    check(successes==yes+1&&t.scanSends==2,"the newer state gets its count from that scan");
+""", mutate=lambda s: s.replace("__HARNESS__", self.MSG))
+
+    def test_urgent_scans_back_off_after_their_retry(self):
+        self.run_scenario(r"""
+    Tdlib t=ready();request(t,-910,2,90,101,callback,true);t.ui().flush();
+    t.answerScan(new TdApi.Messages(),null);t.ui().advance(3000);check(t.scanSends==2,"an urgent scan is tried twice");
+    int no=failures;request(t,-910,3,90,102,callback,true);t.ui().flush(); // waits behind the retry
+    t.answerScan(new TdApi.Messages(),null);t.ui().advance(3000);
+    check(t.scanSends==2&&failures==no+2,"what waited behind it isn't scanned in vain");
+    for(int i=0;i<20;i++){request(t,-910,4+i,90,103+i,callback,true);t.ui().advance(1000);}
+    check(t.scanSends==2,"nor is any newer state for a minute");
+    t.ui().advance(60000);request(t,-910,60,90,170,callback,true);t.ui().advance(500);check(t.scanSends==3,"then it is tried again");
+""")
+
+    def test_a_scan_at_its_limit_backs_off_despite_deletions(self):
+        scenario = r"""
+    Tdlib t=ready();ask(t,-910,60,20000);long next=20000; // pages of one message each
+    for(int i=0;i<200;i++){
+      if(i%5==0){onMessagesDeleted(t,-910,new long[]{19000-i});ask(t,-910,61+i/5,20001+i);}
+      if(!t.scans.isEmpty())t.answerScan(new TdApi.Messages(msg(--next,44)),null);
+      t.ui().advance(250);
+    }
+    check(t.scanSends<=MAX_SCAN_REQUESTS,"one scan up to its limit, then a pause, requests "+t.scanSends);
+"""
+        self.run_scenario(scenario, mutate=lambda s: s.replace("__HARNESS__", self.MSG))
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_scenario(scenario, mutate=lambda s: self.changed(s, "(request.sentRequestCount >= MAX_SCAN_REQUESTS || ", "(").replace("__HARNESS__", self.MSG))
+
+    def test_newer_states_during_every_scan_do_not_keep_it_going(self):
+        self.run_scenario(r"""
+    Tdlib t=ready();request(t,-910,2,90,101,callback,true);t.ui().advance(500);
+    for(int i=0;i<50;i++){
+      request(t,-910,3+i,90,102+i,callback,true); // a new message during each of them
+      if(!t.scans.isEmpty())t.answerScan(new TdApi.Messages(),null);
+      t.ui().advance(1000);
+    }
+    check(t.scanSends<=2,"an endless series of incomplete scans: "+t.scanSends);
+""")
+
+    def test_refreshed_list_does_not_repeat_failed_scans(self):
+        scenario = r"""
+    Tdlib t=ready();ask(t,-910,2,101);t.answerScan(new TdApi.Messages(),null);t.ui().advance(3000);
+    check(accountState(t).chatRequests.get(-910L).failed&&t.scanSends==1,"incomplete");
+    List<ChatRequest> started=new ArrayList<>();startWaitingRequests(accountState(t),started);
+    check(started.isEmpty(),"a refreshed list of hidden users starts it again");
+"""
+        self.run_scenario(scenario)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_scenario(scenario, mutate=lambda s: self.changed(s, "!request.valid && !request.started && !request.failed", "!request.valid"))
+
+    def test_reading_on_shortens_the_pause(self):
+        self.run_scenario(r"""
+    Tdlib t=ready();request(t,-910,10,90,101,callback,false);t.ui().advance(500);t.answerScan(new TdApi.Messages(),null);t.ui().advance(500);
+    check(t.scanSends==1,"incomplete");
+    request(t,-910,8,92,101,callback,false);t.ui().advance(500);check(t.scanSends==1,"a little read: as long as before");
+    request(t,-910,5,90,101,callback,false);t.ui().advance(500);check(t.scanSends==1,"fewer without reading, e.g. deleted: the same history");
+    request(t,-910,5,95,101,callback,false);t.ui().advance(500);check(t.scanSends==2,"half of them read: scanned at once");
 """)
 
     def test_accounts_remain_independent_when_switching_back(self):

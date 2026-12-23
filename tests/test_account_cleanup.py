@@ -72,6 +72,7 @@ public class CleanupHarness {
     static final MoexConfig INSTANCE = new MoexConfig(); static MoexConfig instance () { return INSTANCE; }
     final LevelDB config = new LevelDB();
     /* SHADOW_PREFIX */
+    /* BLOCKED_PREFIX */
     void notifyClientListeners (String key, Object newValue, Object oldValue) { notified.add(key + ":" + Arrays.toString((long[]) oldValue) + "->" + Arrays.toString((long[]) newValue)); }
     /* MOEX_METHODS */
   }
@@ -118,6 +119,7 @@ public class CleanupHarness {
     config.setShadowBannedUsers(1, new long[] {42}); config.setShadowBannedUsers(11, new long[] {99});
     forum.setForumLayout(1, -100, ForumSettings.FORUM_LAYOUT_TABS); forum.setLastForumTab(1, -100, 3); forum.setForumTabsOnSide(1, -100, true);
     forum.setForumLayout(11, -100, ForumSettings.FORUM_LAYOUT_LIST);
+    config.setMainBlockedUsers(1, 500, new long[] {42, 43}); config.setMainBlockedUsers(11, 501, new long[] {99});
     invalidated.clear(); notified.clear();
 
     Tdlib slot = new Tdlib(1); TdlibSettingsManager settings = new TdlibSettingsManager(slot);
@@ -132,10 +134,13 @@ public class CleanupHarness {
     check(config.isShadowBanned(1, 42) && forum.forumLayout(1, -100) == ForumSettings.FORUM_LAYOUT_TABS &&
       forum.lastForumTab(1, -100, 0) == 3 && forum.forumTabsOnSide(1, -100), "Close and reconnect must keep preferences");
     check(settings.loads == 0 && invalidated.isEmpty(), "no cleanup without a logout");
+    check(Arrays.equals(config.getMainBlockedUsers(1, 500), new long[] {42, 43}), "Close and reconnect must keep the saved block list");
+    check(config.getMainBlockedUsers(1, 502) == null, "another user in the slot must not get the saved block list");
 
     // A real logout: TDLib reports AuthorizationStateLoggingOut, then a fresh client asks for a phone number.
     slot.updateAuthState(new TdApi.AuthorizationStateLoggingOut());
     check(!config.isShadowBanned(1, 42) && config.getShadowBannedUsers(1).length == 0, "slot reuse must not inherit the Shadow Ban list");
+    check(config.getMainBlockedUsers(1, 500) == null && config.getMainBlockedUsers(11, 501).length == 1, "a logout drops the saved block list of its slot only");
     check(forum.forumLayout(1, -100) == ForumSettings.FORUM_LAYOUT_GROUP && forum.lastForumTab(1, -100, -1) == -1 &&
       !forum.forumTabsOnSide(1, -100), "slot reuse must not inherit topic layouts");
     check(invalidated.equals(List.of(1)) && notified.equals(List.of("shadow_banned_users_1:[42]->[]")), "open filters drop the old list");
@@ -181,6 +186,8 @@ def sources(settings_text=None):
             .replace("/* SETTINGS_FIELDS */", declarations)
             .replace("/* SETTINGS_METHODS */", cleanup + "\n" + restart)
             .replace("/* SHADOW_PREFIX */", prefix)
+            .replace("/* BLOCKED_PREFIX */", re.search(r'private static final String KEY_MAIN_BLOCKED_USERS_PREFIX = "[^"]+";', moex).group(0) + "\n" +
+                     method(moex, "public @Nullable long[] getMainBlockedUsers (").replace("@Nullable ", "") + "\n" + method(moex, "public void setMainBlockedUsers ("))
             .replace("/* MOEX_METHODS */", moex_methods))
 
 

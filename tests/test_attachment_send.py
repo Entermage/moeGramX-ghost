@@ -31,7 +31,7 @@ METHODS = (
     '  private void send (TdApi.MessageSendOptions sendOptions, boolean applyMarkdown)',
     '  private void clearSentFiles (',
     '  private void restoreRefusedFiles (',
-    '  private void closeSentReply (',
+    '  public void closeSentReply (',
     '  private static @Nullable String getFileName (',
 )
 
@@ -219,9 +219,10 @@ class AttachmentSendTest(unittest.TestCase):
 
     def test_negative_refused_files_lose_reply(self):
         source = (ROOT / SOURCE).read_text()
-        old = '      showReply(replyTo.message, replyTo.quote, replyTo.checklistTaskId, replyTo.pollOptionId, false, false);\n'
+        guard = 'if (replyTo != null && reply == null && !isEditingMessage()) {\n'
+        old = guard + '      showReply(replyTo.message, replyTo.quote, replyTo.checklistTaskId, replyTo.pollOptionId, false, false);\n'
         self.assertEqual(source.count(old), 1)
-        self.run_source(source.replace(old, ''), ['late-restriction'], expected=1)
+        self.run_source(source.replace(old, guard), ['late-restriction'], expected=1)
 
     def test_negative_refused_files_replace_new_reply(self):
         source = (ROOT / SOURCE).read_text()

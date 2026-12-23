@@ -29,7 +29,7 @@ public class DeletedTopicHarness {
   static class TopicList {
     final Tdlib tdlib; final long chatId = 100;
     final List<TdApi.ForumTopic> topics = new ArrayList<>(); final IntList pinnedOrder = new IntList();
-    final List<Listener> listeners = new ArrayList<>(); final Set<Integer> fetchedWhileLoading = new HashSet<>();
+    final List<Listener> listeners = new ArrayList<>(); final Set<Integer> fetchedWhileLoading = new HashSet<>(), retriedOnce = new HashSet<>();
     boolean isLoaded = true, isLoading, endReached = true; int inserted;
     TopicList(Tdlib tdlib) { this.tdlib = tdlib; listeners.add(new Listener() {
       public void onTopicInserted(TopicList l, int i) { inserted++; } public void onTopicMoved(TopicList l, int a, int b) {} public void onTopicChanged(TopicList l, int i) {} }); }

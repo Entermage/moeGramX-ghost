@@ -22,6 +22,7 @@ public class SyncHarness {
   TdApi.UpdateForumTopic u=new TdApi.UpdateForumTopic();u.chatId=chat;u.forumTopicId=id;u.isPinned=true;u.lastReadInboxMessageId=100;u.lastReadOutboxMessageId=40;
   u.unreadMentionCount=4;u.unreadReactionCount=5;u.unreadPollVoteCount=6;u.notificationSettings=new TdApi.ChatNotificationSettings(900);u.draftMessage=new TdApi.DraftMessage(100,"new");return u;
  }
+ static TdApi.Message message(long id,boolean out){TdApi.Message m=new TdApi.Message(id);m.chatId=-100;m.date=(int)id;m.isOutgoing=out;return m;}
  static void finish(Tdlib t,int index,TdApi.Object value){t.calls.get(index).handler.onResult(value,null);t.clock.advance(0);}
  static void request(Tdlib t,int id){ForumRequests.send(t,new Object(),new TdApi.GetForumTopic(-100,id),(r,e)->{});}
  public static void main(String[] args){
@@ -67,6 +68,24 @@ public class SyncHarness {
   TdApi.ForumTopic[] fresh=new TdApi.ForumTopic[1];ForumRequests.send(closed,new Object(),new TdApi.GetForumTopic(-100,7),(r,e)->fresh[0]=r);
   finish(closed,0,topic(-100,7));check(old[0]==1 && fresh[0]==null && ForumRequests.snapshot(closed)[0]==1,"old client cannot complete new request");
   finish(closed,1,topic(-100,7));check(fresh[0].info.name.equals("old"),"closed journal not reused");
+  // New messages that came after the request went out, told by the list that shows them.
+  Tdlib live=new Tdlib();TdApi.ForumTopic[] merged=new TdApi.ForumTopic[1];
+  ForumRequests.send(live,new Object(),new TdApi.GetForumTopic(-100,7),(r,e)->merged[0]=r);
+  TdApi.Message m1=message(101,false),m2=message(102,false),own=message(103,true),gone=message(104,false);
+  for(TdApi.Message m:new TdApi.Message[]{m2,m1,own,gone,m2})ForumRequests.onNewMessage(live,7,m);
+  ForumRequests.onNewMessage(live,8,message(500,false));ForumRequests.onNewMessage(live,7,message(99,false));
+  ForumRequests.onMessagesDeleted(live,-101,new long[]{103});ForumRequests.onMessagesDeleted(live,-100,new long[]{104});
+  TdApi.ForumTopic older=topic(-100,7);older.order=1L<<32;finish(live,0,older);
+  check(merged[0].lastMessage==own&&merged[0].unreadCount==10,"an older answer keeps the messages that came meanwhile, each counted once");
+  check(merged[0].order==((long)own.date<<32)+(own.id>>20),"and their place");
+  check(older.lastMessage.id==100&&older.unreadCount==8,"the shared answer itself stays as it is");
+  // Two purposes of one owner: both get the answer. A newer request for the same purpose replaces the older one.
+  Tdlib both=new Tdlib();Object owner=new Object();int[] answers=new int[3];
+  ForumRequests.sendEach(both,owner,new TdApi.GetForumTopic(-100,7),(r,e)->answers[0]++);
+  ForumRequests.sendEach(both,owner,new TdApi.GetForumTopic(-100,7),(r,e)->answers[1]++);finish(both,0,topic(-100,7));
+  check(both.calls.size()==1&&answers[0]==1&&answers[1]==1,"each purpose of an owner gets the shared answer");
+  ForumRequests.sendEach(both,owner,new TdApi.GetForumTopic(-100,7),(r,e)->answers[2]++);ForumRequests.cancel(both,owner);finish(both,1,topic(-100,7));
+  check(answers[2]==0,"closing the owner drops all of them");
   System.out.println("PASS "+checks+" reconciliation assertions");
  }
 }'''
@@ -125,6 +144,15 @@ class ForumSyncRaceTests(unittest.TestCase):
 
     def test_negative_snapshot_replacement(self):
         r=self.sync(True);self.assertNotEqual(r.returncode,0);self.assertIn('new info survives stale snapshot',r.stderr)
+
+    def test_negative_owner_replaces_its_other_purpose(self):
+        original=SOURCE.read_text()
+        changed=original.replace('if (!keepEarlier) entry','entry')
+        self.assertNotEqual(original,changed)
+        f=files();f['moe/kirao/mgx/topics/ForumRequests.java']=changed
+        f['moe/kirao/mgx/topics/ForumTopicSnapshotUpdates.java']=(TOPICS/'ForumTopicSnapshotUpdates.java').read_text()
+        f['moe/kirao/mgx/topics/SyncHarness.java']=SYNC
+        r=run_java(f,'moe.kirao.mgx.topics.SyncHarness');self.assertNotEqual(r.returncode,0);self.assertIn('each purpose of an owner',r.stderr)
 
     def draft(self,negative=False):
         f=files()

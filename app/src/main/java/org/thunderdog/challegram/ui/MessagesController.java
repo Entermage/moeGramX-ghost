@@ -2726,7 +2726,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
       this.chat = chat;
       this.messageThread = messageThread;
       this.messageTopicId = messageTopicId;
-      MessagesManager.DefaultAnchor anchor = MessagesManager.resolveDefaultAnchor(tdlib.id(), chat, messageThread);
+      MessagesManager.DefaultAnchor anchor = MessagesManager.resolveDefaultAnchor(tdlib, chat, messageThread);
       this.highlightMode = anchor.highlightMode;
       this.highlightMessageId = anchor.messageId;
       this.searchFilter = filter;
@@ -3346,7 +3346,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
   /** Shared by the scroll arrow and a repeated selection from the two-pane chat list. */
   public void scrollToUnreadOrStartMessage () {
     if (scrollToForumUnreadOrStartMessage()) return;
-    MessagesManager.DefaultAnchor anchor = MessagesManager.resolveDefaultAnchor(tdlib.id(), chat, messageThread);
+    MessagesManager.DefaultAnchor anchor = MessagesManager.resolveDefaultAnchor(tdlib, chat, messageThread);
     if (!manager.hasReturnMessage()) {
       if (!inPreviewMode && !isInForceTouchMode() &&
           anchor.highlightMode == MessagesManager.HIGHLIGHT_MODE_UNREAD) {
@@ -4384,8 +4384,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   @Override
   public void onFocus () {
-    xgramUpdateTabs();
     super.onFocus();
+    xgramUpdateTabs(); // after it: released tabs are bound again only in a focused chat
     if (xgramInForumTopic() && !xgramTopicLoading) xgramScheduleTopicRefresh();
     if (promptDraftPrefillOnFocus) {
       promptDraftPrefillOnFocus = false;
@@ -4578,8 +4578,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
   @Override
   public void onBlur () {
     xgramCancelTopicRefresh();
-    if (xgramTabs != null) xgramTabs.clearChat();
-    if (xgramSideTabs != null) xgramSideTabs.clearChat();
+    if (xgramTabs != null) xgramTabs.release();
+    if (xgramSideTabs != null) xgramSideTabs.release();
     saveDraft();
 
     super.onBlur();
@@ -4636,8 +4636,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
   @Override
   public void onActivityPause () {
     xgramCancelTopicRefresh();
-    if (xgramTabs != null) xgramTabs.clearChat();
-    if (xgramSideTabs != null) xgramSideTabs.clearChat();
+    if (xgramTabs != null) xgramTabs.release();
+    if (xgramSideTabs != null) xgramSideTabs.release();
     super.onActivityPause();
     checkBroadcastingSomeAction();
     unregisterRaiseListener();
@@ -10749,7 +10749,16 @@ public class MessagesController extends ViewController<MessagesController.Argume
     }
   }
 
-  private void closeSentReply (@Nullable ReplyInfo replyTo) {
+  /** Puts a reply back that was taken for something that isn't sent after all, or not yet. */
+  public void restoreReply (long chatId, @Nullable ReplyInfo replyTo) {
+    // A reply without an open topic carries the message's own one: compared with what it would carry now.
+    if (replyTo != null && reply == null && !isDestroyed() && getChatId() == chatId && !isEditingMessage() &&
+        Td.equalsTo(replyTo.withTopic(getMessageThreadChatId(), getMessageTopicId()).inTopicId, replyTo.inTopicId)) {
+      showReply(replyTo.message, replyTo.quote, replyTo.checklistTaskId, replyTo.pollOptionId, false, false);
+    }
+  }
+
+  public void closeSentReply (@Nullable ReplyInfo replyTo) {
     if (replyTo != null && replyTo.equals(getCurrentReplyId())) {
       obtainReplyTo();
     }
@@ -11950,7 +11959,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
     boolean show = xgramTabsMode();
     boolean onSide = show && moe.kirao.mgx.topics.ForumSettings.instance().forumTabsOnSide(tdlib.id(), chat.id);
     if (show) {
-      (onSide ? xgramSideTabs : xgramTabs).setChat(chat, xgramCurrentTab());
+      moe.kirao.mgx.topics.ForumTabsView tabs = onSide ? xgramSideTabs : xgramTabs;
+      // A covered chat's strip stays released, e.g. when the group is renamed: it is bound again on the way back.
+      if (isFocused() || !tabs.isReleased(chat.id)) tabs.setChat(chat, xgramCurrentTab());
       (onSide ? xgramTabs : xgramSideTabs).clearChat();
     } else {
       xgramTabs.clearChat();
@@ -12004,7 +12015,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
   // XGram: forum topic state (counters for the scroll and mention buttons).
   private volatile TdApi.ForumTopic xgramForumTopic; // read by the history loader off the UI thread
   private long xgramTopicBindingGeneration, xgramTopicCounterRevision;
-  private boolean xgramTopicRefreshScheduled, xgramTopicLoading, xgramTopicRefreshAgain;
+  private boolean xgramTopicRefreshScheduled, xgramTopicLoading, xgramTopicUpdateMissed;
+  private long xgramTopicRefreshAgainDelay = -1; // the shortest one asked for while the topic loads, or -1
   private final Runnable xgramTopicRefresh = () -> {
     xgramTopicRefreshScheduled = false;
     xgramLoadTopic();
@@ -12014,7 +12026,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
     tdlib.ui().removeCallbacks(xgramTopicRefresh);
     moe.kirao.mgx.topics.ForumRequests.cancel(tdlib, this);
     xgramTopicBindingGeneration++;
-    xgramTopicRefreshScheduled = xgramTopicLoading = xgramTopicRefreshAgain = false;
+    xgramTopicRefreshScheduled = xgramTopicLoading = false;
+    xgramTopicRefreshAgainDelay = -1;
   }
 
   public void xgramOnTopicRead (long readId, int remainingUnreadCount) {
@@ -12033,7 +12046,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
     if (!xgramInForumTopic() || areScheduledOnly() || message.chatId != chat.id ||
         !moe.kirao.mgx.topics.XgramForums.isInTopic(message, xgramCurrentTab())) return;
     TdApi.ForumTopic topic = xgramForumTopic;
+    boolean applied = false;
     if (topic != null && (topic.lastMessage == null || message.id > topic.lastMessage.id)) {
+      applied = true;
       topic = moe.kirao.mgx.topics.ForumTopicCounters.copy(topic);
       topic.lastMessage = message;
       if (moe.kirao.mgx.topics.ForumTopicCounters.isIncomingAfter(message, chat.id, xgramCurrentTab(), topic.lastReadInboxMessageId)) topic.unreadCount++;
@@ -12041,7 +12056,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
       xgramTopicCounterRevision++;
       xgramApplyTopicCounters(true);
     }
-    xgramScheduleTopicRefresh();
+    // Counted above already: the server's numbers are only compared now and then while messages keep coming.
+    xgramScheduleTopicRefresh(applied && !message.containsUnreadMention ? XGRAM_TOPIC_RECHECK_MS : XGRAM_TOPIC_REFRESH_MS);
   }
 
   private boolean xgramInForumTopic () {
@@ -12079,13 +12095,29 @@ public class MessagesController extends ViewController<MessagesController.Argume
     setReactionCountBadge(known ? topic.unreadReactionCount : 0);
   }
 
+  private static final long XGRAM_TOPIC_REFRESH_MS = 1500, XGRAM_TOPIC_RECHECK_MS = 20_000;
+  private long xgramTopicRefreshAt;
+
+  private void xgramRefreshTopicAgain (long delay) {
+    xgramTopicRefreshAgainDelay = xgramTopicRefreshAgainDelay == -1 ? delay : Math.min(xgramTopicRefreshAgainDelay, delay);
+  }
+
   private void xgramScheduleTopicRefresh () {
+    xgramScheduleTopicRefresh(XGRAM_TOPIC_REFRESH_MS);
+  }
+
+  private void xgramScheduleTopicRefresh (long delay) {
     if (isDestroyed() || !isFocused() || !xgramInForumTopic()) return;
-    if (xgramTopicLoading) { xgramTopicRefreshAgain = true; return; }
-    if (xgramTopicRefreshScheduled) return;
+    if (xgramTopicLoading) { xgramRefreshTopicAgain(delay); return; }
+    // The earliest deadline counts: continuous updates cannot postpone this request indefinitely.
+    long at = android.os.SystemClock.uptimeMillis() + delay;
+    if (xgramTopicRefreshScheduled) {
+      if (xgramTopicRefreshAt <= at) return;
+      tdlib.ui().removeCallbacks(xgramTopicRefresh);
+    }
     xgramTopicRefreshScheduled = true;
-    // A leading deadline: continuous updates cannot postpone this request indefinitely.
-    tdlib.ui().postDelayed(xgramTopicRefresh, 1500);
+    xgramTopicRefreshAt = at;
+    tdlib.ui().postDelayed(xgramTopicRefresh, delay);
   }
 
   private void xgramLoadTopic () {
@@ -12094,12 +12126,13 @@ public class MessagesController extends ViewController<MessagesController.Argume
       xgramForumTopic = null;
       return;
     }
-    if (xgramTopicLoading) { xgramTopicRefreshAgain = true; return; }
+    if (xgramTopicLoading) { xgramRefreshTopicAgain(XGRAM_TOPIC_REFRESH_MS); return; }
     final long bindingGeneration = xgramTopicBindingGeneration;
     final long counterRevision = xgramTopicCounterRevision;
     final long chatId = chat.id;
     final int forumTopicId = ((TdApi.MessageTopicForum) messageTopicId).forumTopicId;
     xgramTopicLoading = true;
+    xgramTopicUpdateMissed = false;
     moe.kirao.mgx.topics.ForumRequests.send(tdlib, this, new TdApi.GetForumTopic(chatId, forumTopicId), (topic, error) -> runOnUiThreadOptional(() -> {
       if (isDestroyed() || bindingGeneration != xgramTopicBindingGeneration) return;
       xgramTopicLoading = false;
@@ -12118,9 +12151,11 @@ public class MessagesController extends ViewController<MessagesController.Argume
           xgramApplyTopicDraft(topic.draftMessage);
         }
       }
-      if (xgramTopicRefreshAgain) {
-        xgramTopicRefreshAgain = false;
-        xgramScheduleTopicRefresh();
+      if (topic == null && xgramTopicUpdateMissed) xgramRefreshTopicAgain(XGRAM_TOPIC_RECHECK_MS);
+      if (xgramTopicRefreshAgainDelay != -1) {
+        long delay = xgramTopicRefreshAgainDelay;
+        xgramTopicRefreshAgainDelay = -1;
+        xgramScheduleTopicRefresh(delay);
       }
     }));
   }
@@ -12146,7 +12181,11 @@ public class MessagesController extends ViewController<MessagesController.Argume
         xgramApplyTopicReadOutbox(); // someone read the topic: two ticks
         TdApi.ForumTopic topic = xgramForumTopic;
         if (topic == null) {
-          xgramScheduleTopicRefresh();
+          if (xgramTopicLoading) {
+            xgramTopicUpdateMissed = true; // TDLib tells this before the answer, which has it too, if it comes
+          } else {
+            xgramScheduleTopicRefresh();
+          }
           return;
         }
         // XGram: apply the update to the topic first; only a partial read needs the exact unread count from the server

@@ -2325,7 +2325,7 @@ public class TdlibUi extends Handler {
       highlightMode = params.highlightMode;
       highlightMessageId = params.highlightMessageId;
     } else {
-      MessagesManager.DefaultAnchor anchor = MessagesManager.resolveDefaultAnchor(tdlib.id(), chat, messageThread);
+      MessagesManager.DefaultAnchor anchor = MessagesManager.resolveDefaultAnchor(tdlib, chat, messageThread);
       highlightMode = anchor.highlightMode;
       highlightMessageId = anchor.messageId;
     }

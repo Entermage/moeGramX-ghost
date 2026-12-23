@@ -66,6 +66,7 @@ public class FilteredAnchorHarness {
         methods = "\n".join(block(MANAGER, signature) for signature in (
             "public static boolean canGoUnread (",
             "public static final class DefaultAnchor {",
+            "public static boolean isReadElsewhereSince (",
             "public static DefaultAnchor resolveDefaultAnchor (",
             "public static MessageId resolveUnreadAnchor (",
             "private void saveScrollPosition ()",
@@ -87,7 +88,7 @@ public class ChatAnchorHarness {
   static class ChatId { static boolean isMultiChat(long id) { return id<0; } }
   static class TdApi {
     static class MessageTopic {}
-    static class Message { long id=200; boolean isOutgoing; }
+    static class Message { long id=200, chatId=SYNTHETIC_GROUP_CHAT_ID; boolean isOutgoing, hidden; Object sendingState; }
     static class Chat {
       long id=SYNTHETIC_GROUP_CHAT_ID, lastReadInboxMessageId=100, lastReadOutboxMessageId=0;
       int unreadCount=19; Message lastMessage=new Message();
@@ -120,7 +121,8 @@ public class ChatAnchorHarness {
       }
     }
   }
-  static class Tdlib { int id() { return 7; } }
+  static class Tdlib { int id() { return 7; } boolean isChannel(long c) { return false; } }
+  static class MoexMessageFilter { static boolean shouldHideInChat(Tdlib t,TdApi.Message m,boolean channel) { return m.hidden; } }
   static class TGMessage {
     long id; boolean sponsored;
     TGMessage(long i) { id=i; }
@@ -180,7 +182,7 @@ public class ChatAnchorHarness {
   public static void main(String[] args) {
     ChatAnchorHarness h=new ChatAnchorHarness();
     Settings s=Settings.instance(); TdApi.Chat chat=new TdApi.Chat();
-    DefaultAnchor anchor=resolveDefaultAnchor(7,chat,null);
+    DefaultAnchor anchor=resolveDefaultAnchor(h.tdlib,chat,null);
     check(anchor.highlightMode==HIGHLIGHT_MODE_UNREAD && anchor.messageId.id==100,"raw cursor is an unread search boundary");
     h.manager.view.offset=-3;
     h.saveScrollPosition();
@@ -188,29 +190,44 @@ public class ChatAnchorHarness {
     check(s.saved.readFully,"visible bottom + confirmed raw end is fully read despite hidden raw tail 200");
     check(s.topic==null && s.account==7 && s.chat==chat.id,"merged forum uses account/chat scope, not individual topic");
     check(s.saved.id.others[0]==149 && s.saved.returnToMessageIds[0]==90,"album IDs and return stack preserved");
-    check(resolveDefaultAnchor(7,chat,null).highlightMode==HIGHLIGHT_MODE_UNREAD,"new unread takes precedence after bottom");
+    check(resolveDefaultAnchor(h.tdlib,chat,null).highlightMode==HIGHLIGHT_MODE_UNREAD,"new unread takes precedence after bottom");
     chat.unreadCount=0;
-    anchor=resolveDefaultAnchor(7,chat,null);
+    anchor=resolveDefaultAnchor(h.tdlib,chat,null);
     check(anchor.highlightMode==HIGHLIGHT_MODE_POSITION_RESTORE && anchor.messageId.id==150,"no unread restores concrete bottom bookmark");
+    s.saved.returnToMessageIds=null;
+    chat.lastMessage.hidden=true;
+    check(resolveDefaultAnchor(h.tdlib,chat,null).messageId.id==150,"a hidden newer message is no reason to leave the bookmark");
+    chat.lastMessage.hidden=false; chat.lastMessage.id=150;
+    check(resolveDefaultAnchor(h.tdlib,chat,null).messageId.id==150,"nothing newer keeps the bookmark");
+    chat.lastMessage.id=200; chat.lastMessage.sendingState=new Object();
+    check(resolveDefaultAnchor(h.tdlib,chat,null).messageId.id==150,"a message being sent keeps the bookmark");
+    chat.lastMessage.sendingState=null;
+    check(resolveDefaultAnchor(h.tdlib,chat,null).highlightMode==HIGHLIGHT_MODE_NONE,"left at the end and read elsewhere since: opens at the end");
+    chat.unreadCount=50; chat.lastMessage.isOutgoing=true;
+    check(resolveDefaultAnchor(h.tdlib,chat,null).messageId.id==150,"unread messages behind an own message sent from outside aren't skipped");
+    chat.unreadCount=0; chat.lastMessage.isOutgoing=false;
+    s.saved.readFully=false;
+    check(resolveDefaultAnchor(h.tdlib,chat,null).messageId.id==150,"left further up: the bookmark wins");
+    s.saved.readFully=true;
     h.loader.moreBottom=true;
     h.manager.view.offset=23;
     h.saveScrollPosition();
     check(!s.saved.readFully && s.saved.offsetPixels==26,"bottom of loaded window is not confirmed history end; pixel offset retained");
     chat.unreadCount=19;
-    check(resolveDefaultAnchor(7,chat,null).messageId.id==150,"unfinished bookmark beats raw unread boundary");
+    check(resolveDefaultAnchor(h.tdlib,chat,null).messageId.id==150,"unfinished bookmark beats raw unread boundary");
     h.loader.moreBottom=false; h.atBottom=false; h.saveScrollPosition();
     check(!s.saved.readFully,"being in the final loaded page is not being at its bottom");
     h.atBottom=true; h.adapter.message.sponsored=true; h.adapter.active=new TGMessage(170); h.saveScrollPosition();
     check(s.saved.id.id==170,"sponsored row is never saved as the message bookmark");
     s.saved=null;
     ThreadInfo thread=new ThreadInfo();
-    anchor=resolveDefaultAnchor(7,chat,thread);
+    anchor=resolveDefaultAnchor(h.tdlib,chat,thread);
     check(s.topic==thread.topic && anchor.messageId.id==110,"real comment thread retains independent scope");
     chat.lastMessage.isOutgoing=true;
-    check(resolveDefaultAnchor(7,chat,null).highlightMode==HIGHLIGHT_MODE_NONE,"existing outgoing-last policy unchanged");
+    check(resolveDefaultAnchor(h.tdlib,chat,null).highlightMode==HIGHLIGHT_MODE_NONE,"existing outgoing-last policy unchanged");
     chat.id=42; chat.lastMessage.isOutgoing=false; chat.lastReadOutboxMessageId=130;
     check(resolveUnreadAnchor(chat,null).id==130,"existing private outbox cursor rule unchanged");
-    check(resolveDefaultAnchor(7,null,null).messageId==null,"null chat has no anchor");
+    check(resolveDefaultAnchor(h.tdlib,null,null).messageId==null,"null chat has no anchor");
     System.out.println("Chat anchors/bookmarks: "+checks+" production-method checks passed (UI doubles)");
   }
 }
@@ -227,9 +244,9 @@ public class ChatAnchorHarness {
         self.assertIn("pickerDelegate.modifyChatOpenParams(params)", opening)
         ui = (BASE / "telegram/TdlibUi.java").read_text()
         self.assertIn("if (params != null && params.highlightSet)", ui)
-        self.assertIn("MessagesManager.resolveDefaultAnchor(tdlib.id(), chat, messageThread)", ui)
+        self.assertIn("MessagesManager.resolveDefaultAnchor(tdlib, chat, messageThread)", ui)
         controller = (BASE / "ui/MessagesController.java").read_text()
-        self.assertEqual(controller.count("MessagesManager.resolveDefaultAnchor(tdlib.id(), chat, messageThread)"), 2)
+        self.assertEqual(controller.count("MessagesManager.resolveDefaultAnchor(tdlib, chat, messageThread)"), 2)
         self.assertNotIn("canUseRawUnreadAnchor", controller)
         highlight = block(MANAGER, "public void highlightMessage (MessageId messageId, int highlightMode,")
         self.assertIn("highlightMode == HIGHLIGHT_MODE_UNREAD || highlightMode == HIGHLIGHT_MODE_UNREAD_NEXT", highlight)
@@ -240,16 +257,19 @@ public class ChatAnchorHarness {
         self.assertIn("loader.resumeUnreadNavigation();", block(MANAGER, "private void onFocus ()"))
         self.assertIn("loader.cancelUnreadNavigation();", block(MANAGER, "public void highlightMessage (MessageId messageId, int highlightMode,"))
         drag = manager[manager.index("if (newState == RecyclerView.SCROLL_STATE_DRAGGING)"):]
-        self.assertLess(drag.index("loader.cancelUnreadNavigation();"), drag.index("wasScrollByUser = true"))
+        self.assertLess(drag.index("loader.onUserDrag();"), drag.index("userScrollActionsCount++"))
         cancel = block(LOADER, "public void cancelUnreadNavigation ()")
         self.assertIn("contextId++", cancel)
         self.assertIn("lastHandler = null", cancel)
-        self.assertIn("canLoadBottom = unreadPreviousCanLoadBottom", cancel)
+        self.assertIn("canLoadBottom = resumeUnreadOnFocus || unreadPreviousCanLoadBottom", cancel)
         self.assertIn("resumeUnreadOnFocus = manager.getAdapter().getMessageCount() == 0", cancel)
+        self.assertIn("cancelUnreadNavigation();", block(LOADER, "public void onUserDrag ()"))
+        following = block(LOADER, "private void continueUnreadSearch (")
+        self.assertIn("contextId != currentContextId || visibleUnreadAnchor != navigation", following)
+        self.assertIn("manager.getUserScrollActionsCount() != unreadNavigationScrollActions", following)
+        self.assertIn("-(VisibleUnreadAnchor.PAGE_LIMIT - 1)", block(LOADER, "private void loadUnreadSearchPage ("))
         page = block(LOADER, "private @Nullable TdApi.Message[] prepareVisibleUnreadPageLocked (")
-        self.assertIn("contextId != currentContextId || visibleUnreadAnchor != navigation", page)
         self.assertIn("manager.getUserScrollActionsCount() != unreadNavigationScrollActions", page)
-        self.assertIn("-(VisibleUnreadAnchor.PAGE_LIMIT - 1)", page)
         self.assertIn("navigation.delayMillis()", page)
         self.assertNotIn("displayMessages", page)
         load_more = block(LOADER, "private boolean loadMore (boolean fromTop, int count, boolean onlyLocal)")

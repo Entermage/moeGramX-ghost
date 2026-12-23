@@ -80,6 +80,10 @@ public final class ForumTabsView extends RecyclerView implements ForumTopicList.
   private final LinearLayoutManager manager;
   @Nullable private Callback callback;
   @Nullable private ForumTopicList list;
+  /** False while the strip is off the screen: it keeps showing the list, which gets no updates then. */
+  private boolean isListening;
+  /** The selected tab is brought on screen once, when it is loaded, unless the user scrolls first. */
+  private boolean needScrollToSelected;
   private long chatId;
   private int selectedTab = XgramForums.TAB_ALL;
   private boolean canCreate;
@@ -108,6 +112,13 @@ public final class ForumTabsView extends RecyclerView implements ForumTopicList.
       public void onScrolled (@NonNull RecyclerView recyclerView, int dx, int dy) {
         checkLoadMore();
       }
+
+      @Override
+      public void onScrollStateChanged (@NonNull RecyclerView recyclerView, int newState) {
+        if (newState == SCROLL_STATE_DRAGGING) {
+          needScrollToSelected = false;
+        }
+      }
     });
   }
 
@@ -118,15 +129,31 @@ public final class ForumTabsView extends RecyclerView implements ForumTopicList.
   /** Binds the strip to a forum and selects a tab. */
   public void setChat (TdApi.Chat chat, int selectedTab) {
     boolean canCreate = XgramForums.canCreateTopics(tdlib, chat);
-    if (this.chatId != chat.id || list == null) {
-      if (list != null) {
-        list.removeListener(this);
+    if (this.chatId == chat.id && list != null && !isListening) {
+      // Back on the screen: the same tabs at the same place, and only what changed is fetched.
+      ForumTopicList previous = list;
+      list = ForumTopicList.obtain(tdlib, chat.id);
+      list.restoreFrom(previous);
+      listen();
+      this.canCreate = canCreate;
+      boolean tabChanged = this.selectedTab != selectedTab;
+      this.selectedTab = selectedTab;
+      adapter.notifyDataSetChanged();
+      if (list.isLoaded()) {
+        list.refreshOnReturn();
+      } else {
+        list.loadMore();
       }
+      if (tabChanged) {
+        scrollToSelected(false);
+      }
+    } else if (this.chatId != chat.id || list == null) {
+      stopListening();
       this.chatId = chat.id;
       this.canCreate = canCreate;
       this.selectedTab = selectedTab;
       list = ForumTopicList.obtain(tdlib, chat.id);
-      list.addListener(this);
+      listen();
       if (!list.isLoaded()) {
         list.loadMore();
       } else {
@@ -134,6 +161,7 @@ public final class ForumTabsView extends RecyclerView implements ForumTopicList.
         list.resyncFirstPage();
       }
       adapter.notifyDataSetChanged();
+      needScrollToSelected = true;
       scrollToSelected(false);
     } else {
       if (this.canCreate != canCreate) {
@@ -157,7 +185,29 @@ public final class ForumTabsView extends RecyclerView implements ForumTopicList.
     if (newPosition != -1) {
       adapter.notifyItemChanged(newPosition);
     }
+    needScrollToSelected = true;
     scrollToSelected(true);
+  }
+
+  private void listen () {
+    isListening = true;
+    list.addListener(this);
+  }
+
+  private void stopListening () {
+    if (isListening) {
+      isListening = false;
+      list.removeListener(this);
+    }
+  }
+
+  /** The strip leaves the screen for a while: no updates or requests, but its tabs stay for the way back. */
+  public void release () {
+    stopListening();
+  }
+
+  public boolean isReleased (long chatId) {
+    return this.chatId == chatId && list != null && !isListening;
   }
 
   public int getSelectedTab () {
@@ -172,8 +222,9 @@ public final class ForumTabsView extends RecyclerView implements ForumTopicList.
   private void scrollToSelected (boolean smooth) {
     int position = positionOf(selectedTab);
     if (position == -1) {
-      return;
+      return; // on a page that isn't loaded yet
     }
+    needScrollToSelected = false;
     int first = manager.findFirstCompletelyVisibleItemPosition();
     int last = manager.findLastCompletelyVisibleItemPosition();
     if (first != NO_POSITION && position >= first && position <= last) {
@@ -209,20 +260,15 @@ public final class ForumTabsView extends RecyclerView implements ForumTopicList.
 
   public void clearChat () {
     if (list == null && chatId == 0) return;
-    if (list != null) {
-      list.removeListener(this);
-      list = null;
-    }
+    stopListening();
+    list = null;
     chatId = 0;
     adapter.notifyDataSetChanged();
   }
 
   public void performDestroy () {
-    if (list != null) {
-      // The list stays cached for the next visit.
-      list.removeListener(this);
-      list = null;
-    }
+    stopListening();
+    list = null;
     chatId = 0;
     for (int i = 0; i < getChildCount(); i++) {
       View view = getChildAt(i);
@@ -237,7 +283,14 @@ public final class ForumTabsView extends RecyclerView implements ForumTopicList.
   @Override
   public void onTopicsLoaded (ForumTopicList list) {
     adapter.notifyDataSetChanged();
-    scrollToSelected(false);
+    if (needScrollToSelected) {
+      scrollToSelected(false);
+    }
+  }
+
+  @Override
+  public void onDefaultMuteChanged (ForumTopicList list) {
+    adapter.notifyDataSetChanged();
   }
 
   @Override

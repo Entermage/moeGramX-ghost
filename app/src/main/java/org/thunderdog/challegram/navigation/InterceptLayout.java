@@ -17,6 +17,7 @@ package org.thunderdog.challegram.navigation;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.view.MotionEvent;
+import android.view.View;
 
 import org.thunderdog.challegram.BaseActivity;
 import org.thunderdog.challegram.core.Lang;
@@ -128,6 +129,15 @@ public class InterceptLayout extends FrameLayoutFix implements FactorAnimator.St
     if (scheduledAnimator != null) {
       scheduledAnimator.animateTo(scheduledAnimationFactor);
       scheduledAnimator = null;
+    }
+  }
+
+  @Override
+  protected void measureChildWithMargins (View child, int parentWidthMeasureSpec, int widthUsed, int parentHeightMeasureSpec, int heightUsed) {
+    // Two panes get their own widths below. Measured with the full width first, they would lay out twice every time.
+    moe.kirao.mgx.layout.MoexTwoPane twoPane = ((BaseActivity) getContext()).moexTwoPane();
+    if (twoPane == null || !twoPane.measuresChild(child)) {
+      super.measureChildWithMargins(child, parentWidthMeasureSpec, widthUsed, parentHeightMeasureSpec, heightUsed);
     }
   }
 

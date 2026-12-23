@@ -17,7 +17,7 @@ public class ArrowHarness {
  static class MessagesManager{
   static final int HIGHLIGHT_MODE_UNREAD=2,HIGHLIGHT_MODE_UNREAD_NEXT=4;static int groupLookups;
   static class DefaultAnchor{MessageId messageId=new MessageId(-100,1);int highlightMode=HIGHLIGHT_MODE_UNREAD;}
-  static DefaultAnchor resolveDefaultAnchor(int account,Chat chat,Object thread){groupLookups++;return new DefaultAnchor();}
+  static DefaultAnchor resolveDefaultAnchor(Tdlib account,Chat chat,Object thread){groupLookups++;return new DefaultAnchor();}
   static boolean canGoUnread(Chat c,Object t){return true;}static MessageId resolveUnreadAnchor(Chat c,Object t){return new MessageId(c.id,1);}
   TGMessage bottom,completeBottom;boolean returning;String action;long target;int count;
   boolean hasReturnMessage(){return returning;}TGMessage findBottomMessage(){return completeBottom!=null?completeBottom:bottom;}TGMessage findBottomMessage(boolean partial){return partial?bottom:findBottomMessage();}int indexOfFirstUnreadMessage(){return -1;}Adapter getAdapter(){return new Adapter();}

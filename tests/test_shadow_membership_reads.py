@@ -23,14 +23,14 @@ def read_sources():
         "private static void readMessagesLocally (",
         "private static void finishLocalReadRequest (",
         "private static boolean isLocalReadRequestCurrent (",
-        "private static boolean isCurrentLocked (",
+        "private static boolean isCurrentLocked (", "private static boolean isScanCurrentLocked (",
     ))
     sources[KEY] = sources[KEY].replace(
         "private static class LocalReadRequest {}",
         block(SHADOW, "private static final class LocalReadRequest"),
     ).replace("__HARNESS__", r"""
   private static final long LOCAL_READ_DEDUP_DELAY_MS=2000,
-    SCAN_INCOMPLETE_RETRY_DELAY_MS=1000, SCAN_REQUEST_GAP_MS=250;
+    SCAN_INCOMPLETE_RETRY_DELAY_MS=1000, SCAN_REQUEST_GAP_MS=250, MAX_SCAN_REQUESTS=40;
   private static class Log {static void i(String f,java.lang.Object... args){}}
 __READ_METHODS__
 __HARNESS__

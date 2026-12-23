@@ -177,7 +177,7 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
       public void onScrollStateChanged (RecyclerView recyclerView, int newState) {
         if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
           clearMessageLinkTarget();
-          loader.cancelUnreadNavigation();
+          loader.onUserDrag();
           loader.onHistoryPreviewDragged();
           messageResize.setListDragged(true);
           controller.collapsePinnedMessagesBar(true);
@@ -364,6 +364,7 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
         }
         checkMessageThreadUnreadCounter(first);
       }
+      viewFilteredEnd();
       checkScrollButton(first, last);
       checkMessageThreadHeaderPreview(last);
 
@@ -371,8 +372,46 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     }
   }
 
+  private long lastViewedFilteredMessageId;
+  private boolean filteredEndPosted;
+
+  /**
+   * Messages hidden by the text filter have no row, so nothing marked them as read: at the end of a chat they stayed
+   * unread for good. They count as viewed once everything shown is. (Hidden users' messages are only read locally,
+   * see MoexShadowUnreadManager.)
+   */
+  void viewFilteredEnd () {
+    final long messageId = loader.filteredEndMessageId();
+    if (messageId == 0 || messageId == lastViewedFilteredMessageId || !isFocused || !canRead() || loader.canLoadBottom() ||
+        loader.isLoading() || loader.getMessageThread() != null) {
+      return;
+    }
+    if (adapter.getMessageCount() == 0) {
+      if (!loader.isOnlyHiddenHistory()) {
+        return; // nothing is known about this chat, e.g. its history failed to load
+      }
+    } else if (controller.getMessagesView().isLayoutRequested() || !isAtVeryBottom()) {
+      return; // checked again after the layout on its way
+    }
+    TGMessage bottomMessage = adapter.getBottomActiveMessage();
+    if (bottomMessage != null && bottomMessage.getBiggestId() > messageId) {
+      return; // viewed together with the messages after it
+    }
+    lastViewedFilteredMessageId = messageId;
+    tdlib.send(new TdApi.ViewMessages(loader.getChatId(), new long[] {messageId}, loader.messageSource(), false), tdlib.typedOkHandler());
+  }
+
   public void onViewportMeasure () {
     viewMessages(false);
+    final long filteredEnd = loader.filteredEndMessageId();
+    if (filteredEnd != 0 && filteredEnd != lastViewedFilteredMessageId && !filteredEndPosted) {
+      // This is still within the layout, where the place in the list isn't final.
+      filteredEndPosted = true;
+      tdlib.ui().post(() -> {
+        filteredEndPosted = false;
+        viewFilteredEnd();
+      });
+    }
     saveScrollPositionOnLayout();
   }
 
@@ -626,6 +665,7 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     hasScrolled = false;
     lastViewedMentionMessageId = 0;
     lastViewedReactionMessageId = 0;
+    lastViewedFilteredMessageId = 0;
     chatAdmins = null;
     if (pinnedMessages != null) {
       pinnedMessages.performDestroy();
@@ -900,7 +940,7 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
 
   /** Re-filter an open chat without clearing its surviving ordinary messages on a load failure. */
   public void refreshMessageFilter () {
-    if (loader.getChatId() == 0 || loader.isWaitingForHiddenUsers()) return;
+    if (loader.getChatId() == 0 || loader.isWaitingForHiddenUsers() || loader.resumeHiddenUsersLoad()) return;
     int visibleIndex = Math.max(0, manager.findFirstVisibleItemPosition());
     for (int i = adapter.getMessageCount() - 1; i >= 0; i--) {
       TGMessage item = adapter.getMessage(i);
@@ -908,6 +948,7 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
         adapter.removeItem(i);
       }
     }
+    if (loader.restartInitialLoad()) return;
     TGMessage anchor = adapter.getMessage(Math.min(visibleIndex, adapter.getMessageCount() - 1));
     if (anchor != null) {
       loader.loadFromMessage(new MessageId(anchor.getChatId(), anchor.getId()), HIGHLIGHT_MODE_POSITION_RESTORE, false);
@@ -960,6 +1001,7 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
   }
 
   public void scrollToStart (boolean force) {
+    final boolean isBlank = loader.isUnreadSearchWithoutRows();
     loader.cancelUnreadNavigation();
     if (inSpecialMode()) {
       stopScroll();
@@ -987,7 +1029,7 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
       // The snapshot may be older than the chat: keep it on screen and replace it with the history end.
       scrollToBottom(true);
       loader.showHistoryPreviewEnd();
-    } else if (loader.canLoadBottom()) {
+    } else if (isBlank || loader.canLoadBottom()) {
       loadFromStart();
     } else {
       scrollToBottom(true);
@@ -3215,6 +3257,7 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
 
   private void onFocus () {
     loader.retryHiddenUsersOnFocus();
+    loader.resumeFilteredContinuation();
     loader.resumeUnreadNavigation();
     viewMessages(false);
     saveScrollPosition();
@@ -4000,11 +4043,18 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     }
   }
 
-  public static DefaultAnchor resolveDefaultAnchor (int accountId, TdApi.Chat chat, @Nullable ThreadInfo threadInfo) {
+  /** Left at the very end, and newer messages were read on another device: the end is where to go on, not the old end. */
+  public static boolean isReadElsewhereSince (Tdlib tdlib, Settings.SavedMessageId saved, @Nullable TdApi.Message lastMessage) {
+    return saved.readFully && (saved.returnToMessageIds == null || saved.returnToMessageIds.length == 0) &&
+      lastMessage != null && lastMessage.sendingState == null && lastMessage.id > saved.id.getMessageId() &&
+      !MoexMessageFilter.shouldHideInChat(tdlib, lastMessage, tdlib.isChannel(lastMessage.chatId));
+  }
+
+  public static DefaultAnchor resolveDefaultAnchor (Tdlib tdlib, TdApi.Chat chat, @Nullable ThreadInfo threadInfo) {
     if (chat == null) {
       return new DefaultAnchor(null, HIGHLIGHT_MODE_NONE);
     }
-    Settings.SavedMessageId saved = Settings.instance().getScrollMessageId(accountId, chat.id,
+    Settings.SavedMessageId saved = Settings.instance().getScrollMessageId(tdlib.id(), chat.id,
       threadInfo != null ? threadInfo.getMessageTopicId() : null
     );
     boolean hasSavedPosition = saved != null && saved.id.getMessageId() != 0;
@@ -4014,7 +4064,8 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     if (canGoUnread(chat, threadInfo)) {
       return new DefaultAnchor(resolveUnreadAnchor(chat, threadInfo), HIGHLIGHT_MODE_UNREAD);
     }
-    if (hasSavedPosition) {
+    // With unread messages left, e.g. behind an own message sent without opening the chat, the end would skip them.
+    if (hasSavedPosition && !(threadInfo == null && chat.unreadCount == 0 && isReadElsewhereSince(tdlib, saved, chat.lastMessage))) {
       return new DefaultAnchor(saved.id, HIGHLIGHT_MODE_POSITION_RESTORE);
     }
     // A thread without unread replies is a normal history open, including zero comments.
@@ -4097,6 +4148,9 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
     if (TD.isScheduled(message) == areScheduled()) {
       final TdApi.Chat chat = tdlib.chatStrict(message.chatId);
       if (MoexMessageFilter.shouldHideInChat(tdlib, message, tdlib.isChannelChat(chat))) {
+        if (loader.noteFilteredMessage(message)) {
+          tdlib.ui().post(this::viewFilteredEnd);
+        }
         return;
       }
       if (indexOfSentMessage(message.chatId, message.id) != -1)

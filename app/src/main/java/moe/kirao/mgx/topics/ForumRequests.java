@@ -93,24 +93,55 @@ public final class ForumRequests {
     }
   }
 
-  @SuppressWarnings("unchecked")
+  /** UI thread: a new message of a topic, told by the list that shows it. An answer on its way may be older. */
+  static void onNewMessage (Tdlib tdlib, int forumTopicId, TdApi.Message message) {
+    State state = states.get(tdlib);
+    if (state == null) return;
+    for (Entry entry : state.entries.values()) if (matches(entry, message.chatId, forumTopicId)) {
+      if (entry.updates == null) entry.updates = new ForumTopicSnapshotUpdates();
+      entry.updates.record(forumTopicId, message);
+    }
+  }
+
+  /** UI thread: these messages don't come back with {@link #onNewMessage}. */
+  static void onMessagesDeleted (Tdlib tdlib, long chatId, long[] messageIds) {
+    State state = states.get(tdlib);
+    if (state == null) return;
+    for (Entry entry : state.entries.values()) {
+      if (entry.updates != null && chatId(entry.query) == chatId) entry.updates.forget(messageIds);
+    }
+  }
+
+  private static long chatId (TdApi.Function<?> query) {
+    return query instanceof TdApi.GetForumTopic ? ((TdApi.GetForumTopic) query).chatId : ((TdApi.GetForumTopics) query).chatId;
+  }
+
+  /** The owner's newer request for the same topics replaces its earlier one, whose handler isn't called any more. */
   public static <T extends TdApi.Object> void send (Tdlib tdlib, Object owner, TdApi.Function<T> query, Tdlib.ResultHandler<T> handler) {
+    send(tdlib, owner, query, false, handler);
+  }
+
+  /** As {@link #send}, but the owner's earlier requests keep waiting too: each was asked for another purpose. */
+  static <T extends TdApi.Object> void sendEach (Tdlib tdlib, Object owner, TdApi.Function<T> query, Tdlib.ResultHandler<T> handler) {
+    send(tdlib, owner, query, true, handler);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <T extends TdApi.Object> void send (Tdlib tdlib, Object owner, TdApi.Function<T> query, boolean keepEarlier, Tdlib.ResultHandler<T> handler) {
     if (!UI.inUiThread()) {
-      tdlib.ui().post(() -> send(tdlib, owner, query, handler));
+      tdlib.ui().post(() -> send(tdlib, owner, query, keepEarlier, handler));
       return;
     }
     State state = states.computeIfAbsent(tdlib, State::new);
     String key = key(query);
     Entry entry = state.entries.get(key);
     if (entry != null && entry.expired) {
-      state.rejected++;
-      handler.onResult(null, new TdApi.Error(504, "Previous topic request is still pending"));
+      reject(state, handler, new TdApi.Error(504, "Previous topic request is still pending"));
       return;
     }
     if (entry == null) {
       if (state.entries.size() - state.nativeCount >= MAX_QUEUED) {
-        state.rejected++;
-        handler.onResult(null, new TdApi.Error(503, "Topic request queue is busy"));
+        reject(state, handler, new TdApi.Error(503, "Topic request queue is busy"));
         return;
       }
       entry = new Entry(key, (TdApi.Function<TdApi.Object>) (TdApi.Function<?>) query);
@@ -122,15 +153,20 @@ public final class ForumRequests {
       state.merged++;
     }
     // A screen's newer request for the same key supersedes its previous callback.
-    entry.waiters.removeIf(waiter -> waiter.owner == owner);
+    if (!keepEarlier) entry.waiters.removeIf(waiter -> waiter.owner == owner);
     if (entry.waiters.size() >= MAX_WAITERS) {
-      state.rejected++;
-      handler.onResult(null, new TdApi.Error(503, "Topic request has too many observers"));
+      reject(state, handler, new TdApi.Error(503, "Topic request has too many observers"));
       return;
     }
     entry.waiters.add(new Waiter(owner, (Tdlib.ResultHandler<TdApi.Object>) (Tdlib.ResultHandler<?>) handler));
     pump(state);
     state.peakQueued = Math.max(state.peakQueued, state.entries.size() - state.nativeCount);
+  }
+
+  /** Not from within {@link #send}: its caller may be in the middle of a layout or of its own bookkeeping. */
+  private static <T extends TdApi.Object> void reject (State state, Tdlib.ResultHandler<T> handler, TdApi.Error error) {
+    state.rejected++;
+    state.tdlib.ui().post(() -> handler.onResult(null, error));
   }
 
   private static void pump (State state) {

@@ -2772,7 +2772,15 @@ public class ChatsController extends TelegramViewController<ChatsController.Argu
 
   @Override
   public void onHiddenUsersChanged (long revision) {
-    if (!isDestroyed()) refreshMessageFilter();
+    if (!isDestroyed()) refreshHiddenUsers();
+  }
+
+  /** Only rows that follow from the hidden users are built again: at a start the list is usually the known one. */
+  private void refreshHiddenUsers () {
+    if (adapter == null) return;
+    for (TGChat chat : adapter.getChats()) {
+      chat.refreshHiddenUsers();
+    }
   }
 
   @Override
@@ -2853,7 +2861,7 @@ public class ChatsController extends TelegramViewController<ChatsController.Argu
 
   @Override
   public void onChatBlockListChanged (long chatId, @Nullable TdApi.BlockList blockList) {
-    runOnUiThreadOptional(this::refreshMessageFilter);
+    runOnUiThreadOptional(this::refreshHiddenUsers);
   }
 
   @Override

@@ -252,6 +252,11 @@ public final class XgramForums {
     return error.code == 404 || (error.code == 400 && error.message != null && error.message.contains("TOPIC_ID_INVALID"));
   }
 
+  /** The server refuses the request itself: the same one later gets the same answer. */
+  public static boolean isPermanentError (TdApi.Error error) {
+    return error.code >= 400 && error.code < 500 && error.code != 420 && error.code != 429;
+  }
+
   /** How long to wait before asking again: the "retry after N" of a flood wait (bounded to one day), else fallbackMs. */
   public static long retryAfterMs (TdApi.Error error, long fallbackMs) {
     if (error.code == 429 && error.message != null) {
@@ -728,7 +733,8 @@ public final class XgramForums {
     // The position MessagesManager saves under the topic's own key when the topic is left.
     org.thunderdog.challegram.unsorted.Settings.SavedMessageId saved = org.thunderdog.challegram.unsorted.Settings.instance()
       .getScrollMessageId(tdlib.id(), chatId, new TdApi.MessageTopicForum(forumTopicId));
-    if (saved != null && saved.id != null && saved.id.getChatId() == chatId && saved.id.getMessageId() != 0) {
+    if (saved != null && saved.id != null && saved.id.getChatId() == chatId && saved.id.getMessageId() != 0 &&
+        !MessagesManager.isReadElsewhereSince(tdlib, saved, topic != null ? topic.lastMessage : null)) {
       return new TopicResume(MessagesManager.HIGHLIGHT_MODE_POSITION_RESTORE, saved.id);
     }
     return new TopicResume(MessagesManager.HIGHLIGHT_MODE_NONE, null);
@@ -782,7 +788,7 @@ public final class XgramForums {
   /** Arguments that switch an open forum chat to another tab in place. */
   public static MessagesController.Arguments tabArguments (Tdlib tdlib, @Nullable TdApi.ChatList chatList, TdApi.Chat chat, int tab) {
     if (tab == TAB_ALL) {
-      MessagesManager.DefaultAnchor resolved = MessagesManager.resolveDefaultAnchor(tdlib.id(), chat, null);
+      MessagesManager.DefaultAnchor resolved = MessagesManager.resolveDefaultAnchor(tdlib, chat, null);
       int mode = resolved.highlightMode;
       MessageId anchor = resolved.messageId;
       return new MessagesController.Arguments(chatList, chat, null, null, anchor, anchor != null ? mode : MessagesManager.HIGHLIGHT_MODE_NONE, null);
@@ -1020,15 +1026,34 @@ public final class XgramForums {
   public static void markAllTopicsAsRead (Tdlib tdlib, long chatId) {
     tdlib.send(new TdApi.ReadAllChatMentions(chatId), tdlib.typedOkHandler());
     tdlib.send(new TdApi.ReadAllChatReactions(chatId), tdlib.typedOkHandler());
-    // Topics are sorted by their last message, so unread ones come first.
-    tdlib.send(new TdApi.GetForumTopics(chatId, "", 0, false, false, 0, 0, 0, 100), (topics, error) -> {
+    markTopicsAsRead(tdlib, chatId, 0, 0, 0, 0);
+  }
+
+  private static final int MARK_READ_MAX_PAGES = 50;
+  private static final long MARK_READ_PAGE_GAP_MS = 1000;
+  /** Told to wait longer than this, the rest stays unread: nobody expects it to be read by itself much later. */
+  private static final long MARK_READ_MAX_WAIT_MS = 60_000;
+
+  /** One page of topics after another, up to the last one: old topics can be unread too. */
+  private static void markTopicsAsRead (Tdlib tdlib, long chatId, int offsetDate, long offsetMessageId, int offsetForumTopicId, int page) {
+    tdlib.send(new TdApi.GetForumTopics(chatId, "", 0, false, false, offsetDate, offsetMessageId, offsetForumTopicId, 100), (topics, error) -> {
       if (topics == null) {
+        long delay = XgramTopicFlood.onError(tdlib, error, 0);
+        if (error.code == 429 && delay <= MARK_READ_MAX_WAIT_MS && page + 1 < MARK_READ_MAX_PAGES) {
+          tdlib.ui().postDelayed(() -> markTopicsAsRead(tdlib, chatId, offsetDate, offsetMessageId, offsetForumTopicId, page + 1), Math.max(delay, MARK_READ_PAGE_GAP_MS));
+        }
         return;
       }
       for (TdApi.ForumTopic topic : topics.topics) {
         if (topic.lastMessage != null && topic.unreadCount > 0) {
           tdlib.send(new TdApi.ViewMessages(chatId, new long[] {topic.lastMessage.id}, new TdApi.MessageSourceForumTopicHistory(), true), tdlib.typedOkHandler());
         }
+      }
+      boolean hasNextPage = topics.topics.length > 0 &&
+        (topics.nextOffsetDate != 0 || topics.nextOffsetMessageId != 0 || topics.nextOffsetForumTopicId != 0) &&
+        (topics.nextOffsetDate != offsetDate || topics.nextOffsetMessageId != offsetMessageId || topics.nextOffsetForumTopicId != offsetForumTopicId);
+      if (hasNextPage && page + 1 < MARK_READ_MAX_PAGES) {
+        tdlib.ui().postDelayed(() -> markTopicsAsRead(tdlib, chatId, topics.nextOffsetDate, topics.nextOffsetMessageId, topics.nextOffsetForumTopicId, page + 1), MARK_READ_PAGE_GAP_MS);
       }
     });
   }

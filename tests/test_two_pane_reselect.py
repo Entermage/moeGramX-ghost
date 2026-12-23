@@ -88,7 +88,7 @@ public class ReselectHarness {
     static final int HIGHLIGHT_MODE_UNREAD=2,HIGHLIGHT_MODE_UNREAD_NEXT=4;
     static class DefaultAnchor {int highlightMode;MessageId messageId=new MessageId(-100,20);}
     static DefaultAnchor anchor=new DefaultAnchor();static boolean canUnread;
-    static DefaultAnchor resolveDefaultAnchor(int account,Chat chat,Object thread){return anchor;}
+    static DefaultAnchor resolveDefaultAnchor(Tdlib account,Chat chat,Object thread){return anchor;}
     static boolean canGoUnread(Chat chat,Object thread){return canUnread;}
     static MessageId resolveUnreadAnchor(Chat chat,Object thread){return anchor.messageId;}
     boolean returnMessage;int firstUnread=-1;TGMessage bottom;Adapter adapter=new Adapter();

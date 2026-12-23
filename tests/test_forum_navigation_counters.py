@@ -20,17 +20,20 @@ import java.util.*;
 public class NavHarness {
   static void check(boolean b,String s){if(!b)throw new AssertionError(s);}
   static class ForumRequests {static void cancel(Object t,Object o){}}
-  static class Topic {int id;Topic(int n){id=n;}}
+  static class Info {int forumTopicId;}
+  static class TdApi {static class ForumTopic {Info info=new Info();}}
+  static class Topic extends TdApi.ForumTopic {int id;Topic(int n){id=info.forumTopicId=n;}}
+  static class ForumUnreadBadges {static int deleted;static boolean isTopicDeleted(Object t,long c,int id){return id==deleted;}}
   static class ForumTopicList {
-    static ForumTopicList cached;Object tdlib;long chatId;List<Topic> topics=new ArrayList<>();List<Object> listeners=new ArrayList<>();
-    int nextOffsetDate,nextOffsetForumTopicId,localReorderVersion;long nextOffsetMessageId,lastResyncAt,lastReturnRefreshAt,loadRetryAfter;
-    boolean endReached,isLoaded,generalChecked,loadFailed,isLoading,isDestroyed;int[] pins={};int requests;
+    static ForumTopicList cached;Object tdlib;long chatId;List<TdApi.ForumTopic> topics=new ArrayList<>();boolean hadUnfinishedRefresh;List<Object> listeners=new ArrayList<>();
+    int nextOffsetDate,nextOffsetForumTopicId,localReorderVersion;long nextOffsetMessageId,lastResyncAt,lastReturnRefreshAt,loadRetryAfter,pagesNotBefore;int nextPageFailures,abandonedRefreshes;
+    static final long RESYNC_INTERVAL_MS=30000,RESTORED_RESYNC_INTERVAL_MS=5000;boolean endReached,isLoaded,generalChecked,loadFailed,isLoading,isDestroyed;int[] pins={};int requests;
     ForumTopicList(Object tdlib,long chatId){this.tdlib=tdlib;this.chatId=chatId;}
     static ForumTopicList obtain(Object t,long c){if(cached==null||cached.isDestroyed)cached=new ForumTopicList(t,c);return cached;}
     int[] pinnedTopicIds(){return pins.clone();}void replacePinnedOrder(int[] p){pins=p;}
     void addListener(Object o){listeners.add(o);}void removeListener(Object o){listeners.remove(o);if(listeners.isEmpty())isDestroyed=true;}
     boolean isLoaded(){return isLoaded;}void loadMore(){requests++;isLoading=true;}
-    RESTORE
+    RESTORE_METHOD
   }
   static class Args {Chat chat=new Chat();}static class Chat {long id=7;}
   ForumTopicList list;boolean listAttached;Object tdlib=new Object();Args args=new Args();
@@ -52,6 +55,12 @@ public class NavHarness {
     ForumTopicList wrong=new ForumTopicList(new Object(),7);wrong.restoreFrom(loaded);check(!wrong.isLoaded,"snapshot cannot cross accounts");
     wrong=new ForumTopicList(screen.tdlib,8);wrong.restoreFrom(loaded);check(!wrong.isLoaded,"snapshot cannot cross chats");
     for(int i=0;i<20;i++){screen.releaseList();screen.ensureList();check(!screen.needAsynchronousAnimation(),"repeated back retains rows");check(screen.list.requests==0,"offline returns do not reload");}
+    ForumTopicList before=screen.list;before.lastResyncAt=before.lastReturnRefreshAt=90000;before.topics.add(new Topic(10));ForumUnreadBadges.deleted=10;
+    screen.releaseList();screen.ensureList();
+    check(screen.list.lastResyncAt==65000&&screen.list.lastReturnRefreshAt==90000,"what was just fetched isn't fetched again");
+    check(screen.list.topics.size()==1,"a topic deleted while the list was covered doesn't come back");
+    screen.list.hadUnfinishedRefresh=true;screen.releaseList();screen.ensureList();
+    check(screen.list.lastResyncAt==0&&screen.list.lastReturnRefreshAt==0,"what the closed list was still fetching is asked for again");
     System.out.println("return lifecycle checks passed");
   }
 }
@@ -107,19 +116,29 @@ import java.util.*;
 public class ScheduleHarness {
  static class Handler {long now,at;Runnable job;int posts;void postDelayed(Runnable r,long delay){job=r;at=now+delay;posts++;}void removeCallbacks(Runnable r){if(job==r)job=null;}void advance(long ms){now+=ms;if(job!=null&&at<=now){Runnable r=job;job=null;r.run();}}}
  static class Tdlib {Handler h=new Handler();Handler ui(){return h;}}
- Tdlib tdlib=new Tdlib();boolean xgramTopicLoading,xgramTopicRefreshAgain,xgramTopicRefreshScheduled;boolean focused=true,destroyed;int sent;
+ static class android {static class os {static class SystemClock {static long uptimeMillis(){return H.now;}}}}
+ static Handler H;static final long XGRAM_TOPIC_REFRESH_MS=1500,XGRAM_TOPIC_RECHECK_MS=20000;long xgramTopicRefreshAt;
+ Tdlib tdlib=new Tdlib();{H=tdlib.h;}boolean xgramTopicLoading,xgramTopicRefreshScheduled;long xgramTopicRefreshAgainDelay=-1;boolean focused=true,destroyed;int sent;
  boolean isDestroyed(){return destroyed;}boolean isFocused(){return focused;}boolean xgramInForumTopic(){return true;}
  Runnable xgramTopicRefresh=()->{xgramTopicRefreshScheduled=false;sent++;};
  SCHEDULE
  static void check(boolean b,String s){if(!b)throw new AssertionError(s);}
- public static void main(String[] args){ScheduleHarness h=new ScheduleHarness();for(int i=0;i<15;i++){h.xgramScheduleTopicRefresh();h.tdlib.h.advance(100);}check(h.sent==1,"continuous messages cannot starve refresh");check(h.tdlib.h.posts==1,"burst produces one deadline");h.xgramTopicLoading=true;for(int i=0;i<100;i++)h.xgramScheduleTopicRefresh();check(h.xgramTopicRefreshAgain&&h.tdlib.h.posts==1,"active request retains only one follow-up");h.xgramTopicLoading=false;h.focused=false;h.xgramScheduleTopicRefresh();check(h.tdlib.h.posts==1,"offscreen schedules no work");System.out.println("refresh deadline checks passed");}
+ static void whileLoading(){ScheduleHarness h=null;
+  h=new ScheduleHarness();h.xgramTopicLoading=true;h.xgramScheduleTopicRefresh(XGRAM_TOPIC_RECHECK_MS);check(h.xgramTopicRefreshAgainDelay==XGRAM_TOPIC_RECHECK_MS,"a counted message while loading waits as long as any");
+  h.xgramScheduleTopicRefresh();h.xgramScheduleTopicRefresh(XGRAM_TOPIC_RECHECK_MS);check(h.xgramTopicRefreshAgainDelay==XGRAM_TOPIC_REFRESH_MS,"an urgent change while loading isn't put off");
+ }
+ public static void main(String[] args){whileLoading();ScheduleHarness h=new ScheduleHarness();for(int i=0;i<15;i++){h.xgramScheduleTopicRefresh();h.tdlib.h.advance(100);}check(h.sent==1,"continuous messages cannot starve refresh");check(h.tdlib.h.posts==1,"burst produces one deadline");h.xgramTopicLoading=true;for(int i=0;i<100;i++)h.xgramScheduleTopicRefresh();check(h.xgramTopicRefreshAgainDelay==XGRAM_TOPIC_REFRESH_MS&&h.tdlib.h.posts==1,"active request retains only one follow-up");h.xgramTopicLoading=false;h.focused=false;h.xgramScheduleTopicRefresh();check(h.tdlib.h.posts==1,"offscreen schedules no work");
+  h=new ScheduleHarness();h.xgramScheduleTopicRefresh(XGRAM_TOPIC_RECHECK_MS);h.tdlib.h.advance(10000);h.xgramScheduleTopicRefresh(XGRAM_TOPIC_RECHECK_MS);h.tdlib.h.advance(9999);
+  check(h.sent==0,"messages counted locally wait for the comparison");h.tdlib.h.advance(1);check(h.sent==1,"the comparison keeps its first deadline");
+  h.xgramScheduleTopicRefresh(XGRAM_TOPIC_RECHECK_MS);h.xgramScheduleTopicRefresh();h.tdlib.h.advance(1500);check(h.sent==2,"an urgent change comes before the comparison");
+  h.tdlib.h.advance(30000);check(h.sent==2,"and replaces it");System.out.println("refresh deadline checks passed");}
 }
 """
 
 class ForumNavigationCounterTest(unittest.TestCase):
     def nav(self,negative=False):
         c=(P/'moe/kirao/mgx/topics/ForumTopicsController.java').read_text();l=(P/'moe/kirao/mgx/topics/ForumTopicList.java').read_text()
-        s=NAV.replace('RESTORE',method(l,'public void restoreFrom (')).replace('ENSURE',method(c,'private ForumTopicList ensureList (')).replace('RELEASE',method(c,'private void releaseList (')).replace('NEED',method(c,'public boolean needAsynchronousAnimation ('))
+        s=NAV.replace('RESTORE_METHOD',method(l,'public void restoreFrom (')).replace('ENSURE',method(c,'private ForumTopicList ensureList (')).replace('RELEASE',method(c,'private void releaseList (')).replace('NEED',method(c,'public boolean needAsynchronousAnimation ('))
         if negative:s=s.replace('list.restoreFrom(previous);','')
         return run_java({'NavHarness.java':s},'NavHarness')
     def counts(self,negative=False):
@@ -129,8 +148,11 @@ class ForumNavigationCounterTest(unittest.TestCase):
         manager=method((P/'org/thunderdog/challegram/component/chat/MessagesManager.java').read_text(),'public int forumUnreadAfterRead (')
         return run_java({'org/drinkless/tdlib/TdApi.java':API,'moe/kirao/mgx/topics/ForumTopicCounters.java':helper,'moe/kirao/mgx/topics/XgramForums.java':'package moe.kirao.mgx.topics;import org.drinkless.tdlib.TdApi;public class XgramForums {static final int GENERAL_TOPIC_ID=1;'+scope+'}','CountHarness.java':COUNT.replace('COUNT',manager)},'CountHarness')
     def schedule(self,negative=False):
-        method_code=method((P/'org/thunderdog/challegram/ui/MessagesController.java').read_text(),'private void xgramScheduleTopicRefresh (')
-        if negative:method_code=method_code.replace('if (xgramTopicRefreshScheduled) return;','tdlib.ui().removeCallbacks(xgramTopicRefresh);')
+        controller=(P/'org/thunderdog/challegram/ui/MessagesController.java').read_text()
+        method_code=method(controller,'private void xgramRefreshTopicAgain (')+method(controller,'private void xgramScheduleTopicRefresh ()')+method(controller,'private void xgramScheduleTopicRefresh (long delay)')
+        if negative:
+            self.assertEqual(method_code.count('if (xgramTopicRefreshAt <= at) return;'),1)
+            method_code=method_code.replace('if (xgramTopicRefreshAt <= at) return;','')
         return run_java({'ScheduleHarness.java':SCHEDULE.replace('SCHEDULE',method_code)},'ScheduleHarness')
     def test_return_preserves_rows_without_network(self):
         result=self.nav();self.assertEqual(result.returncode,0,result.stderr)

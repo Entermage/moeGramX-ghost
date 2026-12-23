@@ -7275,7 +7275,8 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     client.send(new TdApi.SetOption("x_moex_ghost_actions",
       new TdApi.OptionValueBoolean(enabled && MoexConfig.ghostActions)), resultHandler);
     client.send(new TdApi.SetOption("online",
-      new TdApi.OptionValueBoolean(enabled && MoexConfig.ghostOnline ? false : isOnline)), resultHandler);
+      // TDLib hides the status itself; it still has to know whether the app is in use, e.g. to keep updates coming.
+      new TdApi.OptionValueBoolean(isOnline)), resultHandler);
   }
 
   public void applyGhostModeOptions () {
@@ -8486,6 +8487,9 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         return;
     }
 
+    if (isUpdate) {
+      MoexShadowUnreadManager.onNewMessage(this, update.message);
+    }
     listeners.updateNewMessage(update);
 
     if (!MoexMessageFilter.isShadowBanned(this, update.message)) {
@@ -8667,6 +8671,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
     Arrays.sort(update.messageIds);
 
+    MoexShadowUnreadManager.onMessagesDeleted(this, update.chatId, update.messageIds);
     listeners.updateMessagesDeleted(update);
 
     context.global().notifyUpdateMessagesDeleted(this, update);
@@ -9321,6 +9326,9 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       chat.unreadCount = update.unreadCount;
       chatLists = chatListsImpl(chat.positions);
     }
+    if (previousUnreadCount == 0 && update.unreadCount > 0) {
+      MoexShadowUnreadManager.onFirstUnreadMessage(this, chat, previousLastReadInboxMessageId);
+    }
     listeners.updateChatReadInbox(update, availabilityChanged, chat, chatLists);
     if (update.unreadCount > 0 &&
         (update.unreadCount != previousUnreadCount ||
@@ -9846,8 +9854,9 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
   @TdlibThread
   private void updateNotificationSettings (TdApi.UpdateScopeNotificationSettings update) {
-    listeners.updateNotificationSettings(update);
+    // moe: stored first, as for a chat: listeners ask whether a chat is muted on the UI thread right away
     notificationManager.onUpdateNotificationSettings(update);
+    listeners.updateNotificationSettings(update);
   }
 
   @TdlibThread

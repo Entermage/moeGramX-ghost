@@ -3,6 +3,7 @@ from pathlib import Path
 import unittest
 from test_forum_scope import method
 from test_forum_navigation_counters import run_java
+from test_chat_navigation import block
 
 P = Path(__file__).resolve().parents[1] / 'app/src/main/java'
 
@@ -66,14 +67,14 @@ public class HeaderHarness {
   Object messageThread;TdApi.MessageTopic messageTopicId;int previewMode;String xgramTopicTitle;
   ChatHeaderView headerCell=new ChatHeaderView();Icon xgramTopicIcon;Manager manager=new Manager();
   TdApi.ForumTopic xgramForumTopic;long xgramTopicCounterRevision,xgramTopicBindingGeneration;
-  boolean xgramTopicClosedForMe,xgramTopicLoading,xgramTopicRefreshAgain;
+  boolean xgramTopicClosedForMe,xgramTopicLoading,xgramTopicUpdateMissed;long xgramTopicRefreshAgainDelay=-1;
   boolean xgramInForumTopic(){return messageThread==null&&messageTopicId instanceof TdApi.MessageTopicForum;}
   int xgramCurrentTab(){return xgramInForumTopic()?((TdApi.MessageTopicForum)messageTopicId).forumTopicId:0;}
   Icon xgramTopicIcon(){if(xgramTopicIcon==null)xgramTopicIcon=new Icon();return xgramTopicIcon;}
   void xgramCancelTopicRefresh(){xgramTopicBindingGeneration++;xgramTopicLoading=false;}
   void updateBottomBar(boolean b){}void xgramUpdateTabs(){}void xgramApplyTopicCounters(boolean b){}
   boolean isFocused(){return true;}void runOnUiThreadOptional(Runnable r){r.run();}
-  void xgramApplyTopicReadOutbox(){}void xgramApplyTopicDraft(Object d){}void xgramScheduleTopicRefresh(){}
+  void xgramApplyTopicReadOutbox(){}void xgramApplyTopicDraft(Object d){}static final long XGRAM_TOPIC_RECHECK_MS=20000,XGRAM_TOPIC_REFRESH_MS=1500;void xgramRefreshTopicAgain(long delay){xgramTopicRefreshAgainDelay=delay;}void xgramScheduleTopicRefresh(){}void xgramScheduleTopicRefresh(long delay){}
   CONTROLLER_BIND
   SET_INFO
   LOAD
@@ -135,6 +136,11 @@ class ForumHeaderTests(unittest.TestCase):
         code=HARNESS
         for k,v in pieces.items():code=code.replace('\n  '+k+'\n','\n'+v.replace('moe.kirao.mgx.topics.','')+'\n')
         return run_java({'HeaderHarness.java':code},'HeaderHarness')
+
+    def test_tabs_are_bound_after_the_chat_is_focused(self):
+        # Tabs released while the chat was covered are bound again only in a focused chat.
+        body = block(P / "org/thunderdog/challegram/ui/MessagesController.java", "public void onFocus ()")
+        self.assertLess(body.index("super.onFocus();"), body.index("xgramUpdateTabs();"))
 
     def test_handoff_errors_refresh_and_isolation(self):
         r=self.run_header();self.assertEqual(r.returncode,0,r.stderr)

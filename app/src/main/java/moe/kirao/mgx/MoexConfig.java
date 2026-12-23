@@ -77,6 +77,7 @@ public class MoexConfig {
   public static final String KEY_FILTER_CASE_INSENSITIVE = "filter_case_insensitive";
   public static final String KEY_FILTER_PATTERNS = "filter_patterns";
   private static final String KEY_SHADOW_BANNED_USERS_PREFIX = "shadow_banned_users_";
+  private static final String KEY_MAIN_BLOCKED_USERS_PREFIX = "main_blocked_users_";
 
   public static final String KEY_ROUND_VIDEOS = "round_videos";
   public static final String KEY_DISABLE_PROXY_ON_VPN = "disable_proxy_on_vpn";
@@ -426,8 +427,23 @@ public class MoexConfig {
     notifyClientListeners(key, newUserIds, oldUserIds);
   }
 
+  /** Telegram's block list as the server gave it last, or null if it isn't known for this login. */
+  public @Nullable long[] getMainBlockedUsers (int accountId, long myUserId) {
+    long[] saved = getLongArray(KEY_MAIN_BLOCKED_USERS_PREFIX + accountId);
+    return saved != null && saved.length > 0 && saved[0] == myUserId ? Arrays.copyOfRange(saved, 1, saved.length) : null;
+  }
+
+  public void setMainBlockedUsers (int accountId, long myUserId, long[] userIds) {
+    long[] value = new long[userIds.length + 1];
+    value[0] = myUserId;
+    System.arraycopy(userIds, 0, value, 1, userIds.length);
+    String key = KEY_MAIN_BLOCKED_USERS_PREFIX + accountId;
+    if (!Arrays.equals(value, getLongArray(key))) putLongArray(key, value);
+  }
+
   /** Only for a real logout or data reset: the local slot's next login may be a different user. */
   public synchronized void clearAccountData (int accountId) {
+    remove(KEY_MAIN_BLOCKED_USERS_PREFIX + accountId);
     String key = shadowBannedUsersKey(accountId);
     long[] oldUserIds = getLongArray(key);
     if (oldUserIds == null) return;

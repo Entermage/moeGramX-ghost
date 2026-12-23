@@ -161,7 +161,8 @@ class NotificationManager {
   int notification_cloud_delay_ms_ = 30000;
   int notification_default_delay_ms_ = 1500;
   int online_cloud_timeout_ms_ = 300000;
-  bool is_destroyed_ = false, disabled = false;
+  bool is_destroyed_ = false, disabled = false, running_get_difference_ = false;
+  std::map<int, int> running_get_chat_difference_;
   Td client;
   Td *td_ = &client;
   std::map<Id, NotificationGroup> groups_;
@@ -315,6 +316,28 @@ int main() {
     expect(m.flush_pending_notifications_timeout_.times.at(1) < 100000.002,
            "initial push must still be immediate");
     expect(m.synchronous_flushes == 0, "initial push was misclassified as a replacement");
+  }
+  for (bool whole : {true, false}) {
+    // A synchronization sends all updates of a group merged at its end: nothing may be sent in between.
+    NotificationManager m;
+    m.seed(10, 100, true);
+    if (whole) m.running_get_difference_ = true; else m.running_get_chat_difference_[1] = 1;
+    m.receive(20, 100, true);
+    expect(m.client.delivered.empty(), "an update was sent during a synchronization");
+    expect(m.groups_.at(Id(1)).pending_notifications.empty(), "the replacement must not wait for the cloud delay");
+    m.running_get_difference_ = false;
+    m.running_get_chat_difference_.clear();
+    m.force_flush_pending_updates(1, "synchronized");
+    auto *u = dynamic_cast<td_api::updateNotificationGroup *>(m.client.delivered.at(0).get());
+    expect(m.client.delivered.size() == 1 && u && u->total_count_ == 1 && u->added_notifications_.size() == 1 &&
+           u->removed_notification_ids_ == vector<int>{10}, "both halves must be sent together after it");
+  }
+  {
+    NotificationManager m;
+    m.seed(10, 100, true);
+    m.running_get_chat_difference_[2] = 1;
+    m.receive(20, 100, true);
+    expect(m.client.delivered.size() == 1, "another chat's synchronization must not hold the replacement");
   }
   std::cout << "Notification handoff: " << checks << " production-method checks passed\n";
 }

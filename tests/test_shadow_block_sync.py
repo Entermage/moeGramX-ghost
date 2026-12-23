@@ -124,7 +124,8 @@ class ShadowBlockSyncTest(unittest.TestCase):
         run_case(r"""
     Tdlib t=ready();MoexConfig.instance().set(t.id(),77);t.ui().flush();int sends=t.sends;
     refreshHiddenUsers(t,false);t.ui().flush();check(t.sends==sends,"recent initial snapshot suppresses automatic refresh");
-    t.ui().advance(60000);refreshHiddenUsers(t,false);refreshHiddenUsers(t,false);t.ui().flush();
+    t.ui().advance(HIDDEN_USERS_REFRESH_INTERVAL_MS-1);refreshHiddenUsers(t,false);t.ui().flush();check(t.sends==sends,"no refresh before the interval ends");
+    t.ui().advance(1);refreshHiddenUsers(t,false);refreshHiddenUsers(t,false);t.ui().flush();
     check(t.sends==sends+1&&areHiddenUsersReady(t)&&isMainBlocked(t,42),"refresh coalesces and retains known filter while loading");
     onBlockListChanged(t,42,false);onBlockListChanged(t,88,true);
     t.answer(42,55);t.ui().flush();

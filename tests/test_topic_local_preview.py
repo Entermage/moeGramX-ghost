@@ -201,10 +201,12 @@ public class Harness {
   final Object lock = new Object();
   boolean historyPreviewShown, historyPreviewAttempted, historyPreviewToEnd, unreadNavigationPending, resolvedUnreadTarget,
     unreadNavigationStopped, unreadAnchorUnavailable, resumeUnreadOnFocus, foundUnreadAtLeastOnce,
-    loadingSupportsFilteredContinuation, loadingLocal, loadingAllowMoreTop, loadingAllowMoreBottom, canLoadTop, canLoadBottom, isLoading;
+    loadingSupportsFilteredContinuation, loadingLocal, loadingAllowMoreTop, loadingAllowMoreBottom, canLoadTop, canLoadBottom, isLoading; Object pausedUnreadSearch, resumeTarget;
   MoexShadowUnreadManager.HiddenUsersCallback hiddenUsersCallback; Runnable retryHiddenUsersLoad;
   Object visibleUnreadAnchor, scrollMessageId, lastFromMessageId, mergeChunk, lastHandler;
   final TreeMap<Long, Object> unreadAnchorMessages = new TreeMap<>();
+  final java.util.concurrent.atomic.AtomicLong filteredEndMessageId = new java.util.concurrent.atomic.AtomicLong();
+  void resetFilteredContinuation () { }
   int scrollHighlightMode, knownTotalMessageCount, filteredPageContinuationCount, mergeMode, retryCancels;
   Cancellable sponsoredResultHandler;
   void restoreRetainedHistory() {}

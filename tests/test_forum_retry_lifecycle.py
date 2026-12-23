@@ -21,10 +21,13 @@ public class RetryHarness {
   static class Listeners {
     void unsubscribeFromChatUpdates(long chat,Object owner){}
     void unsubscribeFromMessageUpdates(long chat,Object owner){}
+    void unsubscribeFromSettingsUpdates(Object owner){}
+    void unsubscribeFromSettingsUpdates(long chat,Object owner){}
   }
   static class Tdlib {Handler h=new Handler();Handler ui(){return h;}Listeners listeners(){return new Listeners();}}
   static class ForumRequests {static void cancel(Tdlib t,Object owner){}}
-  Tdlib tdlib;boolean isDestroyed;long chatId;Object retryToken=new Object();Runnable refreshTask=()->{};
+  int refreshesRunning,resyncsRunning;long readRefreshSince;boolean resyncScheduledForce,hadUnfinishedRefresh;List<Object> singleFetches=new ArrayList<>(),retriedOnce=new ArrayList<>();
+  Tdlib tdlib;boolean isDestroyed;long chatId;Object retryToken=new Object();Runnable refreshTask=()->{},readRefreshTask=()->{};
   List<Object> pendingRefresh=new ArrayList<>(),updatesWhileLoading=new ArrayList<>(),infosWhileLoading=new ArrayList<>(),fetchedWhileLoading=new ArrayList<>(),listeners=new ArrayList<>();
   RetryHarness(Tdlib t){tdlib=t;}
   METHODS
@@ -36,7 +39,8 @@ public class RetryHarness {
       RetryHarness closed=new RetryHarness(t);
       closed.postRetry(()->{throw new AssertionError("closed list ran");},86400000);
       closed.postRetry(()->{throw new AssertionError("closed list ran");},5000);
-      closed.performDestroy();closed.performDestroy();
+      closed.resyncsRunning=i%2;closed.performDestroy();closed.performDestroy();
+      check(closed.hadUnfinishedRefresh==(i%2==1),"a released list knows whether its refreshes were in");
       closed.postRetry(()->{throw new AssertionError("late callback scheduled");},1000);
       check(t.h.jobs.size()==1,"closed list retained retry timer");
     }

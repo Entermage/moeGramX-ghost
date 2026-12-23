@@ -39,7 +39,7 @@ public class HistoryTailHarness {
     START
     READ
   }
-  static class Loader {
+  static class Loader {boolean postponeEnd(){return false;}
     static final int CHUNK_SIZE_SMALL=20,MODE_INITIAL=0,MODE_REPEAT_INITIAL=3;
     MessagesManager manager;Loader(MessagesManager m){manager=m;}
     final Object lock=new Object();boolean retainingHistory,retainedCanLoadTop,retainedCanLoadBottom;

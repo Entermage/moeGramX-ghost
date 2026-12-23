@@ -58,6 +58,25 @@ public final class VisibleUnreadAnchorTest {
     check(page(repeated, 1000, new long[] {199, 150}) == VisibleUnreadAnchor.Result.STOP, "cursor regression stops");
     check(repeated.cursor() == 200, "cursor never goes backwards");
 
+    VisibleUnreadAnchor uneven = new VisibleUnreadAnchor(100);
+    for (int step = 1; step <= 4; step++) {
+      uneven.setNothingShown(true, false);
+      check(page(uneven, 1000, new long[] {100 + step * 50L}) == VisibleUnreadAnchor.Result.CONTINUE, "advance " + step);
+      check(page(uneven, 1000, new long[] {100 + step * 50L}) == VisibleUnreadAnchor.Result.CONTINUE, "each place may be asked for twice, " + step);
+    }
+    check(page(uneven, 1000, new long[0]) == VisibleUnreadAnchor.Result.STOP, "but not three times");
+    VisibleUnreadAnchor slow = new VisibleUnreadAnchor(100);
+    int asked = 0;
+    slow.setNothingShown(true, false);
+    while (page(slow, 100000, new long[] {101 + asked / 2}) == VisibleUnreadAnchor.Result.CONTINUE) asked++;
+    check(asked + 1 == VisibleUnreadAnchor.MAX_PAGES_EMPTY, "the page limit ends it, " + asked);
+    VisibleUnreadAnchor failing = new VisibleUnreadAnchor(100);
+    check(failing.onPageFailed() == 1 && failing.onPageFailed() == 2, "failures in a row");
+    check(failing.showsError() && !failing.showsError(), "one error for them");
+    page(failing, 1000, new long[] {150});
+    check(failing.showsError(), "a later error is a new one");
+    check(failing.onPageFailed() == 1, "a page that comes ends the row");
+
     VisibleUnreadAnchor end = new VisibleUnreadAnchor(100);
     check(page(end, 200, new long[] {200, 150, 100}) == VisibleUnreadAnchor.Result.STOP, "hidden known tail ends search");
     check(new VisibleUnreadAnchor(100).acceptPage(new long[0], new boolean[0], 500) == VisibleUnreadAnchor.Result.STOP,

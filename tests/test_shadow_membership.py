@@ -7,6 +7,7 @@ from test_preview_filter import run_java
 ROOT = Path(__file__).resolve().parents[1]
 JAVA = ROOT / "app/src/main/java"
 SHADOW = JAVA / "moe/kirao/mgx/MoexShadowUnreadManager.java"
+LEDGER = JAVA / "moe/kirao/mgx/MoexHiddenUnreadLedger.java"
 LOADER = JAVA / "org/thunderdog/challegram/component/chat/MessagesLoader.java"
 
 
@@ -21,7 +22,10 @@ def membership_sources():
         "private static void notifyHiddenUsersChanged (", "public static void invalidateAccount (",
         "private static boolean syncManualUsers (", "private static void rebuildHiddenUsers (",
         "private static void clearUnreadRequests (", "public static void invalidate (@NonNull Tdlib",
-        "public static void onBlockListChanged (", "private static AccountState accountState (",
+        "public static void onBlockListChanged (", "private static void onBlockListChanged (", "private static AccountState accountState (",
+        "private static void restoreHiddenUsers (", "private static void saveHiddenUsers (", "private static void startWaitingRequests (",
+        "private static int deriveHiddenUnreadCountLocked (", "private static MoexHiddenUnreadLedger ledgerLocked (",
+        "private static List<Callback> completeDerivedLocked (",
         "private static void invalidate (AccountState", "private static boolean hasHiddenUsersDemand (",
         "private static void scheduleHiddenUsersLoad (", "private static void resumeAccountWork (",
         "private static boolean isHiddenUsersCurrent (", "private static void loadHiddenUsers (",
@@ -31,6 +35,7 @@ def membership_sources():
         "private static void applyScanErrorCooldown (", "private static boolean isTransientScanError (",
         "private static boolean isCurrent (AccountState accountState, long generation)",
         "private static final class AccountState", "private static final class ChatRequest",
+        "private static final class IncompleteScan", "private static long hiddenUsersRefreshInterval (",
     ))
     source = r"""
 package moe.kirao.mgx;
@@ -42,7 +47,8 @@ import java.util.*;
 import java.util.regex.*;
 public final class MoexShadowUnreadManager {
   private static final int PAGE_SIZE=100, MAX_BLOCKED_USERS_PAGES=40;
-  private static final long HIDDEN_USERS_REFRESH_INTERVAL_MS=60000;
+  private static final long HIDDEN_USERS_REFRESH_INTERVAL_MS=60000, LONG_HIDDEN_USERS_REFRESH_INTERVAL_MS=10*60000, SCAN_INCOMPLETE_BACKOFF_MS=60000;
+  public static final int UNKNOWN_HIDDEN_UNREAD_COUNT=-1;
   private static final long SCAN_FAILURE_COOLDOWN_MS=15000, SCAN_REQUEST_TIMEOUT_MS=30000, SCAN_PAGE_GAP_MS=250;
   private static final Pattern RETRY_AFTER_PATTERN=Pattern.compile("retry after (\\d+)");
   private static final Object STATES_LOCK=new Object();
@@ -57,6 +63,7 @@ __HARNESS__
 """.replace("__METHODS__", methods)
     return {
         "moe/kirao/mgx/MoexShadowUnreadManager.java": source,
+        "moe/kirao/mgx/MoexHiddenUnreadLedger.java": LEDGER.read_text(),
         "moe/kirao/mgx/MoexMessageFilter.java": (JAVA / "moe/kirao/mgx/MoexMessageFilter.java").read_text(),
         "androidx/annotation/NonNull.java": "package androidx.annotation; public @interface NonNull {}",
         "android/os/SystemClock.java": "package android.os; public class SystemClock { public static long now; public static long uptimeMillis(){return now;} }",
@@ -93,6 +100,9 @@ public class MoexConfig {
   public static MoexConfig instance(){return INSTANCE;}
   public final Map<Integer,long[]> manual=new HashMap<>();
   public Runnable afterSnapshot;
+  public final Map<String,long[]> blocked=new HashMap<>(); public int blockedWrites;
+  public long[] getMainBlockedUsers(int a,long me){long[] ids=blocked.get(a+"/"+me);return ids!=null?ids.clone():null;}
+  public void setMainBlockedUsers(int a,long me,long[] ids){blockedWrites++;blocked.put(a+"/"+me,ids.clone());}
   public long[] getShadowBannedUsers(int a){long[] ids=manual.getOrDefault(a,new long[0]).clone();Runnable r=afterSnapshot;afterSnapshot=null;if(r!=null)r.run();return ids;}
   public boolean isShadowBanned(int a,long u){for(long id:manual.getOrDefault(a,new long[0]))if(id==u)return true;return false;}
   public void set(int a,long... ids){manual.put(a,ids);MoexShadowUnreadManager.invalidateAccount(a);}
@@ -110,6 +120,8 @@ public class Tdlib {
   public final int account; public final Dispatcher dispatcher=new Dispatcher();
   public int sends; public Set<Long> cachedBlocked=new HashSet<>(); public Queue<Request> pending=new ArrayDeque<>();
   public Tdlib(int a){account=a;}
+  /** 0: not known yet, so nothing is saved or restored. */
+  public long myUserId; public long myUserId(boolean allowCached){return myUserId;}
   public int id(){return account;} public boolean isSelfUserId(long u){return u==999;}
   public boolean chatFullyBlocked(long c){return cachedBlocked.contains(c);}
   public Dispatcher ui(){return dispatcher;}
@@ -204,12 +216,48 @@ class ShadowMembershipTest(unittest.TestCase):
         run_java(sources,"moe.kirao.mgx.MoexShadowUnreadManager")
 
 
+    def test_saved_list_filters_before_the_server_answers(self):
+        sources=membership_sources()
+        key="moe/kirao/mgx/MoexShadowUnreadManager.java"
+        sources[key]=sources[key].replace("__HARNESS__",r"""
+  static int checks;
+  static void check(boolean v,String why){checks++;if(!v)throw new AssertionError(why);}
+  public static void main(String[] args){
+    MoexConfig config=MoexConfig.instance();int[] ready={0},changes={0};
+    Tdlib a=new Tdlib(7);a.myUserId=500;ensureHiddenUsers(a,r->ready[0]+=r?1:0);a.ui().flush();a.answer(42,43);a.ui().flush();
+    check(Arrays.equals(config.getMainBlockedUsers(7,500),new long[]{42,43}),"the complete list is saved");
+    Tdlib b=new Tdlib(7);b.myUserId=500;addHiddenUsersListener(b,r->changes[0]++);
+    ensureHiddenUsers(b,r->ready[0]+=r?1:0);b.ui().flush();
+    check(ready[0]==2&&isMainBlocked(b,42)&&b.pending.size()==1,"the next start filters at once and still asks the server");
+    onBlockListChanged(b,44,true);
+    b.answer(43);b.ui().flush();
+    check(!isMainBlocked(b,42)&&isMainBlocked(b,43)&&isMainBlocked(b,44),"the server's list replaces the saved one, newer changes stay");
+    check(Arrays.equals(config.getMainBlockedUsers(7,500),new long[]{43,44}),"and is saved");
+    int seen=changes[0],writes=config.blockedWrites;onBlockListChanged(b,44,true);b.ui().flush();
+    check(changes[0]==seen&&config.blockedWrites==writes,"a repeated change does nothing");
+    onBlockListChanged(b,44,false);check(Arrays.equals(config.getMainBlockedUsers(7,500),new long[]{43}),"a change is saved too");
+    Tdlib offline=new Tdlib(7);offline.myUserId=500;ensureHiddenUsers(offline,r->ready[0]+=r?1:0);offline.ui().flush();offline.fail(500);offline.ui().advance(120000);
+    check(isMainBlocked(offline,43)&&areHiddenUsersReady(offline),"without a connection the saved list stays in use");
+    Tdlib other=new Tdlib(7);other.myUserId=501;ensureHiddenUsers(other,r->{});other.ui().flush();
+    check(!areHiddenUsersReady(other)&&!isMainBlocked(other,43),"another user in the slot never gets it");
+    Tdlib unknown=new Tdlib(7);ensureHiddenUsers(unknown,r->{});unknown.ui().flush();
+    check(!areHiddenUsersReady(unknown),"nor a login whose user isn't known yet");
+    unknown.myUserId=500;ensureHiddenUsers(unknown,r->{});unknown.ui().flush();check(isMainBlocked(unknown,43),"once it is known, the list is used");
+    Tdlib early=new Tdlib(8);early.cachedBlocked.add(60L);long revision=hiddenUsersRevision(early);
+    onBlockListChanged(early,60,true);check(hiddenUsersRevision(early)==revision,"an update that says what the filter knows already changes nothing");
+    onBlockListChanged(early,60,false);check(hiddenUsersRevision(early)>revision,"an unblock before the list is there does");
+    System.out.println("Saved block list: "+checks+" production checks passed");
+  }
+""")
+        run_java(sources,"moe.kirao.mgx.MoexShadowUnreadManager")
+
     def test_production_history_gate_and_refresh(self):
         sources=membership_sources()
         key="moe/kirao/mgx/MoexShadowUnreadManager.java"
         sources[key]=sources[key].replace("__HARNESS__", "")
         methods="\n".join(block(LOADER,n) for n in (
             "public boolean isWaitingForHiddenUsers (", "public void retryHiddenUsersOnFocus (",
+            "public boolean resumeHiddenUsersLoad (",
             "private boolean awaitHiddenUsers (",
         ))
         manager=JAVA / "org/thunderdog/challegram/component/chat/MessagesManager.java"
@@ -224,13 +272,13 @@ public class HistoryGateHarness {
   static class R {static class string {static final int Error=1;} }
   static class Toast {static final int LENGTH_SHORT=0;}
   static class UI {static int errors;static void showToast(int r,int t){errors++;}}
-  static class Manager {int failures;Manager controller(){return this;}void setHistoryLoadingError(){}void onNetworkRequestSent(){failures++;}}
+  static class Manager {int failures,rows;Manager getAdapter(){return this;}int getMessageCount(){return rows;}Manager controller(){return this;}void setHistoryLoadingError(){}void onNetworkRequestSent(){failures++;}}
   static class Gate {
     boolean supportsHistoryPreview(){return true;}
     final Tdlib tdlib;final Manager manager=new Manager();
     long contextId; boolean isLoading; int loads;
     MoexShadowUnreadManager.HiddenUsersCallback hiddenUsersCallback;
-    Runnable retryHiddenUsersLoad;
+    Runnable retryHiddenUsersLoad;Object pausedUnreadSearch;boolean resumeUnreadOnFocus;int unreadLoads;void resumeUnreadNavigation(){resumeUnreadOnFocus=false;retryHiddenUsersLoad=null;unreadLoads++;}
     Gate(Tdlib t){tdlib=t;}
     void load(MessageId id,int offset,int limit,int mode,boolean local,boolean top,boolean bottom){
       if(isLoading)return;
@@ -245,6 +293,7 @@ public class HistoryGateHarness {
   static class Layout {int findFirstVisibleItemPosition(){return 0;}}
   static class Reload {
     long chat=-100;boolean waiting;int loads;MessageId anchor;
+    boolean unfinished,restarts;boolean resumeHiddenUsersLoad(){return unfinished;}boolean restartInitialLoad(){return restarts;}
     long getChatId(){return chat;}boolean isWaitingForHiddenUsers(){return waiting;}
     void loadFromMessage(MessageId id,int m,boolean force){if(force)throw new AssertionError("cleared ordinary messages");anchor=id;loads++;}
     void loadFromStart(MessageId id){anchor=id;loads++;}
@@ -274,6 +323,16 @@ public class HistoryGateHarness {
     refresh.refreshMessageFilter();
     check(refresh.adapter.items.size()==1&&refresh.adapter.items.get(0)==ordinary&&refresh.loader.anchor.id==1,"refresh immediately removes hidden item and preserves ordinary page and anchor");
     refresh.loader.waiting=true;refresh.refreshMessageFilter();check(refresh.loader.loads==1,"readiness listener does not restart an already-waiting history");
+    refresh.loader.waiting=false;refresh.loader.unfinished=true;refresh.refreshMessageFilter();check(refresh.loader.loads==1,"a history that gave up waiting goes on by itself");
+    refresh.loader.unfinished=false;refresh.loader.restarts=true;refresh.adapter.items.add(new TGMessage(3,42));refresh.refreshMessageFilter();check(refresh.loader.loads==1&&refresh.adapter.items.size()==1,"a first page on its way is asked for again with its own target");
+    Tdlib d=new Tdlib(33);Gate late=new Gate(d);late.load(id,0,20,0,true,true,true);d.ui().flush();d.fail(400);d.ui().flush();
+    check(late.loads==0&&!late.resumeHiddenUsersLoad(),"nothing to resume without the list");
+    d.ui().advance(15000);MoexShadowUnreadManager.ensureHiddenUsers(d,r->{});d.ui().flush();d.answer(43);d.ui().flush();
+    check(late.resumeHiddenUsersLoad()&&late.loads==1&&!late.resumeHiddenUsersLoad()&&late.loads==1,"the list arriving later resumes the original request once");
+    Tdlib e=new Tdlib(34);Gate left=new Gate(e);left.load(id,0,20,0,true,true,true);e.ui().flush();e.fail(400);e.ui().flush();left.resumeUnreadOnFocus=true;
+    check(!left.resumeHiddenUsersLoad()&&left.resumeUnreadOnFocus,"nothing starts without the list");
+    e.ui().advance(15000);MoexShadowUnreadManager.ensureHiddenUsers(e,r->{});e.ui().flush();e.answer(43);e.ui().flush();
+    check(left.resumeHiddenUsersLoad()&&left.unreadLoads==1&&left.loads==0,"a dropped search for the first unread message starts over instead of the old page");
     System.out.println("History membership gate: "+checks+" production checks passed");
   }
 }

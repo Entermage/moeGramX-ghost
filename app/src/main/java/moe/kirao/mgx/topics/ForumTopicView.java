@@ -127,9 +127,11 @@ public final class ForumTopicView extends SparseDrawableView {
       }
       this.topic = topic;
       if (topic != null) {
-        topic.checkLayout(getMeasuredWidth());
         topic.attachToView(this);
       }
+    }
+    if (topic != null) {
+      topic.checkLayout(getMeasuredWidth());
     }
     requestContent();
     invalidate();
@@ -137,6 +139,9 @@ public final class ForumTopicView extends SparseDrawableView {
 
   /** Called when the bound topic's data changed. */
   public void onTopicChanged () {
+    if (topic != null) {
+      topic.checkLayout(getMeasuredWidth());
+    }
     requestContent();
     invalidate();
   }

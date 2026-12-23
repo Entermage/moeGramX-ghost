@@ -1783,11 +1783,13 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
           } catch (Throwable t) {
             Log.e("Unable to read image", t);
             cancel.run();
+            UI.post(() -> chatController.restoreReply(chatId, replyInfo));
             return;
           }
           if (imageWidth == 0 || imageHeight == 0) {
             Log.e("Unknown image bounds, aborting");
             cancel.run();
+            UI.post(() -> chatController.restoreReply(chatId, replyInfo));
             return;
           }
           String path = uri.toString();
@@ -1831,9 +1833,12 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
               cancelSend.run();
               if (!copied) {
                 FileUtils.deleteFile(file);
+                UI.post(() -> chatController.restoreReply(chatId, replyInfo));
                 return;
               }
               U.toGalleryFile(file, false, galleryFile -> afterNavigation(chatController, () -> {
+                // Nothing is sent until the editor sends it: closing the editor leaves the reply in the input
+                chatController.restoreReply(chatId, replyInfo);
                 if (galleryFile == null) {
                   FileUtils.deleteFile(file);
                   return;
@@ -1854,6 +1859,7 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
                     new MediaSpoilerSendDelegate() {
                       @Override
                       public boolean sendSelectedItems (View view, ArrayList<ImageFile> images, TdApi.MessageSendOptions options, boolean disableMarkdown, boolean asFiles, boolean showCaptionAboveMedia, boolean hasSpoiler) {
+                        chatController.closeSentReply(replyInfo);
                         return chatController.sendPhotosAndVideosCompressed(new ImageGalleryFile[] {galleryFile}, false, options, disableMarkdown, asFiles, showCaptionAboveMedia, hasSpoiler, replyInfo, topicId);
                       }
                     },
@@ -1894,6 +1900,7 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
             TdApi.InputMessageContent message = isFallback ? fallback : content;
             if (chatController.showRestriction(this, tdlib.getRestrictionText(chat, message))) {
               cancel.run();
+              chatController.restoreReply(chatId, replyInfo);
               return;
             }
             RunnableData<TdApi.MessageSendOptions> send = sendOptions -> {
@@ -1922,12 +1929,17 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
               );
             };
             if (needMenu) {
+              // Dismissed, the menu sends nothing: the reply stays in the input until a time is chosen
+              chatController.restoreReply(chatId, replyInfo);
               tdlib.ui().showScheduleOptions(chatController, chatId, false,
-                (sendOptions, disableMarkdown) -> send.runWithData(Td.newSendOptions(
-                  sendOptions,
-                  chatController.getInputSuggestedPostInfo(replyInfo),
-                  silent
-                )),
+                (sendOptions, disableMarkdown) -> {
+                  chatController.closeSentReply(replyInfo);
+                  send.runWithData(Td.newSendOptions(
+                    sendOptions,
+                    chatController.getInputSuggestedPostInfo(replyInfo),
+                    silent
+                  ));
+                },
                 null, null);
             } else {
               send.runWithData(Td.newSendOptions(

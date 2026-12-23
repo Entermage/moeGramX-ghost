@@ -19,6 +19,7 @@ class EmptyCommentThreadTest(unittest.TestCase):
         anchors = '\n'.join(block(MANAGER, signature) for signature in (
             'public static boolean canGoUnread (',
             'public static final class DefaultAnchor {',
+            'public static boolean isReadElsewhereSince (',
             'public static DefaultAnchor resolveDefaultAnchor (',
             'public static MessageId resolveUnreadAnchor (',
         ))
@@ -37,6 +38,8 @@ class EmptyCommentThreadTest(unittest.TestCase):
             'public void loadFromStart (MessageId startMessageId)',
             'public void loadFromStart (MessageId startMessageId, boolean retain)',
             'public void loadFromMessage (MessageId messageId, final int highlightMode, boolean force)',
+            'private void loadFromMessage (MessageId messageId, final int highlightMode, boolean force, @Nullable VisibleUnreadAnchor',
+            'private void loadUnreadSearchPage (',
         ))
         harness = r'''
 import org.thunderdog.challegram.component.chat.VisibleUnreadAnchor;
@@ -52,9 +55,11 @@ public class EmptyCommentHarness {
     long getMessageId() { return id; }
   }
   static class ChatId { static boolean isMultiChat(long id) { return id<0; } }
+  static class Tdlib { int id() { return 0; } boolean isChannel(long c) { return false; } }
+  static class MoexMessageFilter { static boolean shouldHideInChat(Tdlib t,TdApi.Message m,boolean c) { return false; } }
   static class TdApi {
     static class MessageTopic {}
-    static class Message { long id; boolean isOutgoing; Message(long i) { id=i; } }
+    static class Message { long id,chatId; boolean isOutgoing; Object sendingState; Message(long i) { id=i; } }
     static class Chat {
       long id=-100123L,lastReadInboxMessageId=400,lastReadOutboxMessageId=0;
       int unreadCount=20; Message lastMessage=new Message(900);
@@ -84,7 +89,7 @@ public class EmptyCommentHarness {
     SavedMessageId saved;
     SavedMessageId getScrollMessageId(int a,long c,TdApi.MessageTopic t) { return saved; }
     static class SavedMessageId {
-      MessageId id; boolean readFully;
+      MessageId id; boolean readFully; long[] returnToMessageIds;
       SavedMessageId(long id,boolean fully) { this.id=new MessageId(-100123L,id); readFully=fully; }
     }
   }
@@ -99,7 +104,7 @@ public class EmptyCommentHarness {
     boolean inPreviewMode() { return false; }
     boolean isInForceTouchMode() { return false; }
   }
-  static class Loader {
+  static class Loader {boolean postponeEnd(){return false;}
     static final int SPECIAL_MODE_NONE=0, MODE_INITIAL=0, MODE_REPEAT_INITIAL=3,
       CHUNK_SIZE_SMALL=19, CHUNK_SEARCH_OFFSET=-19,CHUNK_SIZE_SEARCH=33;
     int specialMode=SPECIAL_MODE_NONE; Object searchFilter;
@@ -134,7 +139,7 @@ public class EmptyCommentHarness {
   public static void main(String[] args) {
     TdApi.Chat chat=new TdApi.Chat(); ThreadInfo thread=new ThreadInfo();
     check(thread.getReplyCount()==0 && !thread.hasUnreadMessages(chat),"zero-comment metadata is not unread");
-    DefaultAnchor empty=resolveDefaultAnchor(0,chat,thread);
+    DefaultAnchor empty=resolveDefaultAnchor(new Tdlib(),chat,thread);
     check(empty.messageId==null && empty.highlightMode==HIGHLIGHT_MODE_NONE,
       "zero comments must open normal history, not missing unread target");
     Loader loader=open(empty);
@@ -143,19 +148,19 @@ public class EmptyCommentHarness {
     thread.threadInfo.replyInfo.replyCount=5;
     thread.threadInfo.replyInfo.lastMessageId=900;
     thread.threadInfo.replyInfo.lastReadInboxMessageId=900;
-    check(resolveDefaultAnchor(0,chat,thread).messageId==null,
+    check(resolveDefaultAnchor(new Tdlib(),chat,thread).messageId==null,
       "fully-read thread opens latest history without nonexistent unread search");
     Settings.instance().saved=new Settings.SavedMessageId(810,false);
-    DefaultAnchor saved=resolveDefaultAnchor(0,chat,thread);
+    DefaultAnchor saved=resolveDefaultAnchor(new Tdlib(),chat,thread);
     check(saved.messageId.id==810 && saved.highlightMode==HIGHLIGHT_MODE_POSITION_RESTORE,
       "unfinished thread bookmark still restores exact position");
     Settings.instance().saved=new Settings.SavedMessageId(820,true);
-    check(resolveDefaultAnchor(0,chat,thread).messageId.id==820,
+    check(resolveDefaultAnchor(new Tdlib(),chat,thread).messageId.id==820,
       "fully-read saved thread still restores its bookmark");
     Settings.instance().saved=null;
     thread.threadInfo.unreadMessageCount=5;
     thread.threadInfo.replyInfo.lastReadInboxMessageId=0;
-    DefaultAnchor initialUnread=resolveDefaultAnchor(0,chat,thread);
+    DefaultAnchor initialUnread=resolveDefaultAnchor(new Tdlib(),chat,thread);
     check(initialUnread.highlightMode==HIGHLIGHT_MODE_UNREAD && initialUnread.messageId.id==700,
       "first unread lookup starts after the entire root album");
     loader=open(initialUnread);
@@ -166,7 +171,7 @@ public class EmptyCommentHarness {
       loader.visibleUnreadAnchor.targetMessageId()==800,
       "root album members are excluded; earliest reply is selected");
     thread.threadInfo.replyInfo.lastReadInboxMessageId=800;
-    DefaultAnchor unread=resolveDefaultAnchor(0,chat,thread);
+    DefaultAnchor unread=resolveDefaultAnchor(new Tdlib(),chat,thread);
     check(unread.messageId.id==800 && unread.highlightMode==HIGHLIGHT_MODE_UNREAD,
       "established thread read cursor remains unchanged");
     loader=new Loader();
@@ -192,7 +197,7 @@ public class EmptyCommentHarness {
         opening = block(BASE / 'telegram/TdlibUi.java',
                         'public void openChat (final TdlibDelegate context, final @NonNull TdApi.Chat chatFinal,')
         self.assertIn('if (params != null && params.highlightSet)', opening)
-        self.assertIn('MessagesManager.resolveDefaultAnchor(tdlib.id(), chat, messageThread)', opening)
+        self.assertIn('MessagesManager.resolveDefaultAnchor(tdlib, chat, messageThread)', opening)
         self.assertIn('UI.showToast(TD.isChannel(chatFinal.type) ? R.string.PostNotFound : R.string.MessageNotFound', opening)
         handler = block(LOADER, 'private Client.ResultHandler newHandler (')
         self.assertIn('onHistoryError(currentContextId, this, (TdApi.Error) object);', handler)

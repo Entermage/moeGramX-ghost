@@ -103,6 +103,9 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
 
   private static final int ARCHIVE_PREVIEW_LIMIT = 9;
   private static final int FILTERED_PREVIEW_PAGE_SIZE = 100;
+  /** A row looks for a message that isn't filtered in this many pages at most, not in the whole history. */
+  private static final int FILTERED_PREVIEW_MAX_PAGES = 3;
+  private static final long FILTERED_PREVIEW_PAGE_GAP_MS = 250L;
 
   private static final float MEDIA_PREVIEW_SIZE = 18f;
   private static final float MEDIA_PREVIEW_RADIUS = 2f;
@@ -470,7 +473,7 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
       chat.lastMessage = message;
       if ((oldMessage == null && message == null) || (oldMessage != null && message != null && oldMessage.id == message.id))
         return false;
-      postChanges(CHANGE_TIME | CHANGE_TEXT | CHANGE_TITLE);
+      postChanges(CHANGE_TIME | CHANGE_TEXT | CHANGE_TITLE | (isUnreadCountKnown() ? CHANGE_COUNTER : 0));
       scheduleShadowBannedUnreadRefresh();
       return true;
     }
@@ -737,7 +740,9 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
       chat.lastReadInboxMessageId = lastReadInboxMessageId;
       chat.unreadCount = unreadCount;
       boolean newShowDraft = showDraft();
-      boolean counterChanged = lastReadInboxMessageId != previousLastReadInboxMessageId || unreadCount < previousUnreadCount;
+      // More unread messages: until it is known how many of them are hidden, the row keeps its number.
+      boolean counterChanged = lastReadInboxMessageId != previousLastReadInboxMessageId || unreadCount < previousUnreadCount ||
+        unreadCount != previousUnreadCount && isUnreadCountKnown();
       int changes = (counterChanged ? CHANGE_COUNTER : 0) | (showDraft != newShowDraft ? CHANGE_TEXT : 0);
       if (changes != 0) {
         postChanges(changes);
@@ -990,6 +995,11 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
     }
   }
 
+  private boolean isUnreadCountKnown () {
+    return isShadowBannedUnreadCountCurrent() ||
+      MoexShadowUnreadManager.getKnownHiddenUnreadCount(tdlib, chat) != MoexShadowUnreadManager.UNKNOWN_HIDDEN_UNREAD_COUNT;
+  }
+
   private boolean isShadowBannedUnreadCountCurrent () {
     return shadowBannedUnreadCountValid && chat != null &&
       shadowBannedUnreadForRawCount == chat.unreadCount &&
@@ -1016,6 +1026,12 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
     int rawUnreadCount = chat.unreadCount;
     long lastReadInboxMessageId = chat.lastReadInboxMessageId;
     long topMessageId = getTopMessageId();
+    TdApi.Chat currentChat = tdlib.chat(chat.id);
+    if (currentChat != null && (currentChat.unreadCount != rawUnreadCount ||
+        currentChat.lastReadInboxMessageId != lastReadInboxMessageId ||
+        (currentChat.lastMessage != null ? currentChat.lastMessage.id : 0) != topMessageId)) {
+      return; // The next update of this row is on its way and asks again: a scan of an old state is of no use.
+    }
     int knownHiddenUnreadCount = MoexShadowUnreadManager.getKnownHiddenUnreadCount(tdlib, chat);
     if (knownHiddenUnreadCount != MoexShadowUnreadManager.UNKNOWN_HIDDEN_UNREAD_COUNT) {
       completeShadowBannedUnreadRequest(requestGeneration, rawUnreadCount,
@@ -1549,6 +1565,7 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
       textIconIds.clear();
     }
     visibleMessage = null;
+    wasLastMessageFiltered = false;
     currentPreview = null;
     mediaPreview = null;
     needMediaPreviewPlayIcon = false;
@@ -1645,6 +1662,7 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
     if (msg != null) {
       flags |= FLAG_MESSAGE;
       if (MoexMessageFilter.matches(tdlib, msg)) {
+        wasLastMessageFiltered = true;
         TdApi.Message fallback = filteredPreviewForLastMessageId == msg.id ? filteredPreviewMessage : null;
         if (fallback != null && !MoexMessageFilter.matches(tdlib, fallback)) {
           ContentPreview preview = ContentPreview.getChatListPreview(tdlib, fallback.chatId, fallback, false);
@@ -1706,12 +1724,14 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
   }
 
   private TdApi.Message visibleMessage;
+  private boolean wasLastMessageFiltered;
   private long filteredPreviewForLastMessageId;
   private long filteredPreviewRequestMessageId;
   private long filteredPreviewRequestGeneration;
   private TdApi.Message filteredPreviewMessage;
 
   public void refreshMessageFilter () {
+    forgetHiddenUnreadCountOffScreen();
     filteredPreviewRequestGeneration++;
     filteredPreviewForLastMessageId = 0;
     filteredPreviewRequestMessageId = 0;
@@ -1720,14 +1740,37 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
     refreshShadowBannedUnreadCount();
   }
 
+  /** The hidden users changed. Returns whether the row was built again: only if its preview may follow from them. */
+  public boolean refreshHiddenUsers () {
+    if (isArchive() || chat == null) {
+      return false;
+    }
+    boolean isFiltered = chat.lastMessage != null && MoexMessageFilter.matches(tdlib, chat.lastMessage);
+    if (isFiltered || wasLastMessageFiltered) {
+      refreshMessageFilter();
+      currentViews.invalidate();
+      return true;
+    }
+    forgetHiddenUnreadCountOffScreen();
+    refreshShadowBannedUnreadCount();
+    return false;
+  }
+
+  /** A row off the screen asks for its count once it is shown, unless it still has one: from the old hidden users. */
+  private void forgetHiddenUnreadCountOffScreen () {
+    if ((flags & FLAG_ATTACHED) == 0) {
+      shadowBannedUnreadCountValid = false;
+    }
+  }
+
   private void requestFilteredPreview (long lastMessageId) {
     if (filteredPreviewRequestMessageId == lastMessageId) return;
     filteredPreviewRequestMessageId = lastMessageId;
     long requestGeneration = ++filteredPreviewRequestGeneration;
-    requestFilteredPreviewPage(lastMessageId, lastMessageId, requestGeneration);
+    requestFilteredPreviewPage(lastMessageId, lastMessageId, requestGeneration, 1);
   }
 
-  private void requestFilteredPreviewPage (long lastMessageId, long fromMessageId, long requestGeneration) {
+  private void requestFilteredPreviewPage (long lastMessageId, long fromMessageId, long requestGeneration, int page) {
     tdlib.send(new TdApi.GetChatHistory(chat.id, fromMessageId, 0, FILTERED_PREVIEW_PAGE_SIZE, false), (messages, error) -> {
       TdApi.Message fallback = null;
       long nextFromMessageId = 0;
@@ -1756,8 +1799,12 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
           filteredPreviewRequestMessageId = 0;
         } else if (finalFallback != null) {
           completeFilteredPreviewRequest(lastMessageId, finalFallback);
-        } else if (finalNextFromMessageId != 0 && finalNextFromMessageId < fromMessageId) {
-          requestFilteredPreviewPage(lastMessageId, finalNextFromMessageId, requestGeneration);
+        } else if (finalNextFromMessageId != 0 && finalNextFromMessageId < fromMessageId && page < FILTERED_PREVIEW_MAX_PAGES) {
+          tdlib.ui().postDelayed(() -> {
+            if (filteredPreviewRequestGeneration == requestGeneration && !isDestroyed) {
+              requestFilteredPreviewPage(lastMessageId, finalNextFromMessageId, requestGeneration, page + 1);
+            }
+          }, FILTERED_PREVIEW_PAGE_GAP_MS);
         } else {
           completeFilteredPreviewRequest(lastMessageId, null);
         }
@@ -1862,7 +1909,7 @@ public class TGChat implements TdlibStatusManager.HelperTarget, ContentPreview.R
   public void onContentPreviewChanged (long chatId, long messageId, ContentPreview newPreview, ContentPreview oldPreview) {
     tdlib.ui().post(() -> {
       if (actualPreview() == oldPreview) {
-        setMessageContentPreview(chat.lastMessage, newPreview);
+        setMessageContentPreview(visibleMessage != null ? visibleMessage : chat.lastMessage, newPreview);
         currentViews.invalidate();
       }
     });

@@ -121,7 +121,9 @@ struct ReadForumTopicQuery {int sent=0;void send(DialogId,int,int){sent++;}};
 struct Auth{bool is_bot(){return false;}};
 struct Options{bool ghost=true,ghost_private=false;bool get_option_boolean(const std::string&key){
  if(key=="x_moex_ghost_read_groups")return ghost;if(key=="x_moex_ghost_read_private")return ghost_private;throw std::runtime_error("unknown option");}};
-struct Messages{std::function<bool(int)>get_is_counted_as_unread(DialogId,MessageType){return [](int id){return id!=140;};}};
+struct MessageFullId{DialogId dialog_id;int message_id;};
+struct Messages{std::function<bool(int)>get_is_counted_as_unread(DialogId,MessageType){return [](int id){if(id==145)throw std::runtime_error("deleted message was used");return id!=140;};}
+ bool have_message_force(MessageFullId id,const char*){return id.message_id!=145;}};
 struct Td{Auth auth;Auth*auth_manager_=&auth;Options options;Options*option_manager_=&options;Messages messages;Messages*messages_manager_=&messages;ReadForumTopicQuery query;template<class T>T*create_handler(){return &query;}};
 struct TopicState{int read=100,count=10;int get_last_read_inbox_message_id(){return read;}bool read_inbox_messages(int id,int n){if(id<=read)return false;read=id;count-=n;return true;}};
 struct Topic{std::unique_ptr<TopicState>topic_=std::make_unique<TopicState>();};
@@ -134,6 +136,8 @@ int main(){Td td;ForumTopicManager manager{&td};
  if(td.query.sent||manager.topic.topic_->read!=140||manager.topic.topic_->count!=8||manager.updates!=1)throw std::runtime_error("Ghost read leaked or did not advance local state");
  manager.read_forum_topic_messages(-1,5,140,{110,120,140});
  if(manager.updates!=1||manager.topic.topic_->count!=8)throw std::runtime_error("duplicate viewport changed count");
+ manager.read_forum_topic_messages(-1,5,145,{145}); // viewed, then deleted
+ if(manager.topic.topic_->read!=145||manager.topic.topic_->count!=8)throw std::runtime_error("a deleted message was counted");
  td.options.ghost=false;manager.read_forum_topic_messages(-1,5,150,{150});
  if(td.query.sent!=1||manager.topic.topic_->count!=7)throw std::runtime_error("normal read request changed");
  // A private chat with a bot can have topics and follows the option of private chats.
