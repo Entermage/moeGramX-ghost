@@ -59,6 +59,7 @@ public class AnimatedEmojiDrawable extends Drawable implements Destroyable {
       if (isPlayOnce) {
         animation.setPlayOnce(true);
         animation.setLooped(false);
+        animation.setKeepsFrameCache(animation.getOptimizationMode() == GifFile.OptimizationMode.EMOJI_PREVIEW);
       }
       gifReceiver.requestFile(animation);
     }

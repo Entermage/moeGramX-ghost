@@ -19,9 +19,10 @@ public class Harness {
   // ---- the decoders: held by the loader for as long as a receiver didn't let go of them ----
   static class GifFile {
     static class OptimizationMode { static final int STICKER_PREVIEW = 1, EMOJI_PREVIEW = 2; }
-    final long id; final int mode; boolean playOnce, looped = true;
+    final long id; final int mode; boolean playOnce, looped = true, keepsFrames;
     GifFile(long id, int mode) { this.id = id; this.mode = mode; }
     void setPlayOnce(boolean v) { playOnce = v; } void setLooped(boolean v) { looped = v; }
+    int getOptimizationMode() { return mode; } void setKeepsFrameCache(boolean v) { keepsFrames = v; }
   }
   static class ImageFile {}
   static final Set<GifReceiver> live = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -201,7 +202,7 @@ public class Harness {
       v.show(0, 10);
       check(live.size() == 10 && loads == 10, "one decoder for each row on screen, " + live.size());
       sizes(GifFile.OptimizationMode.EMOJI_PREVIEW);
-      for (GifReceiver r : live) check(r.file.playOnce && !r.file.looped, "an icon of the list plays once");
+      for (GifReceiver r : live) check(r.file.playOnce && !r.file.looped && r.file.keepsFrames, "an icon of the list plays once, and its frames wait for the next opening");
       v.prefetch(10); check(live.size() == 10, "a prefetched row decodes ahead");
       v.show(3, 10); v.show(12, 10); v.show(4, 10);
       check(live.size() == 10, "rows off the screen keep their decoders, " + live.size());
@@ -268,6 +269,54 @@ public class Harness {
 }
 '''
 
+FRAME_FILES = r'''
+import java.io.File;
+import java.util.*;
+
+public class Harness {
+  static class TimeUnit { static final TimeUnit MINUTES = new TimeUnit(); long toMillis(long v) { return v * 60000; } }
+  static class SystemClock { static long uptimeMillis() { return 1000; } }
+  static class OptimizationMode { static final int NONE = 0, STICKER_PREVIEW = 1, EMOJI = 2, EMOJI_PREVIEW = 3; }
+  static class GifFile {
+    int optimizationMode; boolean keepsFrameCache;
+    FILE_METHODS
+    int getFitzpatrickType() { return 0; }
+  }
+  static class Handler { void removeCallbacks(Runnable r) {} }
+  static class GcThread { int gcs; void post(Runnable r, long delay) { if (delay > 0) gcs++; else r.run(); } Handler getHandler() { return new Handler(); } }
+  static class LottieCache {
+    static final LottieCache instance = new LottieCache(); static LottieCache instance() { return instance; }
+    static final long KEPT_FILES_LIFETIME_MS = TimeUnit.MINUTES.toMillis(30);
+    final GcThread gcThread = new GcThread(); final Runnable gcRunnable = () -> {}; long scheduledAt; int checked;
+    void checkFile(GifFile f, File cacheFile, boolean optimize, int size, int fitz) { checked++; if (optimize) cacheFile.delete(); }
+    CACHE_METHODS
+  }
+  static class N {
+    static boolean errors; static void cancelLottieDecoder(long p) {} static boolean destroyLottieDecoder(long p) { return errors; } static void destroyDecoder(long p) {}
+  }
+  long nativePtr = 1; boolean isLottie = true; final Object nativeSync = new Object(); File lottieCacheFile; int lottieCacheFileSize = 105; GifFile file = new GifFile();
+  DESTROY
+
+  static boolean left(int mode, boolean keep, boolean errors, boolean restart) throws Exception {
+    Harness h = new Harness(); h.file.optimizationMode = mode; h.file.setKeepsFrameCache(keep); N.errors = errors;
+    h.lottieCacheFile = File.createTempFile("frames", null);
+    h.destroyDecoder(restart); boolean exists = h.lottieCacheFile.exists(); h.lottieCacheFile.delete();
+    if (h.nativePtr != 0) throw new AssertionError("decoder kept");
+    return exists;
+  }
+  static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
+  public static void main(String[] args) throws Exception {
+    LottieCache c = LottieCache.instance;
+    check(!left(OptimizationMode.EMOJI_PREVIEW, false, false, false) && !left(OptimizationMode.STICKER_PREVIEW, false, false, false) && c.gcThread.gcs == 0, "a file used once is kept");
+    check(left(OptimizationMode.EMOJI_PREVIEW, true, false, false), "the frames of an icon are made again");
+    check(left(OptimizationMode.EMOJI_PREVIEW, true, false, false) && c.gcThread.gcs == 1, "nothing deletes the kept files later, or each asks for it");
+    check(!left(OptimizationMode.EMOJI_PREVIEW, true, true, false), "a file with errors is kept");
+    check(!left(OptimizationMode.EMOJI_PREVIEW, true, false, true), "another file at the same path would read the old frames");
+    int before = c.checked; check(left(OptimizationMode.NONE, true, false, false) && c.checked == before + 1, "the time of a sticker's file isn't checked");
+  }
+}
+'''
+
 
 def read(path):
     return path.read_text(encoding='utf-8')
@@ -324,6 +373,24 @@ class ForumTopicIconsTest(unittest.TestCase):
         result = self.run_harness()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('checks passed', result.stdout)
+
+    def run_frame_files(self, old='', new=''):
+        actor = read(JAVA / 'org/thunderdog/challegram/loader/gif/GifActor.java')
+        file = read(JAVA / 'org/thunderdog/challegram/loader/gif/GifFile.java')
+        cache = read(JAVA / 'org/thunderdog/challegram/loader/gif/LottieCache.java')
+        destroy = method(actor, 'private void destroyDecoder (boolean restart)')
+        self.assertIn(old, destroy)
+        return self.run_java({'Harness.java': FRAME_FILES.replace('DESTROY', destroy.replace(old, new) if old else destroy)
+            .replace('FILE_METHODS', methods(file, 'public boolean isOneTimeCache ()', 'public void setKeepsFrameCache (', 'public boolean keepsFrameCache ()'))
+            .replace('CACHE_METHODS', methods(cache, 'public void onFileKept ()', 'private void scheduleGc (', 'private void cancelScheduledGc ()'))})
+
+    def test_files_with_frames(self):
+        result = self.run_frame_files()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_negative_file_with_errors_kept(self):
+        result = self.run_frame_files(' && !deleteLottieCacheFile) {\n            LottieCache.instance().onFileKept', ') {\n            LottieCache.instance().onFileKept')
+        self.assertIn('a file with errors is kept', result.stderr)
 
     def test_negative_rows_not_destroyed(self):
         self.rejected('a closed topic list keeps 10 icons decoded',

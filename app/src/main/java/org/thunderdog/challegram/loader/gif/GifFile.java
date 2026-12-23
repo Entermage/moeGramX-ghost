@@ -270,6 +270,20 @@ public class GifFile {
     this.flags = BitwiseUtils.setFlag(flags, FLAG_PLAY_ONCE, playOnce);
   }
 
+  private boolean keepsFrameCache;
+
+  /**
+   * The file with the frames stays for a while once nothing shows them: for small animations that come back soon, e.g. on
+   * the next opening of a list. Only matters when the file would be deleted at once, see {@link #isOneTimeCache()}.
+   */
+  public void setKeepsFrameCache (boolean keepsFrameCache) {
+    this.keepsFrameCache = keepsFrameCache;
+  }
+
+  public boolean keepsFrameCache () {
+    return keepsFrameCache;
+  }
+
   public void setPlayOnceId (String playOnceId) {
     this.playOnceId = playOnceId;
   }

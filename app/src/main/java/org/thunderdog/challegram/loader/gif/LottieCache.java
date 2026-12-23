@@ -27,6 +27,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import me.vkryl.core.FileUtils;
 import me.vkryl.core.StringUtils;
@@ -209,6 +210,13 @@ public class LottieCache {
         cancelScheduledGc();
       }
     }, 0);
+  }
+
+  private static final long KEPT_FILES_LIFETIME_MS = TimeUnit.MINUTES.toMillis(30);
+
+  /** A file without an entry in the settings was left for the next time: the next {@link #gc()} deletes it. */
+  public void onFileKept () {
+    gcThread.post(() -> scheduleGc(KEPT_FILES_LIFETIME_MS, false), 0);
   }
 
   private final Runnable gcRunnable = this::gc;

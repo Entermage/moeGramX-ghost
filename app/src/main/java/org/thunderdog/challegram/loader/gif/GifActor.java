@@ -360,7 +360,9 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
           nativePtr = 0;
         }
         if (lottieCacheFile != null) {
-          if (!restart) {
+          if (!restart && file.isOneTimeCache() && file.keepsFrameCache() && !deleteLottieCacheFile) {
+            LottieCache.instance().onFileKept();
+          } else if (!restart) {
             LottieCache.instance().checkFile(file,
               lottieCacheFile,
               deleteLottieCacheFile || file.isOneTimeCache(),
