@@ -1172,6 +1172,27 @@ index 64cdcfe..245a29c 100644
    bool is_bot_online_ = false;
    NetQueryRef update_status_query_;
  
+diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
+index cd1789f..47a5c8f 100644
+--- a/td/telegram/OptionManager.cpp
++++ b/td/telegram/OptionManager.cpp
+@@ -14,6 +14,7 @@
+ #include "td/telegram/ConfigManager.h"
+ #include "td/telegram/CountryInfoManager.h"
+ #include "td/telegram/DialogId.h"
++#include "td/telegram/files/FileManager.h"
+ #include "td/telegram/GitCommitHash.h"
+ #include "td/telegram/Global.h"
+ #include "td/telegram/JsonValue.h"
+@@ -696,6 +697,8 @@ void OptionManager::on_option_updated(Slice name) {
+       }
+       if (name == "is_premium") {
+         update_premium_options();
++        G()->net_query_dispatcher().update_file_session_counts();
++        send_closure(td_->file_manager_actor_, &FileManager::on_premium_changed);
+       }
+       if (name == "is_speech_recognition_disabled") {
+         update_premium_options();
 diff --git a/td/telegram/Requests.cpp b/td/telegram/Requests.cpp
 index f4b7d7d..9fa88d1 100644
 --- a/td/telegram/Requests.cpp
@@ -1455,3 +1476,386 @@ index 3e40a89..b4a3ed4 100644
      }
    };
  
+diff --git a/td/telegram/files/FileDownloadManager.cpp b/td/telegram/files/FileDownloadManager.cpp
+index 096f0ab..4200268 100644
+--- a/td/telegram/files/FileDownloadManager.cpp
++++ b/td/telegram/files/FileDownloadManager.cpp
+@@ -22,8 +22,24 @@ FileDownloadManager::FileDownloadManager(unique_ptr<Callback> callback, ActorSha
+ }
+ 
+ void FileDownloadManager::start_up() {
+-  if (G()->get_option_boolean("is_premium") || G()->get_option_integer("session_count") > 1) {
+-    max_download_resource_limit_ *= 8;
++  update_resource_limits();
++}
++
++void FileDownloadManager::update_resource_limits() {
++  if (stop_flag_) {
++    return;
++  }
++  bool is_premium = G()->get_option_boolean("is_premium") || G()->get_option_integer("session_count") > 1;
++  // the server begins to return FLOOD_WAIT errors if there is much more than 32 MB in flight
++  min_download_resource_limit_ = is_premium ? 16 << 20 : 2 << 20;
++  max_download_resource_limit_ = is_premium ? 32 << 20 : 2 << 20;
++  for (auto &it : download_resource_manager_map_) {
++    send_closure(it.second, &ResourceManager::update_resource_limits, min_download_resource_limit_,
++                 max_download_resource_limit_);
++  }
++  for (auto &it : download_small_resource_manager_map_) {
++    send_closure(it.second, &ResourceManager::update_resource_limits, min_download_resource_limit_,
++                 min_download_resource_limit_);
+   }
+ }
+ 
+@@ -32,7 +48,8 @@ ActorOwn<ResourceManager> &FileDownloadManager::get_download_resource_manager(bo
+   if (actor.empty()) {
+     actor = create_actor<ResourceManager>(
+         PSLICE() << "DownloadResourceManager " << tag("is_small", is_small) << tag("dc_id", dc_id),
+-        max_download_resource_limit_, ResourceManager::Mode::Baseline);
++        min_download_resource_limit_, is_small ? min_download_resource_limit_ : max_download_resource_limit_,
++        ResourceManager::Mode::Baseline);
+   }
+   return actor;
+ }
+@@ -114,7 +131,7 @@ void FileDownloadManager::update_downloaded_part(QueryId query_id, int64 offset,
+   if (node == nullptr || node->downloader_.empty()) {
+     return;
+   }
+-  send_closure(node->downloader_, &FileDownloader::update_downloaded_part, offset, limit, max_download_resource_limit_);
++  send_closure(node->downloader_, &FileDownloader::update_downloaded_part, offset, limit, min_download_resource_limit_);
+ }
+ 
+ void FileDownloadManager::hangup() {
+diff --git a/td/telegram/files/FileDownloadManager.h b/td/telegram/files/FileDownloadManager.h
+index 89a46ce..6b6f6a2 100644
+--- a/td/telegram/files/FileDownloadManager.h
++++ b/td/telegram/files/FileDownloadManager.h
+@@ -52,6 +52,8 @@ class FileDownloadManager final : public Actor {
+ 
+   void update_downloaded_part(QueryId query_id, int64 offset, int64 limit);
+ 
++  void update_resource_limits();
++
+  private:
+   struct Node {
+     QueryId query_id_;
+@@ -67,6 +69,7 @@ class FileDownloadManager final : public Actor {
+   unique_ptr<Callback> callback_;
+   ActorShared<> parent_;
+   std::map<QueryId, NodeId> query_id_to_node_id_;
++  int64 min_download_resource_limit_ = 1 << 21;
+   int64 max_download_resource_limit_ = 1 << 21;
+   bool stop_flag_ = false;
+ 
+diff --git a/td/telegram/files/FileDownloader.cpp b/td/telegram/files/FileDownloader.cpp
+index 002ab06..4dabdb0 100644
+--- a/td/telegram/files/FileDownloader.cpp
++++ b/td/telegram/files/FileDownloader.cpp
+@@ -473,6 +473,8 @@ void FileDownloader::update_downloaded_part(int64 offset, int64 limit, int64 max
+     auto begin_part_id = parts_manager_.set_streaming_offset(offset, limit);
+     auto new_end_part_id = limit <= 0 ? parts_manager_.get_part_count()
+                                       : narrow_cast<int32>((offset + limit - 1) / parts_manager_.get_part_size()) + 1;
++    // the current limit can be bigger than the minimum one
++    max_resource_limit = max(max_resource_limit, resource_state_.active_limit());
+     auto max_parts = narrow_cast<int32>(max_resource_limit / parts_manager_.get_part_size());
+     // only parts that aren't ready yet need resources, so ready parts must not shorten the protected range;
+     // otherwise parts that completed out of order push the newest pending parts out of it on every offset change
+@@ -541,6 +543,14 @@ void FileDownloader::start_up() {
+   try_release_fd();
+ 
+   auto ready_parts = bitmask.as_vector();
++  if (part_size == 0 && size_ > 0 && limit_ <= 0 && G()->get_option_boolean("is_premium")) {
++    // small parts are too slow for a fast connection; a file that is being played has a limit and keeps them,
++    // because it needs its first bytes soon, and they come with the first whole part
++    part_size = 64 << 10;
++    while (part_size < (512 << 10) && size_ > static_cast<int64>(part_size) * 256) {
++      part_size *= 2;
++    }
++  }
+   auto status = parts_manager_.init(size_, size_, true, part_size, ready_parts, false, false);
+   LOG(DEBUG) << "Start downloading a file of size " << size_ << ", part size " << part_size << " and "
+              << ready_parts.size() << " ready parts: " << status;
+@@ -741,6 +751,7 @@ void FileDownloader::on_part_query(Part part, NetQueryPtr query) {
+ Status FileDownloader::try_on_part_query(Part part, NetQueryPtr query) {
+   TRY_RESULT(size, process_part(part, std::move(query)));
+   VLOG(file_loader) << "Ok part " << tag("id", part.id) << tag("size", part.size);
++  send_closure(resource_manager_, &ResourceManager::on_part_transferred, static_cast<int64>(part.size));
+   resource_state_.stop_use(static_cast<int64>(part.size));
+   auto old_ready_prefix_count = parts_manager_.get_unchecked_ready_prefix_count();
+   TRY_STATUS(parts_manager_.on_part_ok(part.id, part.size, size));
+diff --git a/td/telegram/files/FileManager.cpp b/td/telegram/files/FileManager.cpp
+index 9d0e7e2..8797714 100644
+--- a/td/telegram/files/FileManager.cpp
++++ b/td/telegram/files/FileManager.cpp
+@@ -2951,6 +2951,11 @@ void FileManager::delete_file(FileId file_id, Promise<Unit> promise, const char
+   send_closure(file_load_manager_, &FileLoadManager::unlink_file, path, std::move(promise));
+ }
+ 
++void FileManager::on_premium_changed() {
++  send_closure(file_download_manager_, &FileDownloadManager::update_resource_limits);
++  send_closure(file_upload_manager_, &FileUploadManager::update_resource_limits);
++}
++
+ int64 FileManager::get_internal_download_id() {
+   return ++internal_load_id_;
+ }
+diff --git a/td/telegram/files/FileManager.h b/td/telegram/files/FileManager.h
+index 74480d0..4192cff 100644
+--- a/td/telegram/files/FileManager.h
++++ b/td/telegram/files/FileManager.h
+@@ -519,6 +519,8 @@ class FileManager final : public Actor {
+ 
+   static int64 get_internal_download_id();
+ 
++  void on_premium_changed();
++
+   void download_file(FileId file_id, int32 priority, int64 offset, int64 limit, bool synchronous,
+                      Promise<td_api::object_ptr<td_api::file>> &&promise);
+ 
+diff --git a/td/telegram/files/FileUploadManager.cpp b/td/telegram/files/FileUploadManager.cpp
+index 5a85f65..8c9f4e2 100644
+--- a/td/telegram/files/FileUploadManager.cpp
++++ b/td/telegram/files/FileUploadManager.cpp
+@@ -12,6 +12,8 @@
+ 
+ namespace td {
+ 
++static constexpr int64 MIN_UPLOAD_RESOURCE_LIMIT = 4 << 20;
++
+ FileUploadManager::Callback::~Callback() = default;
+ 
+ FileUploadManager::FileUploadManager(unique_ptr<Callback> callback, ActorShared<> parent)
+@@ -19,10 +21,21 @@ FileUploadManager::FileUploadManager(unique_ptr<Callback> callback, ActorShared<
+ }
+ 
+ void FileUploadManager::start_up() {
+-  constexpr int64 MAX_UPLOAD_RESOURCE_LIMIT = 4 << 20;
+   upload_resource_manager_ = create_actor<ResourceManager>(
+-      "UploadResourceManager", MAX_UPLOAD_RESOURCE_LIMIT,
++      "UploadResourceManager", MIN_UPLOAD_RESOURCE_LIMIT, MIN_UPLOAD_RESOURCE_LIMIT,
+       !G()->keep_media_order() ? ResourceManager::Mode::Greedy : ResourceManager::Mode::Baseline);
++  update_resource_limits();
++}
++
++void FileUploadManager::update_resource_limits() {
++  if (stop_flag_) {
++    return;
++  }
++  // the server closes all connections with the transport error -429 if there is about 10 MB in flight
++  auto max_resource_limit = G()->get_option_boolean("is_premium") ? 2 * MIN_UPLOAD_RESOURCE_LIMIT
++                                                                  : MIN_UPLOAD_RESOURCE_LIMIT;
++  send_closure(upload_resource_manager_, &ResourceManager::update_resource_limits, MIN_UPLOAD_RESOURCE_LIMIT,
++               max_resource_limit);
+ }
+ 
+ void FileUploadManager::upload(QueryId query_id, const LocalFileLocation &local_location,
+diff --git a/td/telegram/files/FileUploadManager.h b/td/telegram/files/FileUploadManager.h
+index ebf5ec5..58760d7 100644
+--- a/td/telegram/files/FileUploadManager.h
++++ b/td/telegram/files/FileUploadManager.h
+@@ -50,6 +50,8 @@ class FileUploadManager final : public Actor {
+ 
+   void update_local_file_location(QueryId query_id, const LocalFileLocation &local);
+ 
++  void update_resource_limits();
++
+  private:
+   struct Node {
+     QueryId query_id_;
+diff --git a/td/telegram/files/FileUploader.cpp b/td/telegram/files/FileUploader.cpp
+index 3079078..359a4f6 100644
+--- a/td/telegram/files/FileUploader.cpp
++++ b/td/telegram/files/FileUploader.cpp
+@@ -477,6 +477,7 @@ Status FileUploader::try_on_part_query(Part part, NetQueryPtr query) {
+     return Status::OK();
+   }
+   VLOG(file_loader) << "Ok part " << tag("id", part.id) << tag("size", part.size);
++  send_closure(resource_manager_, &ResourceManager::on_part_transferred, static_cast<int64>(part.size));
+   TRY_STATUS(parts_manager_.on_part_ok(part.id, part.size, part.size));
+   on_progress();
+   return Status::OK();
+diff --git a/td/telegram/files/ResourceManager.cpp b/td/telegram/files/ResourceManager.cpp
+index d9e1b65..35784d2 100644
+--- a/td/telegram/files/ResourceManager.cpp
++++ b/td/telegram/files/ResourceManager.cpp
+@@ -13,6 +13,7 @@
+ #include "td/utils/logging.h"
+ #include "td/utils/misc.h"
+ #include "td/utils/ScopeGuard.h"
++#include "td/utils/Time.h"
+ 
+ #include <algorithm>
+ 
+@@ -65,6 +66,31 @@ void ResourceManager::update_resources(const ResourceState &resource_state) {
+   loop();
+ }
+ 
++// Allows as much in flight as is transferred in 0.7 seconds, which is enough for a distant data center.
++// A slow connection stays at the minimum limit, because a bigger one would only make the queue longer
++void ResourceManager::on_part_transferred(int64 size) {
++  if (stop_flag_ || min_resource_limit_ == max_resource_limit_) {
++    return;
++  }
++  auto now = Time::now();
++  transferred_parts_.emplace_back(now, size);
++  transferred_size_ += size;
++  while (transferred_parts_.front().first < now - SPEED_PERIOD) {
++    transferred_size_ -= transferred_parts_.front().second;
++    transferred_parts_.pop_front();
++  }
++  resource_limit_ = clamp(transferred_size_ * 7 / 5, min_resource_limit_, max_resource_limit_);
++}
++
++void ResourceManager::update_resource_limits(int64 min_resource_limit, int64 max_resource_limit) {
++  min_resource_limit_ = min_resource_limit;
++  max_resource_limit_ = max(min_resource_limit, max_resource_limit);
++  resource_limit_ = min_resource_limit_;
++  transferred_parts_.clear();
++  transferred_size_ = 0;
++  loop();
++}
++
+ void ResourceManager::hangup() {
+   stop_flag_ = true;
+   loop();
+@@ -137,7 +163,8 @@ void ResourceManager::loop() {
+     return;
+   }
+   auto active_limit = resource_state_.active_limit();
+-  resource_state_.update_limit(max_resource_limit_ - active_limit);
++  // the limit can become less than what is already in use
++  resource_state_.update_limit(max(resource_limit_ - active_limit, static_cast<int64>(0)));
+   LOG(INFO) << tag("unused", resource_state_.unused());
+ 
+   if (mode_ == Mode::Greedy) {
+diff --git a/td/telegram/files/ResourceManager.h b/td/telegram/files/ResourceManager.h
+index 3bed9c3..7508c92 100644
+--- a/td/telegram/files/ResourceManager.h
++++ b/td/telegram/files/ResourceManager.h
+@@ -15,6 +15,7 @@
+ #include "td/utils/Container.h"
+ #include "td/utils/Heap.h"
+ 
++#include <deque>
+ #include <utility>
+ 
+ namespace td {
+@@ -22,16 +23,30 @@ namespace td {
+ class ResourceManager final : public Actor {
+  public:
+   enum class Mode : int32 { Baseline, Greedy };
+-  ResourceManager(int64 max_resource_limit, Mode mode) : max_resource_limit_(max_resource_limit), mode_(mode) {
++  // the limit follows the speed of the transfer between min_resource_limit and max_resource_limit
++  ResourceManager(int64 min_resource_limit, int64 max_resource_limit, Mode mode)
++      : min_resource_limit_(min_resource_limit)
++      , max_resource_limit_(max(min_resource_limit, max_resource_limit))
++      , resource_limit_(min_resource_limit)
++      , mode_(mode) {
+   }
+   // use through ActorShared
+   void update_priority(int8 priority);
+   void update_resources(const ResourceState &resource_state);
++  void on_part_transferred(int64 size);
++
++  void update_resource_limits(int64 min_resource_limit, int64 max_resource_limit);
+ 
+   void register_worker(ActorShared<FileLoaderActor> callback, int8 priority);
+ 
+  private:
++  static constexpr double SPEED_PERIOD = 0.5;
++
++  int64 min_resource_limit_ = 0;
+   int64 max_resource_limit_ = 0;
++  int64 resource_limit_ = 0;
++  std::deque<std::pair<double, int64>> transferred_parts_;  // during the last SPEED_PERIOD seconds
++  int64 transferred_size_ = 0;                              // the sum of their sizes
+   Mode mode_;
+ 
+   using NodeId = uint64;
+diff --git a/td/telegram/net/NetQueryDispatcher.cpp b/td/telegram/net/NetQueryDispatcher.cpp
+index bb6595d..b3fa803 100644
+--- a/td/telegram/net/NetQueryDispatcher.cpp
++++ b/td/telegram/net/NetQueryDispatcher.cpp
+@@ -244,10 +244,8 @@ Status NetQueryDispatcher::wait_dc_init(DcId dc_id, bool force) {
+     int32 slow_net_scheduler_id = G()->get_slow_net_scheduler_id();
+ 
+     auto raw_dc_id = dc_id.get_raw_id();
+-    bool is_premium = G()->get_option_boolean("is_premium") || session_count > 1;
+-    int32 upload_session_count = (raw_dc_id != 2 && raw_dc_id != 4) || is_premium ? 8 : 4;
+-    int32 download_session_count = is_premium ? 8 : 2;
+-    int32 download_small_session_count = is_premium ? 8 : 2;
++    int32 upload_session_count = get_upload_session_count(raw_dc_id);
++    int32 download_session_count = get_download_session_count();
+     dc.main_session_ = create_actor_on_scheduler<SessionMultiProxy>(
+         PSLICE() << "SessionMultiProxy:" << raw_dc_id << ":main", main_session_scheduler_id, session_count, auth_data,
+         true, raw_dc_id == main_dc_id_, use_pfs, false, false, is_cdn);
+@@ -259,7 +257,7 @@ Status NetQueryDispatcher::wait_dc_init(DcId dc_id, bool force) {
+         auth_data, false, false, use_pfs, true, true, is_cdn);
+     dc.download_small_session_ = create_actor_on_scheduler<SessionMultiProxy>(
+         PSLICE() << "SessionMultiProxy:" << raw_dc_id << ":download_small", slow_net_scheduler_id,
+-        download_small_session_count, auth_data, false, false, use_pfs, true, true, is_cdn);
++        download_session_count, auth_data, false, false, use_pfs, true, true, is_cdn);
+     dc.is_inited_ = true;
+     if (dc_id.is_internal()) {
+       send_closure_later(dc_auth_manager_, &DcAuthManager::add_dc, std::move(auth_data));
+@@ -313,6 +311,22 @@ void NetQueryDispatcher::update_session_count() {
+     }
+   }
+ }
++
++void NetQueryDispatcher::update_file_session_counts() {
++  std::lock_guard<std::mutex> guard(mutex_);
++  int32 download_session_count = get_download_session_count();
++  for (int32 i = 1; i < DcId::MAX_RAW_DC_ID; i++) {
++    if (is_dc_inited(i)) {
++      send_closure_later(dcs_[i - 1].upload_session_, &SessionMultiProxy::update_session_count,
++                         get_upload_session_count(i));
++      send_closure_later(dcs_[i - 1].download_session_, &SessionMultiProxy::update_session_count,
++                         download_session_count);
++      send_closure_later(dcs_[i - 1].download_small_session_, &SessionMultiProxy::update_session_count,
++                         download_session_count);
++    }
++  }
++}
++
+ void NetQueryDispatcher::destroy_auth_keys(Promise<> promise) {
+   for (int32 i = 1; i < DcId::MAX_RAW_DC_ID && i <= 5; i++) {
+     auto dc_id = DcId::internal(i);
+@@ -365,6 +379,16 @@ int32 NetQueryDispatcher::get_session_count() {
+   return max(narrow_cast<int32>(G()->get_option_integer("session_count")), 1);
+ }
+ 
++int32 NetQueryDispatcher::get_upload_session_count(int32 raw_dc_id) {
++  bool is_premium = G()->get_option_boolean("is_premium") || get_session_count() > 1;
++  return (raw_dc_id != 2 && raw_dc_id != 4) || is_premium ? 8 : 4;
++}
++
++int32 NetQueryDispatcher::get_download_session_count() {
++  bool is_premium = G()->get_option_boolean("is_premium") || get_session_count() > 1;
++  return is_premium ? 8 : 2;
++}
++
+ bool NetQueryDispatcher::get_use_pfs() {
+   return G()->get_option_boolean("use_pfs") || get_session_count() > 1;
+ }
+diff --git a/td/telegram/net/NetQueryDispatcher.h b/td/telegram/net/NetQueryDispatcher.h
+index 48f1332..2e9ef80 100644
+--- a/td/telegram/net/NetQueryDispatcher.h
++++ b/td/telegram/net/NetQueryDispatcher.h
+@@ -46,6 +46,7 @@ class NetQueryDispatcher {
+   void stop();
+ 
+   void update_session_count();
++  void update_file_session_counts();
+   void destroy_auth_keys(Promise<> promise);
+   void update_use_pfs();
+   void update_mtproto_header();
+@@ -90,6 +91,8 @@ class NetQueryDispatcher {
+   bool is_dc_inited(int32 raw_dc_id);
+ 
+   static int32 get_session_count();
++  static int32 get_upload_session_count(int32 raw_dc_id);
++  static int32 get_download_session_count();
+   static bool get_use_pfs();
+ 
+   static void complete_net_query(NetQueryPtr net_query);
