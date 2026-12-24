@@ -134,7 +134,7 @@ flowchart LR
 - `app/src/main/java/moe/kirao/mgx/MoexConfig.java`：moeGramX 与本分支功能配置，使用应用私有目录中的 LevelDB。
 - `app/src/main/java/moe/kirao/mgx/ui/SettingsMoexController.java`：Ghost Mode、过滤和 Shadow Ban 等设置入口。
 - `tdlib/`：TDLib Java API、原生源码和构建配置。
-- `patches/tdlib-ghost-mode.patch`：相对 `tdlib/source/td` 的原生定制，包含 Ghost Mode 的已读、在线状态、未读提及和反应内容回执逻辑，临时推送通知向完整消息通知的交接，以及刚设的定时消息不被晚到的服务器列表删掉。
+- `patches/tdlib-ghost-mode.patch`：相对 `tdlib/source/td` 的原生定制，包含 Ghost Mode 的已读、在线状态、未读提及和反应内容回执逻辑，临时推送通知向完整消息通知的交接，刚设的定时消息不被晚到的服务器列表删掉，以及文件记录的合并写入。
 - `tgcalls/`：Telegram 通话相关模块。
 - `vkryl/`：UI、核心工具和 LevelDB 等基础模块。
 - `extension/`：按构建配置选用的扩展实现。
@@ -317,6 +317,8 @@ Emoji Status 页面进入搜索、取消表情筛选或清空筛选时不主动�
 - **双栏**占位页下面的根页面只裁剪，不能设为 `GONE`：折叠后第一次返回时它必须已经准备好。聊天行在后台排版时用所在一栏的宽度（`MoexTwoPane.chatListWidth`）。
 - **反色图案壁纸**放在硬件层里，滚动时不用每帧重画两层离屏缓冲。
 - **下载列表**在启动 5 秒后才检索；自动下载包含文件、音乐或视频时仍立即检索。
+- **TDLib 的文件记录**合并写入：`FileDbActor` 把改动攒最多 10 毫秒或 100 条，去掉与库里相同的，再用一个事务写完，做法与 `SqliteKeyValueAsync` 一致；关闭和读取之前先写完。原来每条记录单独提交，手机上每次启动约 370 次提交、写盘 10–12 MB（一半左右的记录没有变化），现在约 20 次、3 MB。`files` 表只能由这个 Actor 写，否则“与库里相同”的判断会出错。补丁在 `patches/tdlib-ghost-mode.patch`，见 `tests/test_file_db_writes.py`。加大 SQLite 页缓存没有用：启动时读的基本都是不同的页，别的连接每提交一次缓存还会整个作废。
+- **启动时的查询**主要来自第一个分页：它是只含私聊的文件夹时，TDLib 要按总列表的顺序逐个载入聊天（连同最后一条消息里的文件），直到凑够一屏。推迟旁边的分页省不下来，TDLib 之后仍会在后台把列表载完。
 - **通知**：为隐藏用户等移除一条通知时，TDLib 会先少报一条再补回，中间那次不重画；移除请求得到答复时若补回没有来，就由 `onNotificationRemoved` 补画。
 
 ### 检查新消息的前台同步服务

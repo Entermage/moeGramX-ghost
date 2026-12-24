@@ -1247,3 +1247,211 @@ index 913d219..7c7b939 100644
    UserId on_get_user(telegram_api::object_ptr<telegram_api::User> &&user, const char *source);
  
    void on_get_users(vector<telegram_api::object_ptr<telegram_api::User>> &&users, const char *source);
+diff --git a/td/telegram/files/FileDb.cpp b/td/telegram/files/FileDb.cpp
+index 3e40a89..b4a3ed4 100644
+--- a/td/telegram/files/FileDb.cpp
++++ b/td/telegram/files/FileDb.cpp
+@@ -20,12 +20,16 @@
+ 
+ #include "td/actor/actor.h"
+ 
++#include "td/utils/algorithm.h"
++#include "td/utils/common.h"
++#include "td/utils/FlatHashMap.h"
+ #include "td/utils/format.h"
+ #include "td/utils/logging.h"
+ #include "td/utils/misc.h"
+ #include "td/utils/Slice.h"
+ #include "td/utils/SliceBuilder.h"
+ #include "td/utils/Status.h"
++#include "td/utils/Time.h"
+ #include "td/utils/tl_helpers.h"
+ #include "td/utils/tl_parsers.h"
+ 
+@@ -65,6 +69,7 @@ class FileDb final : public FileDbInterface {
+     }
+ 
+     void close(Promise<> promise) {
++      flush();
+       file_kv_safe_.reset();
+       LOG(INFO) << "FileDb is closed";
+       promise.set_value(Unit());
+@@ -72,96 +77,142 @@ class FileDb final : public FileDbInterface {
+     }
+ 
+     void load_file_data(const string &key, Promise<FileData> promise) {
++      flush();
+       promise.set_result(load_file_data_impl(actor_id(this), file_pmc(), key, max_file_db_id_));
+     }
+ 
+     void clear_file_data(FileDbId file_db_id, const string &remote_key, const string &local_key,
+                          const string &generate_key) {
+-      auto &pmc = file_pmc();
+-      pmc.begin_write_transaction().ensure();
++      update_max_file_db_id(file_db_id);
+ 
+-      if (file_db_id > max_file_db_id_) {
+-        pmc.set("file_id", to_string(file_db_id.get()));
+-        max_file_db_id_ = file_db_id;
+-      }
+-
+-      pmc.erase(PSTRING() << "file" << file_db_id.get());
++      add_change(PSTRING() << "file" << file_db_id.get(), {});
+       // LOG(DEBUG) << "ERASE " << format::as_hex_dump<4>(Slice(PSLICE() << "file" << file_db_id.get()));
+ 
+       if (!remote_key.empty()) {
+-        pmc.erase(remote_key);
++        add_change(remote_key, {});
+         // LOG(DEBUG) << "ERASE remote " << format::as_hex_dump<4>(Slice(remote_key));
+       }
+       if (!local_key.empty()) {
+-        pmc.erase(local_key);
++        add_change(local_key, {});
+         // LOG(DEBUG) << "ERASE local " << format::as_hex_dump<4>(Slice(local_key));
+       }
+       if (!generate_key.empty()) {
+-        pmc.erase(generate_key);
++        add_change(generate_key, {});
+       }
+ 
+-      pmc.commit_transaction().ensure();
++      on_changed();
+     }
+ 
+     void store_file_data(FileDbId file_db_id, const string &file_data, const string &remote_key,
+                          const string &local_key, const string &generate_key) {
+-      auto &pmc = file_pmc();
+-      pmc.begin_write_transaction().ensure();
+-
+-      if (file_db_id > max_file_db_id_) {
+-        pmc.set("file_id", to_string(file_db_id.get()));
+-        max_file_db_id_ = file_db_id;
+-      }
++      update_max_file_db_id(file_db_id);
+ 
+-      pmc.set(PSTRING() << "file" << file_db_id.get(), file_data);
++      add_change(PSTRING() << "file" << file_db_id.get(), file_data);
+ 
+       if (!remote_key.empty()) {
+-        pmc.set(remote_key, to_string(file_db_id.get()));
++        add_change(remote_key, to_string(file_db_id.get()));
+       }
+       if (!local_key.empty()) {
+-        pmc.set(local_key, to_string(file_db_id.get()));
++        add_change(local_key, to_string(file_db_id.get()));
+       }
+       if (!generate_key.empty()) {
+-        pmc.set(generate_key, to_string(file_db_id.get()));
++        add_change(generate_key, to_string(file_db_id.get()));
+       }
+ 
+-      pmc.commit_transaction().ensure();
++      on_changed();
+     }
+ 
+     void store_file_data_ref(FileDbId file_db_id, FileDbId new_file_db_id) {
+-      auto &pmc = file_pmc();
+-      pmc.begin_write_transaction().ensure();
+-
+-      if (file_db_id > max_file_db_id_) {
+-        pmc.set("file_id", to_string(file_db_id.get()));
+-        max_file_db_id_ = file_db_id;
+-      }
++      update_max_file_db_id(file_db_id);
+ 
+       do_store_file_data_ref(file_db_id, new_file_db_id);
+ 
+-      pmc.commit_transaction().ensure();
++      on_changed();
+     }
+ 
+     void optimize_refs(std::vector<FileDbId> file_db_ids, FileDbId main_file_db_id) {
+       LOG(INFO) << "Optimize " << file_db_ids.size() << " file_db_ids in file database to " << main_file_db_id.get();
+-      auto &pmc = file_pmc();
+-      pmc.begin_write_transaction().ensure();
+       for (size_t i = 0; i + 1 < file_db_ids.size(); i++) {
+         do_store_file_data_ref(file_db_ids[i], main_file_db_id);
+       }
+-      pmc.commit_transaction().ensure();
++
++      on_changed();
+     }
+ 
+    private:
++    static constexpr double MAX_PENDING_CHANGE_DELAY = 0.01;
++    static constexpr size_t MAX_PENDING_CHANGE_COUNT = 100;
++
+     FileDbId max_file_db_id_;
+     std::shared_ptr<SqliteKeyValueSafe> file_kv_safe_;
+ 
++    // a commit makes all other connections drop their page caches, so changes are written together;
++    // an empty value means that the key must be erased
++    FlatHashMap<string, string> pending_changes_;
++    size_t pending_change_count_ = 0;
++    double flush_at_ = 0;
++
+     SqliteKeyValue &file_pmc() {
+       return file_kv_safe_->get();
+     }
+ 
++    void update_max_file_db_id(FileDbId file_db_id) {
++      if (file_db_id > max_file_db_id_) {
++        add_change("file_id", to_string(file_db_id.get()));
++        max_file_db_id_ = file_db_id;
++      }
++    }
++
+     void do_store_file_data_ref(FileDbId file_db_id, FileDbId new_file_db_id) {
+-      file_pmc().set(PSTRING() << "file" << file_db_id.get(), PSTRING() << "@@" << new_file_db_id.get());
++      add_change(PSTRING() << "file" << file_db_id.get(), PSTRING() << "@@" << new_file_db_id.get());
++    }
++
++    void add_change(string key, string value) {
++      pending_changes_[std::move(key)] = std::move(value);
++    }
++
++    void on_changed() {
++      pending_change_count_++;
++      auto now = Time::now();
++      if (flush_at_ == 0) {
++        flush_at_ = now + MAX_PENDING_CHANGE_DELAY;
++      }
++      if (now < flush_at_ && pending_change_count_ < MAX_PENDING_CHANGE_COUNT) {
++        set_timeout_at(flush_at_);
++        return;
++      }
++      flush();
++    }
++
++    void timeout_expired() final {
++      flush();
++    }
++
++    void flush() {
++      pending_change_count_ = 0;
++      flush_at_ = 0;
++      cancel_timeout();
++      if (pending_changes_.empty()) {
++        return;
++      }
++
++      auto &pmc = file_pmc();
++      // files are often saved again without any changes; this is the only connection that changes the table
++      table_remove_if(pending_changes_, [&pmc](const auto &change) { return pmc.get(change.first) == change.second; });
++      if (pending_changes_.empty()) {
++        return;
++      }
++
++      pmc.begin_write_transaction().ensure();
++      for (const auto &change : pending_changes_) {
++        if (change.second.empty()) {
++          pmc.erase(change.first);
++        } else {
++          pmc.set(change.first, change.second);
++        }
++      }
++      pmc.commit_transaction().ensure();
++      pending_changes_.clear();
+     }
+   };
+ 
