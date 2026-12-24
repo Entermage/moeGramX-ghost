@@ -24,6 +24,7 @@ class FileDbWritesTest(unittest.TestCase):
             target.parent.mkdir(parents=True)
             target.write_bytes(subprocess.check_output(['git', '-C', str(TD_SOURCE), 'show', 'HEAD:' + FILE_DB]))
             subprocess.run(['git', 'apply', '--include=' + FILE_DB, str(patch)], cwd=tmp, check=True)
+            cls.patch = patch.read_text()
             cls.source = target.read_text()
             cls.writer = block(target, 'class FileDbActor final : public Actor')
 
@@ -57,8 +58,10 @@ class FileDbWritesTest(unittest.TestCase):
     def test_writer_is_the_only_one(self):
         # The check for changes reads outside of the transaction, so nothing else may write to the table
         self.assertEqual(len(re.findall(r'\.(?:set|erase|erase_batch|erase_by_prefix|set_all)\(', self.source)), 2)
-        users = subprocess.run(['git', '-C', str(TD_SOURCE), 'grep', '-n', '-E', r'file_db(_|_shared\(\))->pmc\(\)', 'HEAD', '--', 'td'],
+        table = r'file_db(_|_shared\(\))->pmc\(\)'
+        users = subprocess.run(['git', '-C', str(TD_SOURCE), 'grep', '-n', '-E', table, 'HEAD', '--', 'td'],
                                capture_output=True, text=True, check=True).stdout.splitlines()
+        users += [line for line in self.patch.splitlines() if re.match(r'\+.*' + table, line)]
         self.assertEqual(len(users), 2)
         for line in users:
             self.assertIn('->pmc().get_by_range(', line)
