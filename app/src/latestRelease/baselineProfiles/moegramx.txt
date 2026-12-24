@@ -1,0 +1,3 @@
+# Code of moegramX. The generated profile next to this file is upstream's and knows nothing of these classes
+Lmoe/kirao/mgx/**;
+HSPLmoe/kirao/mgx/**->**(**)**
