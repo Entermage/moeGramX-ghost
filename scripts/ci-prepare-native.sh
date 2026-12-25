@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare patched TDLib for latest/arm64-v8a (API 33) in an ephemeral GitHub Actions checkout.
+# Prepare patched TDLib and LevelDB for latest/arm64-v8a (API 33) in an ephemeral GitHub Actions checkout.
 # The upgraded Gradle tasks build and patch VPX, FFmpeg, Opus and AndroidX Media.
 # Never run the full setup/reset scripts, or reuse an unpatched TDLib binary.
 set -eo pipefail
@@ -36,15 +36,25 @@ fi
 td_source="$repo_root/tdlib/source/td"
 td_patch="$repo_root/patches/tdlib-ghost-mode.patch"
 [[ -f "$td_source/example/android/CMakeLists.txt" && -s "$td_patch" ]] || die 'TDLib source or Ghost patch is missing.'
-git -C "$td_source" diff --cached --quiet || die 'TDLib has unexpected staged changes.'
-if git -C "$td_source" diff --quiet; then
-  git -C "$td_source" apply --check "$td_patch" || die 'Ghost patch does not apply to this TDLib revision.'
-  git -C "$td_source" apply "$td_patch"
-fi
-# Reverse applicability alone is insufficient: reject any additional tracked edits.
-cmp -s "$td_patch" <(git -C "$td_source" diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --unified=3) ||
-  die 'TDLib changes must exactly match patches/tdlib-ghost-mode.patch.'
-git -C "$td_source" apply --reverse --check "$td_patch" || die 'Ghost patch verification failed.'
+leveldb_source="$repo_root/vkryl/leveldb/jni/leveldb"
+leveldb_patch="$repo_root/patches/leveldb-damaged-logs.patch"
+[[ -f "$leveldb_source/db/db_impl.cc" && -s "$leveldb_patch" ]] || die 'LevelDB source or its patch is missing.'
+
+apply_patch() {
+  local source="$1" patch="$2" name="${2##*/}"
+  git -C "$source" diff --cached --quiet || die "Unexpected staged changes where $name belongs."
+  if git -C "$source" diff --quiet; then
+    git -C "$source" apply --check "$patch" || die "$name does not apply to this revision."
+    git -C "$source" apply "$patch"
+  fi
+  # Reverse applicability alone is insufficient: reject any additional tracked edits.
+  cmp -s "$patch" <(git -C "$source" diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --unified=3) ||
+    die "Changes must exactly match patches/$name."
+  git -C "$source" apply --reverse --check "$patch" || die "$name verification failed."
+}
+apply_patch "$td_source" "$td_patch"
+# Gradle builds LevelDB from source
+apply_patch "$leveldb_source" "$leveldb_patch"
 
 verify_openssl() {
   local path="$1" pointer expected_hash expected_size actual_hash

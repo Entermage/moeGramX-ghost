@@ -1,0 +1,619 @@
+diff --git a/db/db_impl.cc b/db/db_impl.cc
+index ce4ef82..7ca1a96 100644
+--- a/db/db_impl.cc
++++ b/db/db_impl.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "db/db_impl.h"
+ 
++#include <unistd.h>
++
+ #include <algorithm>
+ #include <atomic>
+ #include <cstdint>
+@@ -146,6 +148,9 @@ DBImpl::DBImpl(const Options& raw_options, const std::string& dbname)
+       tmp_batch_(new WriteBatch),
+       background_compaction_scheduled_(false),
+       manual_compaction_(nullptr),
++      found_damaged_log_(false),
++      unread_log_number_(0),
++      unread_log_size_(0),
+       versions_(new VersionSet(dbname_, &options_, table_cache_,
+                                &internal_comparator_)) {}
+ 
+@@ -378,10 +383,24 @@ Status DBImpl::Recover(VersionEdit* edit, bool* save_manifest) {
+   if (versions_->LastSequence() < max_sequence) {
+     versions_->SetLastSequence(max_sequence);
+   }
++  // New changes have to be newer than those that could not be read. A change
++  // takes more than one byte.
++  versions_->SetLastSequence(versions_->LastSequence() + unread_log_size_);
+ 
+   return Status::OK();
+ }
+ 
++void DBImpl::KeepUnreadLog(uint64_t log_number) {
++  mutex_.AssertHeld();
++  if (unread_log_number_ == 0) {
++    unread_log_number_ = log_number;
++  }
++  uint64_t size;
++  if (env_->GetFileSize(LogFileName(dbname_, log_number), &size).ok()) {
++    unread_log_size_ += size;
++  }
++}
++
+ Status DBImpl::RecoverLogFile(uint64_t log_number, bool last_log,
+                               bool* save_manifest, VersionEdit* edit,
+                               SequenceNumber* max_sequence) {
+@@ -405,6 +424,7 @@ Status DBImpl::RecoverLogFile(uint64_t log_number, bool last_log,
+   SequentialFile* file;
+   Status status = env_->NewSequentialFile(fname, &file);
+   if (!status.ok()) {
++    KeepUnreadLog(log_number);
+     MaybeIgnoreError(&status);
+     return status;
+   }
+@@ -468,12 +488,37 @@ Status DBImpl::RecoverLogFile(uint64_t log_number, bool last_log,
+ 
+   delete file;
+ 
+-  // See if we should keep reusing the last log file.
+-  if (status.ok() && options_.reuse_logs && last_log && compactions == 0) {
++  if (reader.ReadFailed()) {
++    KeepUnreadLog(log_number);
++  }
++
++  const bool is_damaged =
++      reader.FoundDamage() && !options_.reuse_damaged_files;
++  if (is_damaged) {
++    // Also when nothing could be read: the damaged file must become obsolete.
++    Log(options_.info_log, "Not reusing damaged log %s \n", fname.c_str());
++    *save_manifest = true;
++    found_damaged_log_ = true;
++  }
++
++  // See if we should keep reusing the last log file. If it could not be read,
++  // it may be damaged.
++  if (status.ok() && options_.reuse_logs && last_log && compactions == 0 &&
++      !is_damaged && !reader.ReadFailed()) {
+     assert(logfile_ == nullptr);
+     assert(log_ == nullptr);
+     assert(mem_ == nullptr);
+     uint64_t lfile_size;
++    if (reader.FoundDamage() && env_->GetFileSize(fname, &lfile_size).ok() &&
++        lfile_size % log::kBlockSize != 0) {
++      // What follows the damage in its block is not read again, so the next
++      // changes have to go to the next block. The gap takes no space. If this
++      // fails, they are written to the damaged block, as if it was intact.
++      lfile_size += log::kBlockSize - lfile_size % log::kBlockSize;
++      if (::truncate(fname.c_str(), static_cast<off_t>(lfile_size)) != 0) {
++        Log(options_.info_log, "Cannot extend log %s \n", fname.c_str());
++      }
++    }
+     if (env_->GetFileSize(fname, &lfile_size).ok() &&
+         env_->NewAppendableFile(fname, &logfile_).ok()) {
+       Log(options_.info_log, "Reusing old log %s \n", fname.c_str());
+@@ -1501,6 +1546,25 @@ Status DB::Delete(const WriteOptions& opt, const Slice& key) {
+ DB::~DB() = default;
+ 
+ Status DB::Open(const Options& options, const std::string& dbname, DB** dbptr) {
++  bool found_damage = false;
++  Status s = DBImpl::OpenOnce(options, dbname, dbptr, &found_damage);
++  if (s.IsIOError() && found_damage && options.reuse_logs &&
++      !options.reuse_damaged_files) {
++    // Replacing a damaged file needs free space. Everything that can be read
++    // is still there, so go on with the files as they are: a damaged log is
++    // replaced the next time the database is opened, a damaged manifest with
++    // the first change that has to be recorded there.
++    Options reuse_options = options;
++    reuse_options.reuse_damaged_files = true;
++    if (DBImpl::OpenOnce(reuse_options, dbname, dbptr, &found_damage).ok()) {
++      s = Status::OK();
++    }
++  }
++  return s;
++}
++
++Status DBImpl::OpenOnce(const Options& options, const std::string& dbname,
++                        DB** dbptr, bool* found_damage) {
+   *dbptr = nullptr;
+ 
+   DBImpl* impl = new DBImpl(options, dbname);
+@@ -1509,9 +1573,10 @@ Status DB::Open(const Options& options, const std::string& dbname, DB** dbptr) {
+   // Recover handles create_if_missing, error_if_exists
+   bool save_manifest = false;
+   Status s = impl->Recover(&edit, &save_manifest);
++  uint64_t new_log_number = 0;
+   if (s.ok() && impl->mem_ == nullptr) {
+     // Create new log and a corresponding memtable.
+-    uint64_t new_log_number = impl->versions_->NewFileNumber();
++    new_log_number = impl->versions_->NewFileNumber();
+     WritableFile* lfile;
+     s = options.env->NewWritableFile(LogFileName(dbname, new_log_number),
+                                      &lfile);
+@@ -1526,9 +1591,17 @@ Status DB::Open(const Options& options, const std::string& dbname, DB** dbptr) {
+   }
+   if (s.ok() && save_manifest) {
+     edit.SetPrevLogNumber(0);  // No older logs needed after recovery.
+-    edit.SetLogNumber(impl->logfile_number_);
++    edit.SetLogNumber(impl->unread_log_number_ != 0
++                          ? std::min(impl->unread_log_number_,
++                                     impl->logfile_number_)
++                          : impl->logfile_number_);
++    if (impl->found_damaged_log_) {
++      impl->versions_->StartNewManifest();
++    }
+     s = impl->versions_->LogAndApply(&edit, &impl->mutex_);
+   }
++  *found_damage =
++      impl->found_damaged_log_ || impl->versions_->NeedsNewManifest();
+   if (s.ok()) {
+     impl->RemoveObsoleteFiles();
+     impl->MaybeScheduleCompaction();
+@@ -1538,6 +1611,11 @@ Status DB::Open(const Options& options, const std::string& dbname, DB** dbptr) {
+     assert(impl->mem_ != nullptr);
+     *dbptr = impl;
+   } else {
++    if (new_log_number != 0) {
++      // Otherwise the log before it would not be the last one anymore, and
++      // could not be reused either.
++      options.env->RemoveFile(LogFileName(dbname, new_log_number));
++    }
+     delete impl;
+   }
+   return s;
+diff --git a/db/db_impl.h b/db/db_impl.h
+index c7b0172..7a1309b 100644
+--- a/db/db_impl.h
++++ b/db/db_impl.h
+@@ -105,6 +105,11 @@ class DBImpl : public DB {
+                                 SequenceNumber* latest_snapshot,
+                                 uint32_t* seed);
+ 
++  // Opens the database with these options only, see DB::Open(). Sets
++  // *found_damage if a damaged file has to be replaced.
++  static Status OpenOnce(const Options& options, const std::string& dbname,
++                         DB** dbptr, bool* found_damage);
++
+   Status NewDB();
+ 
+   // Recover the descriptor from persistent storage.  May do a significant
+@@ -123,6 +128,9 @@ class DBImpl : public DB {
+   // Errors are recorded in bg_error_.
+   void CompactMemTable() EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+ 
++  // Keeps the log for the next start.
++  void KeepUnreadLog(uint64_t log_number) EXCLUSIVE_LOCKS_REQUIRED(mutex_);
++
+   Status RecoverLogFile(uint64_t log_number, bool last_log, bool* save_manifest,
+                         VersionEdit* edit, SequenceNumber* max_sequence)
+       EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+@@ -202,6 +210,14 @@ class DBImpl : public DB {
+   // Have we encountered a background error in paranoid mode?
+   Status bg_error_ GUARDED_BY(mutex_);
+ 
++  // A log is being replaced because of a damaged part
++  bool found_damaged_log_ GUARDED_BY(mutex_);
++
++  // The first log that could not be read (0 if none), and the size of all of
++  // them. The next start may be able to read it.
++  uint64_t unread_log_number_ GUARDED_BY(mutex_);
++  uint64_t unread_log_size_ GUARDED_BY(mutex_);
++
+   CompactionStats stats_[config::kNumLevels] GUARDED_BY(mutex_);
+ };
+ 
+diff --git a/db/log_reader.cc b/db/log_reader.cc
+index 9880279..fbde0e7 100644
+--- a/db/log_reader.cc
++++ b/db/log_reader.cc
+@@ -26,7 +26,9 @@ Reader::Reader(SequentialFile* file, Reporter* reporter, bool checksum,
+       last_record_offset_(0),
+       end_of_buffer_offset_(0),
+       initial_offset_(initial_offset),
+-      resyncing_(initial_offset > 0) {}
++      resyncing_(initial_offset > 0),
++      found_damage_(false),
++      read_failed_(false) {}
+ 
+ Reader::~Reader() { delete[] backing_store_; }
+ 
+@@ -147,6 +149,7 @@ bool Reader::ReadRecord(Slice* record, std::string* scratch) {
+           // writing a physical record but before completing the next; don't
+           // treat it as a corruption, just ignore the entire logical record.
+           scratch->clear();
++          found_damage_ = true;
+         }
+         return false;
+ 
+@@ -180,6 +183,7 @@ void Reader::ReportCorruption(uint64_t bytes, const char* reason) {
+ }
+ 
+ void Reader::ReportDrop(uint64_t bytes, const Status& reason) {
++  found_damage_ = true;
+   if (reporter_ != nullptr &&
+       end_of_buffer_offset_ - buffer_.size() - bytes >= initial_offset_) {
+     reporter_->Corruption(static_cast<size_t>(bytes), reason);
+@@ -196,6 +200,7 @@ unsigned int Reader::ReadPhysicalRecord(Slice* result) {
+         end_of_buffer_offset_ += buffer_.size();
+         if (!status.ok()) {
+           buffer_.clear();
++          read_failed_ = true;
+           ReportDrop(kBlockSize, status);
+           eof_ = true;
+           return kEof;
+@@ -208,6 +213,7 @@ unsigned int Reader::ReadPhysicalRecord(Slice* result) {
+         // end of the file, which can be caused by the writer crashing in the
+         // middle of writing the header. Instead of considering this an error,
+         // just report EOF.
++        found_damage_ = found_damage_ || !buffer_.empty();
+         buffer_.clear();
+         return kEof;
+       }
+@@ -229,6 +235,7 @@ unsigned int Reader::ReadPhysicalRecord(Slice* result) {
+       // If the end of the file has been reached without reading |length| bytes
+       // of payload, assume the writer died in the middle of writing the record.
+       // Don't report a corruption.
++      found_damage_ = true;
+       return kEof;
+     }
+ 
+@@ -236,6 +243,7 @@ unsigned int Reader::ReadPhysicalRecord(Slice* result) {
+       // Skip zero length record without reporting any drops since
+       // such records are produced by the mmap based writing code in
+       // env_posix.cc that preallocates file regions.
++      found_damage_ = true;
+       buffer_.clear();
+       return kBadRecord;
+     }
+diff --git a/db/log_reader.h b/db/log_reader.h
+index ba711f8..6b69f95 100644
+--- a/db/log_reader.h
++++ b/db/log_reader.h
+@@ -60,6 +60,17 @@ class Reader {
+   // Undefined before the first call to ReadRecord.
+   uint64_t LastRecordOffset();
+ 
++  // Returns true if anything but complete valid records was found so far,
++  // even if it is not reported: preallocated zeros, or a record cut by the end
++  // of the file. Records appended to such a file would be dropped by the next
++  // reader together with the damaged part, so it must not be reused.
++  //
++  // A file that could not be read is not known to be damaged.
++  bool FoundDamage() const { return found_damage_ && !read_failed_; }
++
++  // Returns true if reading the file failed, so another try may find more.
++  bool ReadFailed() const { return read_failed_; }
++
+  private:
+   // Extend record types with the following special values
+   enum {
+@@ -104,6 +115,10 @@ class Reader {
+   // particular, a run of kMiddleType and kLastType records can be silently
+   // skipped in this mode
+   bool resyncing_;
++
++  // See FoundDamage()
++  bool found_damage_;
++  bool read_failed_;
+ };
+ 
+ }  // namespace log
+diff --git a/db/repair.cc b/db/repair.cc
+index 97a27c6..774ea00 100644
+--- a/db/repair.cc
++++ b/db/repair.cc
+@@ -8,7 +8,7 @@
+ //     (a) smallest/largest for the table
+ //     (b) largest sequence number in the table
+ // (3) We generate descriptor contents:
+-//      - log number is set to zero
++//      - log number is set to a new one: all logs have been converted
+ //      - next-file-number is set to 1 + largest file number we found
+ //      - last-sequence-number is set to largest sequence# found across
+ //        all tables (see 2c)
+@@ -24,6 +24,8 @@
+ //   Store per-table metadata (smallest, largest, largest-seq#, ...)
+ //   in the table's meta section to speed up ScanTable.
+ 
++#include <algorithm>
++
+ #include "db/builder.h"
+ #include "db/db_impl.h"
+ #include "db/dbformat.h"
+@@ -70,10 +72,23 @@ class Repairer {
+   Status Run() {
+     Status status = FindFiles();
+     if (status.ok()) {
+-      ConvertLogFilesToTables();
++      status = ConvertLogFilesToTables();
++    }
++    if (status.ok()) {
+       ExtractMetaData();
+       status = WriteDescriptor();
+     }
++    if (status.ok()) {
++      // Their content is in the new descriptor now.
++      for (size_t i = 0; i < logs_.size(); i++) {
++        ArchiveFile(LogFileName(dbname_, logs_[i]));
++      }
++    } else {
++      // The logs are still used. Do not fill the disk with a copy each time.
++      for (size_t i = 0; i < converted_logs_.size(); i++) {
++        env_->RemoveFile(TableFileName(dbname_, converted_logs_[i]));
++      }
++    }
+     if (status.ok()) {
+       unsigned long long bytes = 0;
+       for (size_t i = 0; i < tables_.size(); i++) {
+@@ -109,12 +124,12 @@ class Repairer {
+     FileType type;
+     for (size_t i = 0; i < filenames.size(); i++) {
+       if (ParseFileName(filenames[i], &number, &type)) {
++        if (number + 1 > next_file_number_) {
++          next_file_number_ = number + 1;
++        }
+         if (type == kDescriptorFile) {
+           manifests_.push_back(filenames[i]);
+         } else {
+-          if (number + 1 > next_file_number_) {
+-            next_file_number_ = number + 1;
+-          }
+           if (type == kLogFile) {
+             logs_.push_back(number);
+           } else if (type == kTableFile) {
+@@ -128,16 +143,21 @@ class Repairer {
+     return status;
+   }
+ 
+-  void ConvertLogFilesToTables() {
++  Status ConvertLogFilesToTables() {
++    // The table with the highest number is read first, so it has to come from
++    // the newest log.
++    std::sort(logs_.begin(), logs_.end());
+     for (size_t i = 0; i < logs_.size(); i++) {
+-      std::string logname = LogFileName(dbname_, logs_[i]);
+       Status status = ConvertLogToTable(logs_[i]);
+       if (!status.ok()) {
+-        Log(options_.info_log, "Log #%llu: ignoring conversion error: %s",
++        // Probably a full disk. Without this log its changes would be lost, so
++        // leave everything as it is and repair the database another time.
++        Log(options_.info_log, "Log #%llu: conversion error: %s",
+             (unsigned long long)logs_[i], status.ToString().c_str());
++        return status;
+       }
+-      ArchiveFile(logname);
+     }
++    return Status::OK();
+   }
+ 
+   Status ConvertLogToTable(uint64_t log) {
+@@ -170,7 +190,7 @@ class Repairer {
+     // corruptions cause entire commits to be skipped instead of
+     // propagating bad information (like overly large sequence
+     // numbers).
+-    log::Reader reader(lfile, &reporter, false /*do not checksum*/,
++    log::Reader reader(lfile, &reporter, true /*checksum*/,
+                        0 /*initial_offset*/);
+ 
+     // Read all the records and add to a memtable
+@@ -210,6 +230,7 @@ class Repairer {
+     if (status.ok()) {
+       if (meta.file_size > 0) {
+         table_numbers_.push_back(meta.number);
++        converted_logs_.push_back(meta.number);
+       }
+     }
+     Log(options_.info_log, "Log #%llu: %d ops saved to Table #%llu %s",
+@@ -361,7 +382,10 @@ class Repairer {
+     }
+ 
+     edit_.SetComparatorName(icmp_.user_comparator()->Name());
+-    edit_.SetLogNumber(0);
++    // All logs have been converted. They must not be read again if they cannot
++    // be moved away: that would hide newer changes behind older ones.
++    edit_.SetLogNumber(next_file_number_++);
++    const uint64_t manifest_number = next_file_number_++;
+     edit_.SetNextFile(next_file_number_);
+     edit_.SetLastSequence(max_sequence);
+ 
+@@ -389,18 +413,22 @@ class Repairer {
+     if (!status.ok()) {
+       env_->RemoveFile(tmp);
+     } else {
+-      // Discard older manifests
+-      for (size_t i = 0; i < manifests_.size(); i++) {
+-        ArchiveFile(dbname_ + "/" + manifests_[i]);
+-      }
+-
+-      // Install new manifest
+-      status = env_->RenameFile(tmp, DescriptorFileName(dbname_, 1));
++      // Install new manifest. If that fails, the older one is still used.
++      const std::string manifest = DescriptorFileName(dbname_, manifest_number);
++      status = env_->RenameFile(tmp, manifest);
+       if (status.ok()) {
+-        status = SetCurrentFile(env_, dbname_, 1);
++        status = SetCurrentFile(env_, dbname_, manifest_number);
++        if (!status.ok()) {
++          env_->RemoveFile(manifest);
++        }
+       } else {
+         env_->RemoveFile(tmp);
+       }
++
++      // Discard older manifests
++      for (size_t i = 0; status.ok() && i < manifests_.size(); i++) {
++        ArchiveFile(dbname_ + "/" + manifests_[i]);
++      }
+     }
+     return status;
+   }
+@@ -438,14 +466,30 @@ class Repairer {
+   std::vector<std::string> manifests_;
+   std::vector<uint64_t> table_numbers_;
+   std::vector<uint64_t> logs_;
++  std::vector<uint64_t> converted_logs_;  // Their tables
+   std::vector<TableInfo> tables_;
+   uint64_t next_file_number_;
+ };
+ }  // namespace
+ 
+ Status RepairDB(const std::string& dbname, const Options& options) {
+-  Repairer repairer(dbname, options);
+-  return repairer.Run();
++  Status status;
++  {
++    Repairer repairer(dbname, options);
++    status = repairer.Run();
++  }
++  if (status.ok()) {
++    // All tables are in level 0 now, where the one with the highest number
++    // is taken for the newest. But tables made by a compaction have high
++    // numbers and old content. Merge them, which looks at the sequence
++    // numbers. Without space for that the database can still be used.
++    DB* db;
++    if (DB::Open(options, dbname, &db).ok()) {
++      db->CompactRange(nullptr, nullptr);
++      delete db;
++    }
++  }
++  return status;
+ }
+ 
+ }  // namespace leveldb
+diff --git a/db/version_set.cc b/db/version_set.cc
+index 4e37bf9..bfcecd2 100644
+--- a/db/version_set.cc
++++ b/db/version_set.cc
+@@ -745,6 +745,7 @@ VersionSet::VersionSet(const std::string& dbname, const Options* options,
+       prev_log_number_(0),
+       descriptor_file_(nullptr),
+       descriptor_log_(nullptr),
++      start_new_manifest_(false),
+       dummy_versions_(this),
+       current_(nullptr) {
+   AppendVersion(new Version(this));
+@@ -786,6 +787,11 @@ Status VersionSet::LogAndApply(VersionEdit* edit, port::Mutex* mu) {
+     edit->SetPrevLogNumber(prev_log_number_);
+   }
+ 
++  const uint64_t old_manifest_file_number = manifest_file_number_;
++  if (start_new_manifest_) {
++    manifest_file_number_ = NewFileNumber();
++  }
++
+   edit->SetNextFile(next_file_number_);
+   edit->SetLastSequence(last_sequence_);
+ 
+@@ -803,7 +809,7 @@ Status VersionSet::LogAndApply(VersionEdit* edit, port::Mutex* mu) {
+   Status s;
+   if (descriptor_log_ == nullptr) {
+     // No reason to unlock *mu here since we only hit this path in the
+-    // first call to LogAndApply (when opening the database).
++    // first call to LogAndApply (usually when opening the database).
+     assert(descriptor_file_ == nullptr);
+     new_manifest_file = DescriptorFileName(dbname_, manifest_file_number_);
+     s = env_->NewWritableFile(new_manifest_file, &descriptor_file_);
+@@ -844,8 +850,10 @@ Status VersionSet::LogAndApply(VersionEdit* edit, port::Mutex* mu) {
+     AppendVersion(v);
+     log_number_ = edit->log_number_;
+     prev_log_number_ = edit->prev_log_number_;
++    start_new_manifest_ = false;
+   } else {
+     delete v;
++    manifest_file_number_ = old_manifest_file_number;
+     if (!new_manifest_file.empty()) {
+       delete descriptor_log_;
+       delete descriptor_file_;
+@@ -898,6 +906,7 @@ Status VersionSet::Recover(bool* save_manifest) {
+   uint64_t prev_log_number = 0;
+   Builder builder(this, current_);
+   int read_records = 0;
++  bool is_damaged = false;
+ 
+   {
+     LogReporter reporter;
+@@ -943,6 +952,7 @@ Status VersionSet::Recover(bool* save_manifest) {
+         have_last_sequence = true;
+       }
+     }
++    is_damaged = reader.FoundDamage();
+   }
+   delete file;
+   file = nullptr;
+@@ -977,7 +987,16 @@ Status VersionSet::Recover(bool* save_manifest) {
+     prev_log_number_ = prev_log_number;
+ 
+     // See if we can reuse the existing MANIFEST file.
+-    if (ReuseManifest(dscname, current)) {
++    FileType manifest_type;
++    uint64_t manifest_number;
++    if (is_damaged && ParseFileName(current, &manifest_number, &manifest_type)) {
++      // Records appended to it would be lost, and with them the only reference
++      // to files that replaced others. Without space for a new one it can wait
++      // until there is something to record.
++      manifest_file_number_ = manifest_number;
++      StartNewManifest();
++      *save_manifest = *save_manifest || !options_->reuse_damaged_files;
++    } else if (ReuseManifest(dscname, current)) {
+       // No need to save new manifest
+     } else {
+       *save_manifest = true;
+@@ -1022,6 +1041,14 @@ bool VersionSet::ReuseManifest(const std::string& dscname,
+   return true;
+ }
+ 
++void VersionSet::StartNewManifest() {
++  delete descriptor_log_;
++  delete descriptor_file_;
++  descriptor_log_ = nullptr;
++  descriptor_file_ = nullptr;
++  start_new_manifest_ = true;
++}
++
+ void VersionSet::MarkFileNumberUsed(uint64_t number) {
+   if (next_file_number_ <= number) {
+     next_file_number_ = number + 1;
+diff --git a/db/version_set.h b/db/version_set.h
+index ea0c925..60b7333 100644
+--- a/db/version_set.h
++++ b/db/version_set.h
+@@ -187,6 +187,13 @@ class VersionSet {
+   // Return the current version.
+   Version* current() const { return current_; }
+ 
++  // Make the next LogAndApply() write a new MANIFEST, even if the existing one
++  // could be reused. Until that succeeds, the existing one stays unchanged.
++  void StartNewManifest();
++
++  // Returns true if a new MANIFEST has to be, but is not written yet.
++  bool NeedsNewManifest() const { return start_new_manifest_; }
++
+   // Return the current manifest file number
+   uint64_t ManifestFileNumber() const { return manifest_file_number_; }
+ 
+@@ -307,6 +314,7 @@ class VersionSet {
+   // Opened lazily
+   WritableFile* descriptor_file_;
+   log::Writer* descriptor_log_;
++  bool start_new_manifest_;  // manifest_file_number_ is the existing one
+   Version dummy_versions_;  // Head of circular doubly-linked list of versions.
+   Version* current_;        // == dummy_versions_.prev_
+ 
+diff --git a/include/leveldb/options.h b/include/leveldb/options.h
+index d755f46..d1532c0 100644
+--- a/include/leveldb/options.h
++++ b/include/leveldb/options.h
+@@ -141,6 +141,11 @@ struct LEVELDB_EXPORT Options {
+   // Default: currently false, but may become true later.
+   bool reuse_logs = false;
+ 
++  // By default files with a damaged part are replaced instead of reused,
++  // because records appended to them would be dropped by the next reader.
++  // DB::Open() sets this when they cannot be replaced, e.g. on a full disk.
++  bool reuse_damaged_files = false;
++
+   // If non-null, use the specified filter policy to reduce disk reads.
+   // Many applications will benefit from passing the result of
+   // NewBloomFilterPolicy() here.

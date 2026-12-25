@@ -135,13 +135,14 @@ flowchart LR
 - `app/src/main/java/moe/kirao/mgx/ui/SettingsMoexController.java`：Ghost Mode、过滤和 Shadow Ban 等设置入口。
 - `tdlib/`：TDLib Java API、原生源码和构建配置。
 - `patches/tdlib-ghost-mode.patch`：相对 `tdlib/source/td` 的原生定制，包含 Ghost Mode 的已读、在线状态、未读提及和反应内容回执逻辑，临时推送通知向完整消息通知的交接，刚设的定时消息不被晚到的服务器列表删掉，以及文件记录的合并写入。
+- `patches/leveldb-damaged-logs.patch`：相对 `vkryl/leveldb/jni/leveldb`，设置文件损坏后不再沿用坏掉的日志（见“数据与配置”）。
 - `tgcalls/`：Telegram 通话相关模块。
 - `vkryl/`：UI、核心工具和 LevelDB 等基础模块。
 - `extension/`：按构建配置选用的扩展实现。
 - `buildSrc/`：Gradle 插件、代码生成和构建任务。
 - `scripts/setup.sh`：交互式生成本地构建配置。
 - `.github/workflows/android-arm64.yml`：GitHub Actions 的 ARM64 正式签名构建与 APK 下载产物。
-- `scripts/ci-prepare-native.sh`：CI 中应用带上下文的 Ghost Mode 与通知交接补丁并重建 TDLib；VPX、FFmpeg、Opus 和 AndroidX Media 的准备改由 Gradle 任务处理。
+- `scripts/ci-prepare-native.sh`：CI 中应用带上下文的 Ghost Mode 与通知交接补丁并重建 TDLib，同时应用 LevelDB 补丁（由 Gradle 编译）；VPX、FFmpeg、Opus 和 AndroidX Media 的准备改由 Gradle 任务处理。
 - `scripts/ci-configure.py`：从 CI Secrets 生成临时签名和构建配置，结束后清理。
 
 ## 关键执行流程
@@ -431,6 +432,8 @@ Google 构建通过 `FirebaseListenerService` 接收 FCM，再唤醒账号和 TD
 - Android 设置及其他 TGX 配置：由上游 `Settings` 等组件管理。
 - 下载文件和媒体缓存：由 TDLib 与 Android 存储策略共同管理。
 
+`MoexConfig` 和主设置 `files/pmc/db` 用同一份 LevelDB，并开启 `reuse_logs`：重启后接着写原来的日志，避免每次启动都生成新文件。突然断电或强制关机可能在日志里留下一段零或半条记录，原版恢复时读到这里就跳过所在的 32 KB 块，却仍把新内容接在后面，于是之后改的设置每次重启都丢失，没有任何提示；清单文件（MANIFEST）坏掉时还可能打不开数据库。补丁让读取器记住是否遇到过不完整的内容，遇到就把已读出的数据存成新表、换新日志和清单，并删掉坏文件；完好的文件照旧沿用，正常启动不多写任何内容。存储空间不足、写不出新文件时，退回原版的打开方式继续使用旧日志，等有空间后的下一次启动再整理，这期间的改动从下一个 32 KB 块开始写，不会跟着坏段一起被跳过；但坏掉的清单在任何情况下都不再追加，只会换新的，因为追加的内容下次读不到，对应的表会被当作无用文件删除；读取失败（不是内容损坏）不会触发整理，没读到的日志保留到下次启动（除非这次写入超过约 64 KB，那时日志会换成新表，旧日志被删），这次的改动写进新日志，序号排在它之后，不会被里面的旧值盖住；`RepairDB` 按新旧顺序转换日志，任何一个失败就停下，把日志全部留在原处并删掉这次生成的表，下次打开再试；`CURRENT` 切换到新清单后才把旧清单和日志移进 `lost` 目录（原版先移走再写，空间不足时会丢设置，或让旧值盖住新值）。修复时读日志也校验校验和，避免把清零一半的值当成设置；最后把所有表合并一次，因为压缩生成的表编号大、内容却可能更旧，而第 0 层只认编号。坏段之后的旧内容不恢复，因为用户每次启动看到的本来就是坏段之前的状态。
+
 项目没有自建业务后端。主要外部服务是 Telegram MTProto、Firebase Cloud Messaging，以及构建时声明的 Google/地图等可选服务。
 
 ## 构建配置与敏感信息
@@ -451,6 +454,8 @@ Gradle 的 `AppConfigurationPlugin` / `AppConfigurationSource` 读取 `version.p
 ABIS=arm64-v8a scripts/setup.sh
 git -C tdlib/source/td apply --check ../../../patches/tdlib-ghost-mode.patch
 git -C tdlib/source/td apply ../../../patches/tdlib-ghost-mode.patch
+git -C vkryl/leveldb/jni/leveldb apply --check ../../../../patches/leveldb-damaged-logs.patch
+git -C vkryl/leveldb/jni/leveldb apply ../../../../patches/leveldb-damaged-logs.patch
 # 从 tdlib/source/td/example/android 生成宿主代码，再交叉编译 ARM64 libtdjni.so。
 # 使用 NDK 30、ANDROID_PLATFORM=android-33、c++_shared、-mbranch-protection=standard，
 # 并通过 CMAKE_PROJECT_TdAndroid_INCLUDE 引入 tdlib/source/tdlib-flags.cmake（PGO 与 LTO，
