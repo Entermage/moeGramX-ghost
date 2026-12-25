@@ -1355,6 +1355,9 @@ dependencies {
   // ZXing: https://github.com/zxing/zxing/blob/master/CHANGES
   implementation(libs.google.zxing.core)
 
+  // OpenStreetMap: https://github.com/osmdroid/osmdroid/releases
+  implementation(libs.osmdroid)
+
   // subsampling-scale-image-view: https://github.com/davemorrissey/subsampling-scale-image-view
   implementation(libs.subsamplingScaleImageView)
 

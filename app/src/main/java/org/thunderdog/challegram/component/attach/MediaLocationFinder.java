@@ -27,12 +27,11 @@ import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.Log;
 import org.thunderdog.challegram.telegram.Tdlib;
 import org.thunderdog.challegram.unsorted.AppContext;
-import org.thunderdog.challegram.util.CancellableResultHandler;
 
 import java.util.ArrayList;
 import java.util.List;
 
-import tgx.td.ChatId;
+import moe.kirao.mgx.maps.PlaceSearch;
 
 public class MediaLocationFinder {
   private static MediaLocationFinder instance;
@@ -73,47 +72,25 @@ public class MediaLocationFinder {
     return null;
   }
 
-  public static CancellableResultHandler findNearbyPlaces (final Tdlib tdlib, final long chatId, final Location location, final @Nullable String q, final Callback callback) {
-    if (callback == null) {
-      throw new IllegalArgumentException();
-    }
-
-    TdApi.Location userLocation = new TdApi.Location(location.getLatitude(), location.getLongitude(), location.getAccuracy());
-
-    CancellableResultHandler handler = new CancellableResultHandler() {
-      @Override
-      public void processResult (TdApi.Object object) {
-        switch (object.getConstructor()) {
-          case TdApi.Chat.CONSTRUCTOR: {
-            TdApi.Chat chat = (TdApi.Chat) object;
-            tdlib.client().send(new TdApi.GetInlineQueryResults(ChatId.toUserId(chat.id), chatId, userLocation, q, null), this);
-            break;
-          }
-          case TdApi.InlineQueryResults.CONSTRUCTOR: {
-            TdApi.InlineQueryResults results = (TdApi.InlineQueryResults) object;
-            List<MediaLocationData> list = new ArrayList<>(results.results.length);
-            for (TdApi.InlineQueryResult result : results.results) {
-              if (result.getConstructor() == TdApi.InlineQueryResultVenue.CONSTRUCTOR) {
-                list.add(new MediaLocationData(tdlib, (TdApi.InlineQueryResultVenue) result, userLocation));
-              }
-            }
-            tdlib.ui().post(() -> callback.onNearbyPlacesLoaded(this, location, results.inlineQueryId, list, results.nextOffset));
-            break;
-          }
-          case TdApi.Error.CONSTRUCTOR: {
-            tdlib.ui().post(() -> callback.onNearbyPlacesErrorLoading(this, location, (TdApi.Error) object));
-            break;
-          }
-        }
+  /** @param q null for places around the location */
+  public static PlaceSearch.Request findNearbyPlaces (Tdlib tdlib, Location location, @Nullable String q, Callback callback) {
+    return PlaceSearch.find(location.getLatitude(), location.getLongitude(), q, (request, places) -> {
+      if (places == null) {
+        callback.onNearbyPlacesErrorLoading(request, location);
+        return;
       }
-    };
-
-    tdlib.client().send(new TdApi.SearchPublicChat(tdlib.getVenueSearchBotUsername()), handler);
-    return handler;
+      TdApi.Location center = new TdApi.Location(location.getLatitude(), location.getLongitude(), location.getAccuracy());
+      List<MediaLocationData> list = new ArrayList<>(places.size());
+      for (PlaceSearch.Place place : places) {
+        TdApi.Location position = new TdApi.Location(place.latitude, place.longitude, 0);
+        list.add(new MediaLocationData(tdlib, new TdApi.Venue(position, place.title, place.address, "", place.id, ""), center));
+      }
+      callback.onNearbyPlacesLoaded(request, location, list);
+    });
   }
 
   public interface Callback {
-    void onNearbyPlacesLoaded (CancellableResultHandler call, Location location, long queryId, List<MediaLocationData> result, @Nullable String nextOffset);
-    void onNearbyPlacesErrorLoading (CancellableResultHandler call, Location location, TdApi.Error error);
+    void onNearbyPlacesLoaded (PlaceSearch.Request call, Location location, List<MediaLocationData> result);
+    void onNearbyPlacesErrorLoading (PlaceSearch.Request call, Location location);
   }
 }

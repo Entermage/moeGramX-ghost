@@ -18,6 +18,7 @@ import androidx.annotation.Nullable;
 
 import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.U;
+import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.data.TD;
 import org.thunderdog.challegram.loader.ImageFile;
 import org.thunderdog.challegram.loader.ImageFileRemote;
@@ -89,11 +90,20 @@ public class MediaLocationData {
     return venue.address;
   }
 
+  public String getSubtitle () {
+    String distance = Lang.shortDistance(this.distance);
+    return StringUtils.isEmpty(venue.address) ? distance : distance + " · " + venue.address;
+  }
+
   public ImageFileRemote getIconImage () {
     return icon;
   }
 
   public TdApi.InputMessageVenue convertToInputMessage () {
+    if (StringUtils.isEmpty(venue.provider)) {
+      // The identifier only tells places in the list apart. Without a provider it means nothing to others.
+      return new TdApi.InputMessageVenue(new TdApi.Venue(venue.location, venue.title, venue.address, "", "", ""));
+    }
     return new TdApi.InputMessageVenue(venue);
   }
 }

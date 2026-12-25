@@ -995,7 +995,7 @@ public class TGMessageLocation extends TGMessage implements LiveLocationManager.
   }
 
   private static String longitudeStr (double longitude) {
-    String direction = (longitude > 0) ? "W" : "E";
+    String direction = (longitude > 0) ? "E" : "W";
     String str = Location.convert(Math.abs(longitude), Location.FORMAT_SECONDS);
     str = replaceDelimiters(str, 2);
     str += direction;

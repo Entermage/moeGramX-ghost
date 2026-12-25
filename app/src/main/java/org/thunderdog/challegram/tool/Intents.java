@@ -67,6 +67,7 @@ import java.util.Locale;
 import me.vkryl.core.ArrayUtils;
 import me.vkryl.core.StringUtils;
 import me.vkryl.core.lambda.RunnableBool;
+import moe.kirao.mgx.maps.MapApps;
 
 public class Intents {
   public static final int ACTIVITY_RESULT_GOOGLE_PLAY_UPDATE = 10001;
@@ -628,11 +629,15 @@ public class Intents {
     return b.toString();
   }
 
-  public static void openDirections (double latitude, double longitude, String title, String address) {
+  public static void openDirections (int mapApp, double latitude, double longitude, String title, String address) {
+    if (MapApps.open(mapApp, latitude, longitude, title, address, true)) {
+      return;
+    }
     try {
       Intent intent;
 
-      String destination = URLEncoder.encode(getDestination(latitude, longitude, title, address, false), "UTF-8");
+      // Not the name and address: another place, for example the next shop of a chain, can have the same.
+      String destination = URLEncoder.encode(String.format(Locale.US, "%.6f,%.6f", latitude, longitude), "UTF-8");
 
       intent = new Intent(Intent.ACTION_VIEW);
       intent.setData(Uri.parse("https://www.google.com/maps/dir/?api=1&destination=" + destination));
@@ -645,6 +650,9 @@ public class Intents {
   }
 
   public static boolean openMap (double latitude, double longitude, String title, String address) {
+    if (MapApps.open(MapApps.currentApp(), latitude, longitude, title, address, false)) {
+      return true;
+    }
     try {
       Intent intent;
 

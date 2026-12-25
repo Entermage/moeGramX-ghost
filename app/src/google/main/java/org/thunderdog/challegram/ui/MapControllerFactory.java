@@ -18,8 +18,10 @@ import android.content.Context;
 
 import org.thunderdog.challegram.telegram.Tdlib;
 
+import moe.kirao.mgx.maps.MapApps;
+
 public final class MapControllerFactory {
   public static MapController<?,?> newMapController (Context context, Tdlib tdlib) {
-    return new MapGoogleController(context, tdlib);
+    return MapApps.useOpenStreetMap(context) ? new MapOsmController(context, tdlib) : new MapGoogleController(context, tdlib);
   }
 }

@@ -38,6 +38,7 @@ import java.util.ArrayList;
 
 import me.vkryl.core.collection.IntList;
 import moe.kirao.mgx.MoexConfig;
+import moe.kirao.mgx.maps.MapApps;
 import moe.kirao.mgx.widget.StickerChatPreviewView;
 
 public class SettingsMoexController extends RecyclerViewController<SettingsMoexController.Args> implements View.OnClickListener, View.OnLongClickListener {
@@ -207,6 +208,10 @@ public class SettingsMoexController extends RecyclerViewController<SettingsMoexC
       showShadowBannedUsersEditor();
     } else if (viewId == R.id.btn_rearRounds) {
       showRoundVideoCameraOptions();
+    } else if (viewId == R.id.btn_mapEngine) {
+      showMapEngineOptions();
+    } else if (viewId == R.id.btn_mapApp) {
+      showMapAppOptions();
     } else if (viewId == R.id.btn_toggleEdgeAnimSide) {
       handleSettingClick(v, adapter);
     } else if (viewId == R.id.btn_headerAvatar) {
@@ -484,6 +489,30 @@ public class SettingsMoexController extends RecyclerViewController<SettingsMoexC
     }));
   }
 
+  private void showMapEngineOptions () {
+    int selected = MoexConfig.mapEngine;
+    showSettings(new SettingsWrapBuilder(R.id.btn_mapEngine).setRawItems(new ListItem[] {
+      new ListItem(ListItem.TYPE_RADIO_OPTION, R.id.btn_mapEngineGoogle, 0, R.string.MapPreviewProviderGoogle, R.id.btn_mapEngine, selected == MoexConfig.MAP_ENGINE_GOOGLE),
+      new ListItem(ListItem.TYPE_RADIO_OPTION, R.id.btn_mapEngineOsm, 0, R.string.MapEngineOsm, R.id.btn_mapEngine, selected == MoexConfig.MAP_ENGINE_OSM),
+    }).setIntDelegate((id, result) -> {
+      MoexConfig.instance().setMapEngine(result.get(R.id.btn_mapEngine) == R.id.btn_mapEngineOsm ? MoexConfig.MAP_ENGINE_OSM : MoexConfig.MAP_ENGINE_GOOGLE);
+      adapter.updateValuedSettingById(R.id.btn_mapEngine);
+    }));
+  }
+
+  private void showMapAppOptions () {
+    int selected = MapApps.currentApp();
+    int[] apps = MapApps.availableApps();
+    ListItem[] items = new ListItem[apps.length];
+    for (int i = 0; i < apps.length; i++) {
+      items[i] = new ListItem(ListItem.TYPE_RADIO_OPTION, MapApps.idOf(apps[i]), 0, MapApps.nameOf(apps[i]), R.id.btn_mapApp, selected == apps[i]);
+    }
+    showSettings(new SettingsWrapBuilder(R.id.btn_mapApp).setRawItems(items).setIntDelegate((id, result) -> {
+      MoexConfig.instance().setMapApp(MapApps.appOfId(result.get(R.id.btn_mapApp)));
+      adapter.updateValuedSettingById(R.id.btn_mapApp);
+    }));
+  }
+
   private void showRoundVideoCameraOptions () {
     int selected = MoexConfig.instance().getRoundVideos();
     showSettings(new SettingsWrapBuilder(R.id.btn_rearRounds).setRawItems(new ListItem[] {
@@ -698,6 +727,10 @@ public class SettingsMoexController extends RecyclerViewController<SettingsMoexC
               view.setData(R.string.Ask);
               break;
           }
+        } else if (itemId == R.id.btn_mapEngine) {
+          view.setData(MoexConfig.mapEngine == MoexConfig.MAP_ENGINE_OSM ? R.string.MapEngineOsm : R.string.MapPreviewProviderGoogle);
+        } else if (itemId == R.id.btn_mapApp) {
+          view.setData(MapApps.currentAppName());
         } else if (itemId == R.id.btn_headerAvatar) {
           view.getToggler().setRadioEnabled(MoexConfig.headerAvatar, isUpdate);
         } else if (itemId == R.id.btn_crashReports) {
@@ -742,6 +775,17 @@ public class SettingsMoexController extends RecyclerViewController<SettingsMoexC
         items.add(new ListItem(ListItem.TYPE_SEPARATOR_FULL));
         items.add(new ListItem(ListItem.TYPE_RADIO_SETTING, R.id.btn_hidePhone, 0, R.string.hidePhoneNumber));
         items.add(new ListItem(ListItem.TYPE_SHADOW_BOTTOM));
+
+        boolean canChooseMap = MapApps.canUseGoogleMaps(context);
+        items.add(new ListItem(ListItem.TYPE_HEADER, 0, 0, R.string.MoexMaps));
+        items.add(new ListItem(ListItem.TYPE_SHADOW_TOP));
+        if (canChooseMap) {
+          items.add(new ListItem(ListItem.TYPE_VALUED_SETTING_COMPACT, R.id.btn_mapEngine, 0, R.string.MapEngine));
+          items.add(new ListItem(ListItem.TYPE_SEPARATOR_FULL));
+        }
+        items.add(new ListItem(ListItem.TYPE_VALUED_SETTING_COMPACT, R.id.btn_mapApp, 0, R.string.MapApp));
+        items.add(new ListItem(ListItem.TYPE_SHADOW_BOTTOM));
+        items.add(new ListItem(ListItem.TYPE_DESCRIPTION, 0, 0, canChooseMap ? R.string.MoexMapsInfo : R.string.MoexMapsNoGoogleInfo));
         break;
       case CATEGORY_INTERFACE:
         items.add(new ListItem(ListItem.TYPE_HEADER, 0, 0, R.string.MoexWideScreens));

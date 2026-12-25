@@ -116,4 +116,13 @@
   <string name="AddToProfile">添加到个人资料</string>
   <string name="RemoveFromProfile">从个人资料中移除</string>
   <string name="ProfileChannel">个人资料频道</string>
+  <string name="MoexMaps">地图</string>
+  <string name="MapEngine">应用内地图</string>
+  <string name="MapApp">外部地图应用</string>
+  <string name="MapAppAmap">高德地图</string>
+  <string name="MapAppBaidu">百度地图</string>
+  <string name="MapAppAsk">每次询问</string>
+  <string name="MapAppOther">其他应用…</string>
+  <string name="MoexMapsInfo">应用内地图用于查看位置和选择要发送的位置，聊天中的地图预览不变。\n\n路线会在所选的外部地图应用中打开；在地图页长按路线按钮，可以临时改用其他应用。\n\n附近地点和地点搜索使用 Photon（photon.komoot.io）提供的 OpenStreetMap 数据，查询时会把地图上的位置发给它。</string>
+  <string name="MoexMapsNoGoogleInfo">此设备没有 Google Play 服务，应用内地图使用 OpenStreetMap。\n\n路线会在所选的外部地图应用中打开；在地图页长按路线按钮，可以临时改用其他应用。\n\n附近地点和地点搜索使用 Photon（photon.komoot.io）提供的 OpenStreetMap 数据，查询时会把地图上的位置发给它。</string>
 </resources>

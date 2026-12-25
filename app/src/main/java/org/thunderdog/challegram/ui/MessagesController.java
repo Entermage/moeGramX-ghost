@@ -303,6 +303,7 @@ import tgx.td.data.MessageWithProperties;
 import tgx.td.ui.TdUi;
 import moe.kirao.mgx.MoexConfig;
 import moe.kirao.mgx.MoexShadowUnreadManager;
+import moe.kirao.mgx.maps.MapApps;
 import moe.kirao.mgx.ui.MessageDetailsController;
 import moe.kirao.mgx.utils.MediaPlatformUtils;
 import moe.kirao.mgx.utils.SystemUtils;
@@ -6108,12 +6109,12 @@ public class MessagesController extends ViewController<MessagesController.Argume
         switch (content.getConstructor()) {
           case TdApi.MessageVenue.CONSTRUCTOR: {
             TdApi.Venue venue = ((TdApi.MessageVenue) content).venue;
-            Intents.openDirections(venue.location.latitude, venue.location.longitude, venue.title, venue.address);
+            MapApps.openDirections(this, venue.location.latitude, venue.location.longitude, venue.title, venue.address);
             break;
           }
           case TdApi.MessageLocation.CONSTRUCTOR: {
             TdApi.Location location = ((TdApi.MessageLocation) content).location;
-            Intents.openDirections(location.latitude, location.longitude, null, null);
+            MapApps.openDirections(this, location.latitude, location.longitude, null, null);
             break;
           }
         }

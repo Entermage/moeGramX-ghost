@@ -60,6 +60,11 @@
 # MP4Parser
 -keep class * implements com.coremedia.iso.boxes.Box { *; }
 
+# osmdroid: OsmMapView changes this field, because there is no method for it
+-keepclassmembers class org.osmdroid.views.MapView {
+  private boolean pauseFling;
+}
+
 # https://github.com/leolin310148/ShortcutBadger/blob/master/ShortcutBadger/proguard-rules.pro
 -keep class me.leolin.shortcutbadger.impl.** {
   <init>(...);

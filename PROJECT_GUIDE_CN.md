@@ -415,9 +415,21 @@ Google 构建通过 `FirebaseListenerService` 接收 FCM，再唤醒账号和 TD
 
 该 helper 将应用 Referer 写入 `additionalHttpHeaders`，由生产 WebView 的 `loadUrl` 发送，避免 Shorts 沿用 TDLib embed 地址却丢失客户端标识而触发 Error 153。该播放链不依赖 Google Maps API Key，也不要求启用 Play Integrity API。
 
-### Google Maps SDK
+### 地图
 
-发送位置页面的 `MediaLocationMapView` 和完整地图页面的 `MapGoogleController` 创建 Google Maps `MapView`，由 Google Play 服务加载底图。附近地点列表及聊天地图缩略图另有 Telegram / 静态地图路径；列表显示成功不能证明 SDK 底图加载成功。当前原生地图没有配置云端 Map ID，也没有创建街景全景视图。
+应用内地图有 Google Maps（默认）和 OpenStreetMap 两种，由 `MoexConfig` 的 `map_engine` 选择；没有 Google Play 服务的设备自动使用 OpenStreetMap，附件菜单也只在使用 Google 地图时才要求安装 Google 地图应用。发送位置页面 `MediaLocationMapView` 通过 `LocationPickerMap` 使用所选地图，完整地图页面由 `MapControllerFactory` 创建 `MapGoogleController` 或 `MapOsmController`，公共流程仍在 `MapController`。设置入口在“moegramX options → General → Maps”，地图页的图层按钮里也能切换；显示全部地点时切换，会重新显示全部并继续跟随；移动过地图、选中了某个人或正在跟随自己时切换，只保留原来的中心和缩放（`Args.camera`），选中和跟随不带过去。附近地点列表（见下文 `PlaceSearch`）和聊天地图缩略图（静态地图）另有来源，不受此选项影响；列表显示成功不能证明底图加载成功。发送位置页面只有浅色和深色：设置了“默认”或“深色”就照设置，其余情况跟随应用主题（`MapApps.isDark`，OpenStreetMap 的完整地图页面也用这条规则）；Google 地图的深色样式是 `res/raw/maps_night.json`，与完整地图页面共用。原生 Google 地图没有配置云端 Map ID，也没有创建街景全景视图。
+
+OpenStreetMap 由 `moe.kirao.mgx.maps.OsmMapView`（osmdroid）绘制标准瓦片：浅色是原图，深色在本机换色，不请求另一套瓦片。它对外使用与 Google 相同的缩放级别，已保存的位置和缩放公式两边通用。遵守 OSM 瓦片使用规则：User-Agent 只含应用名、版本和包名，画面保留可点的“© OpenStreetMap contributors”，瓦片缓存在应用缓存目录（上限 64 MB），不批量预下载。没有卫星图和路况。我的位置来自系统 `LocationManager`（`OsmLocationSource`），离开页面或切到后台时停止。osmdroid 每次缩放都会挡住下一次甩动，又没有公开方法可改，`OsmMapView` 通过反射重置它的私有字段 `pauseFling`，`proguard-rules.pro` 为此保留了字段名；升级 osmdroid 时要核对这个字段。
+
+瓦片由 `OsmTileProvider` 提供，它改掉了 osmdroid 自带来源的三个问题：瓦片下载失败、但有旧图或放大图可用时，自带的来源每画一帧就再查一遍并触发下一帧，地图静止也一直满速重绘，现在失败的瓦片 10 秒后才再试；自带的下载没有超时，而整个进程只允许两个连接，两个都卡住后所有地图都加载不出新瓦片，现在连接和读取各限 15 秒；缓存写不进去时自带的来源会不停重复下载，现在存不进去就算失败，由 osmdroid 逐步拉长重试间隔。返回的不是图片时（例如 Wi-Fi 登录页）不写缓存。目标位置和当前画面相同时 `moveCamera` 不播放动画，否则每秒一次的定位会让静止的地图不停重绘。
+
+发送位置页面的附近地点和地点搜索由 `moe.kirao.mgx.maps.PlaceSearch` 提供，数据是 OpenStreetMap，经 komoot 的公共服务 Photon（`photon.komoot.io`）查询，不需要密钥，两种地图都用它。Telegram 自己的来源（`foursquare` 内联机器人）对所有查询返回空结果，已不再调用。Photon 要求适度使用，所以只在用户上拉列表或搜索时请求：移动 200 米以上才重新加载，失败后至少隔 15 秒再试，结果在内存里保留一小时，坐标取整到约 10 米，日志不写地址。不要改回“没有结果就请求”：本机位置每秒更新一次，那样会每秒请求一次。搜索先查周围约 28 公里，没有结果再查全球。查全球时，如果搜索词是拉丁字母，要带上 `lang`（界面是德语、法语时用该语言，其余用 `en`）：服务器优先给主名称与搜索词完全相同的地点，而主名称是当地语言，不带 `lang` 时在离东京较远的地方搜“Tokyo Tower”，第一个会是孟加拉国的同名地点。这时名称和地址是英文的，日本的英文地址另有写法。查周围时不带：对比过的 11 个例子有好有坏，而且名称会变成英文。结果的第一个会自动选中，所以顺序很重要：搜具体地点时保留服务器的顺序（按距离排，“Tokyo Tower”的第一个会是附近别的塔）；同一家连锁店，或者“药局、cafe”这类说法，才按距离排（`areInterchangeable`），因为服务器会把恰好叫这个名字的店排在最前，不管多远。搜索以地图或本机位置为中心，不能用自动选中的结果当下一次的中心（`searchLocation`）。搜索结果包含没有名称的门牌地址，附近列表不包含。同名对象 100 米内算同一个，店铺之间只算 20 米，因为连锁店可能开在隔壁。香港和澳门在 Photon 里的国家代码是 CN，地址要按当地写法。Photon 的证书需要 Android 7.1.1，只有另外构建旧版风味时才有影响。公共 Overpass 节点经常过载，不能代替它；Google Places 的数据按条款不能显示在别家地图上，而且要计费。发出的地点消息只带名称、地址和坐标，不带来源编号，因为其他客户端只认识 `foursquare` 和 `gplaces`。列表标题带“OpenStreetMap”（不写 ©，它会被画成表情），设置页说明位置会发给 Photon，这两处不要去掉。
+
+单次定位请求（完整地图页的我的位置按钮、发送和更新实时位置、需要位置的内联机器人、按日出日落切换夜间模式）走 `LocationHelper`；发送位置页面的地图和附近地点用地图自己的持续定位，只有其中的发送实时位置按钮走它。没有可用的 Google Play 服务时它直接使用系统定位：Google 的客户端在这种设备上只弹出一条“启用 Google Play 服务”通知，请求既不成功也不失败，不能靠等它报错再回退。系统定位请求在得到结果、超时、取消或页面关闭时都会移除监听；连续请求时先登记新的再撤掉旧的，否则 GPS 会被反复重启而一直定不到位。系统定位全部关闭时立即按失败处理，地图页会提示无法获取位置。超时后拿到的可能是开机以来任何时候的旧位置，所以发送实时位置和地图页的定位按钮只接受 10 分钟以内的（`LocationHelper.isRecent`）。用户拒绝了权限或系统的提高精度提示后，地图页记在 `Args.locationRefused` 里，页面自己不再询问，切换到另一张地图也不再询问，点定位按钮才会再问；有权限时两张地图都显示系统已知的 10 分钟以内的位置（`OsmLocationSource.findRecent`）。
+
+打开位置或路线的外部应用由 `map_app` 选择：Google Maps（默认）、高德、百度、Yahoo!マップ或每次询问，只列出已安装的应用；所选应用被卸载后回到 Google Maps。长按地图页的路线按钮可以只为这一次另选应用；选了“每次询问”时，点按钮和消息菜单里的“路线”也先列出这些应用，因为系统的选择框只能打开地点，没有路线。Google Maps 的路线只传坐标，不传名称和地址：同一条街上两家同名的店，文字完全一样，会导航到另一家。链接由 `MapLinks` 生成，坐标一律传 WGS-84，由高德（`dev=1`）和百度（`coord_type=wgs84`）自行换算；Yahoo 没有公开的无起点路线链接，路线也打开地点页。点消息里的位置始终先进应用内地图页。
+
+#### Google Maps SDK
 
 `app/build.gradle.kts` 优先读取环境变量 `GOOGLE_MAPS_API_KEY`，否则读取被 Git 忽略的 `local.properties` 中的 `google.maps_api_key`，通过 Manifest placeholder 写入唯一的 `com.google.android.geo.API_KEY`。缺少 Key 时构建立即失败，避免继续打包不能用于当前签名的上游 Key。Key 不写入源码；它仍会随 APK 分发，因此 Google Cloud 端的应用及 API 限制是必要的。
 

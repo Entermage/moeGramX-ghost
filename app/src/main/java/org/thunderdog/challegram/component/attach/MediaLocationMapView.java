@@ -38,12 +38,6 @@ import com.google.android.gms.location.LocationServices;
 import com.google.android.gms.location.LocationSettingsRequest;
 import com.google.android.gms.location.LocationSettingsResult;
 import com.google.android.gms.location.LocationSettingsStatusCodes;
-import com.google.android.gms.maps.CameraUpdate;
-import com.google.android.gms.maps.CameraUpdateFactory;
-import com.google.android.gms.maps.GoogleMap;
-import com.google.android.gms.maps.MapView;
-import com.google.android.gms.maps.OnMapReadyCallback;
-import com.google.android.gms.maps.model.LatLng;
 
 import org.thunderdog.challegram.BaseActivity;
 import org.thunderdog.challegram.Log;
@@ -66,7 +60,7 @@ import me.vkryl.android.AnimatorUtils;
 import me.vkryl.android.widget.FrameLayoutFix;
 import me.vkryl.core.lambda.CancellableRunnable;
 
-public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCallback, GoogleMap.OnMyLocationChangeListener, GoogleMap.OnCameraMoveListener, GoogleMap.OnCameraMoveStartedListener, GoogleMap.OnCameraIdleListener, GoogleMap.OnCameraMoveCanceledListener, View.OnClickListener, ActivityPermissionResult {
+public class MediaLocationMapView extends FrameLayoutFix implements LocationPickerMap.Callback, View.OnClickListener, ActivityPermissionResult {
   public interface Callback {
     void onLocationUpdate (Location location, boolean custom, boolean gpsLocated, boolean preventRequest, boolean isSmallZoom);
     void onForcedLocationReset ();
@@ -90,12 +84,12 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
 
   // Children
 
-  private MapView mapView;
+  private LocationPickerMap mapView;
   private ImageView pinView;
   private ImageView pinXView;
   private CircleButton myLocationButton;
 
-  private @Nullable GoogleMap googleMap;
+  private @Nullable LocationPickerMap map; // Set when it is ready
 
   public static int getMapHeight (boolean big) {
     int defaultSize = Screen.dp(150f);
@@ -117,28 +111,9 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
     FrameLayoutFix.LayoutParams params;
     params = FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, mapHeight + mapPadding * 2);
     params.topMargin = -mapPadding;
-    mapView = new MapView(getContext()) {
-      @Override
-      public boolean onInterceptTouchEvent (MotionEvent ev) {
-        switch (ev.getAction()) {
-          case MotionEvent.ACTION_DOWN: {
-            onMapTouchDown();
-            break;
-          }
-          case MotionEvent.ACTION_MOVE: {
-            onMapTouchMove();
-            break;
-          }
-          case MotionEvent.ACTION_UP: {
-            onMapTouchUp();
-            break;
-          }
-        }
-        return super.onInterceptTouchEvent(ev);
-      }
-    };
-    mapView.setLayoutParams(params);
-    addView(mapView);
+    mapView = LocationPickerMap.newMap(getContext(), this);
+    mapView.getView().setLayoutParams(params);
+    addView(mapView.getView());
 
     pinXView = new ImageView(getContext());
     pinXView.setScaleType(ImageView.ScaleType.CENTER);
@@ -199,11 +174,11 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
     themeProvider.addThemeBackgroundColorListener(this, ColorId.placeholder);
     setLayoutParams(FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, mapHeight, Gravity.TOP));
 
-    // Google Maps initialization
+    // Map initialization
 
     Background.instance().post(() -> {
       try {
-        mapView.onCreate(null);
+        mapView.preload();
       } catch (Throwable ignored) {
         // initialized google shit
       }
@@ -250,22 +225,22 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
 
   private double touchLatitude, touchLongitude;
 
-  private void onMapTouchDown () {
+  @Override
+  public void onMapTouchDown () {
     getParent().getParent().requestDisallowInterceptTouchEvent(true);
-    if (googleMap != null) {
-      LatLng latLng = googleMap.getCameraPosition().target;
-      touchLatitude = latLng.latitude;
-      touchLongitude = latLng.longitude;
+    if (map != null) {
+      touchLatitude = map.latitude();
+      touchLongitude = map.longitude();
     }
   }
 
-  private void onMapTouchMove () {
+  @Override
+  public void onMapTouchMove () {
     if (!userMovingLocation) {
-      if (googleMap == null) {
+      if (map == null) {
         return;
       }
-      LatLng latLng = googleMap.getCameraPosition().target;
-      if (latLng.latitude == touchLatitude && latLng.longitude == touchLongitude) {
+      if (map.latitude() == touchLatitude && map.longitude() == touchLongitude) {
         return;
       }
       setUserMovingLocation(true);
@@ -275,7 +250,8 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
 
   private boolean cameraMoving;
 
-  private void onMapTouchUp () {
+  @Override
+  public void onMapTouchUp () {
     saveLastLocation();
     getParent().getParent().requestDisallowInterceptTouchEvent(false);
     if (userMovingLocation) {
@@ -349,7 +325,7 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
 
   private void pauseMap () {
     try {
-      mapView.onPause();
+      mapView.pause();
     } catch (Throwable ignored) { }
     flags &= ~FLAG_RESUMED;
   }
@@ -358,7 +334,7 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
     if ((flags & FLAG_RESUMED) == 0) {
       flags |= FLAG_RESUMED;
       try {
-        mapView.onResume();
+        mapView.resume();
       } catch (Throwable ignored) { }
     }
   }
@@ -375,11 +351,15 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
     }
   }
 
+  public void onThemeChanged () {
+    mapView.updateTheme();
+  }
+
   public void onDestroyMap () {
     if ((flags & FLAG_DESTROYED) == 0) {
       flags |= FLAG_DESTROYED;
       try {
-        mapView.onDestroy();
+        mapView.destroy();
       } catch (Throwable ignored) { }
       if (googleClient != null) {
         try {
@@ -402,8 +382,7 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
     }
     flags |= FLAG_CREATED;
     try {
-      mapView.onCreate(null);
-      mapView.getMapAsync(this);
+      mapView.create();
     } catch (Throwable ignored) { }
   }
 
@@ -417,26 +396,17 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
   }
 
   @Override
-  public void onMapReady (GoogleMap googleMap) {
-    this.googleMap = googleMap;
+  public void onMapReady () {
+    this.map = mapView;
     pinView.setAlpha(1f);
 
     try {
       if (checkLocationPermission()) {
-        googleMap.setMyLocationEnabled(true);
+        map.enableMyLocation();
       }
     } catch (Throwable t) {
       Log.e("No access to Google Play Services", t);
     }
-
-    googleMap.getUiSettings().setMyLocationButtonEnabled(false);
-    googleMap.getUiSettings().setZoomControlsEnabled(false);
-    googleMap.getUiSettings().setCompassEnabled(false);
-    googleMap.setOnMyLocationChangeListener(this);
-    googleMap.setOnCameraMoveListener(this);
-    googleMap.setOnCameraMoveStartedListener(this);
-    googleMap.setOnCameraIdleListener(this);
-    googleMap.setOnCameraMoveCanceledListener(this);
 
     if (currentLocation == null) {
       Location currentLocation = MediaLocationFinder.instance().getLastKnownLocation();
@@ -445,7 +415,7 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
       } else {
         double latitude = 45.924197260584734;
         double longitude = 6.870443522930145;
-        float zoomLevel = googleMap.getMinZoomLevel();
+        float zoomLevel = map.minZoom();
         Settings.LastLocation location = Settings.instance().getViewedLocation();
         if (location != null) {
           latitude = location.latitude;
@@ -462,20 +432,20 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
   }
 
   private void saveLastLocation () {
-    if (googleMap != null) {
+    if (map != null) {
       if (currentLocation == null) {
         currentLocation = new Location("network");
-        currentLocation.setLatitude(googleMap.getCameraPosition().target.latitude);
-        currentLocation.setLongitude(googleMap.getCameraPosition().target.longitude);
+        currentLocation.setLatitude(map.latitude());
+        currentLocation.setLongitude(map.longitude());
       }
       if (currentLocation != null) {
-        Settings.instance().setViewedLocation(currentLocation.getLatitude(), currentLocation.getLongitude(), googleMap.getCameraPosition().zoom);
+        Settings.instance().setViewedLocation(currentLocation.getLatitude(), currentLocation.getLongitude(), map.zoom());
       }
     }
   }
 
   private float defaultZoomLevel () {
-    return googleMap == null ? -1 : userForcedLocation ? googleMap.getMaxZoomLevel() - 3 : googleMap.getMaxZoomLevel() - 5;
+    return map == null ? -1 : userForcedLocation ? map.maxZoom() - 3 : map.maxZoom() - 5;
   }
 
   private void positionMarker (Location location) {
@@ -483,7 +453,7 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
   }
 
   private boolean isSmallZoom (float zoomLevel) {
-    return googleMap == null || zoomLevel < googleMap.getMaxZoomLevel() - 10;
+    return map == null || zoomLevel < map.maxZoom() - 10;
   }
 
   private void positionMarker (Location location, float zoomLevel) {
@@ -564,6 +534,9 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
     if (isOk) {
       locationResolutionRequired = false;
       checkLocationSettings(true, false);
+    } else if (lastMyLocation != null) {
+      // The offer to make it more accurate was declined, but the location is known.
+      focusOnMyLocation();
     }
   }
 
@@ -591,8 +564,8 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
       return;
     }
 
-    if (googleMap != null) {
-      googleMap.setMyLocationEnabled(true);
+    if (map != null) {
+      map.enableMyLocation();
     }
 
     if (noGoogleApiClient) {
@@ -633,6 +606,9 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
             if (!requestedByUser || disablePrompts) {
               setShowMyLocationButton(true);
               locationResolutionRequired = true;
+              if (requestedByUser) {
+                focusOnMyLocation(); // As accurate as it is without asking
+              }
               break;
             }
 
@@ -687,19 +663,19 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
 
     currentLocation = location;
 
-    if (userMovingLocation || googleMap == null) {
+    if (userMovingLocation || map == null) {
       return;
     }
 
-    LatLng latLng = new LatLng(location.getLatitude(), location.getLongitude());
-
     if (didFirstMove) {
-      CameraUpdate position = userForcedLocation || !ignoreMyLocation ? CameraUpdateFactory.newLatLngZoom(latLng, zoomLevel) : CameraUpdateFactory.newLatLng(latLng);
-      googleMap.animateCamera(position);
+      if (userForcedLocation || !ignoreMyLocation) {
+        map.moveCamera(location.getLatitude(), location.getLongitude(), zoomLevel, true);
+      } else {
+        map.animateCamera(location.getLatitude(), location.getLongitude());
+      }
     } else {
       didFirstMove = true;
-      CameraUpdate position = CameraUpdateFactory.newLatLngZoom(latLng, zoomLevel);
-      googleMap.moveCamera(position);
+      map.moveCamera(location.getLatitude(), location.getLongitude(), zoomLevel, false);
     }
   }
 
@@ -731,7 +707,7 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
         if (ignoreMyLocation) {
           setShowMyLocationButton(true);
           if (callback != null) {
-            callback.onLocationUpdate(currentLocation, true, lastMyLocation != null, userMovingLocation || userForcedLocation, googleMap == null || isSmallZoom(googleMap.getCameraPosition().zoom));
+            callback.onLocationUpdate(currentLocation, true, lastMyLocation != null, userMovingLocation || userForcedLocation, map == null || isSmallZoom(map.zoom()));
           }
         }
       }
@@ -769,6 +745,7 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
       Settings.instance().saveLastKnownLocation(location.getLatitude(), location.getLongitude(), location.getAccuracy());
     }
     if (!ignoreMyLocation) {
+      clearForcedLocation(); // The button was pressed before the location was known
       setShowMyLocationButton(false);
       positionMarker(location);
       saveLastLocation();
@@ -777,11 +754,10 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
 
   @Override
   public void onCameraMove () {
-    if (userMovingLocation && googleMap != null) {
-      LatLng latLng = googleMap.getCameraPosition().target;
+    if (userMovingLocation && map != null) {
       Location location = new Location("network");
-      location.setLatitude(latLng.latitude);
-      location.setLongitude(latLng.longitude);
+      location.setLatitude(map.latitude());
+      location.setLongitude(map.longitude());
       currentLocation = location;
       setShowMyLocationButton(true);
       if (callback != null) {
@@ -817,11 +793,15 @@ public class MediaLocationMapView extends FrameLayoutFix implements OnMapReadyCa
   private boolean ignoredFirstMove;
 
   @Override
-  public void onCameraMoveStarted (int i) {
-    if (ignoredFirstMove) {
+  public void onCameraMoveStarted (boolean byUser) {
+    if (ignoredFirstMove || byUser) {
       setCameraMoving(true);
-    } else {
-      ignoredFirstMove = true;
+    }
+    ignoredFirstMove = true;
+    if (byUser && !userMovingLocation) {
+      // A double tap or a quick flick moves the map without onMapTouchMove, and the pin with it.
+      setUserMovingLocation(true);
+      setIgnoreMyLocation(true);
     }
   }
 }

@@ -134,4 +134,13 @@
   <string name="RemoveFromDownloads">從下載中移除</string>
   <string name="ClearDownloadsList">清除下載清單</string>
   <string name="ScanQRFullSubtitleLink">掃描 QR 碼以登入或開啟連結。</string>
+  <string name="MoexMaps">地圖</string>
+  <string name="MapEngine">應用程式內地圖</string>
+  <string name="MapApp">外部地圖應用程式</string>
+  <string name="MapAppAmap">高德地圖</string>
+  <string name="MapAppBaidu">百度地圖</string>
+  <string name="MapAppAsk">每次詢問</string>
+  <string name="MapAppOther">其他應用程式…</string>
+  <string name="MoexMapsInfo">應用程式內地圖用於檢視位置和選擇要傳送的位置，聊天中的地圖預覽不變。\n\n路線會在所選的外部地圖應用程式中開啟；在地圖頁長按路線按鈕，可以臨時改用其他應用程式。\n\n附近地點和地點搜尋使用 Photon（photon.komoot.io）提供的 OpenStreetMap 資料，查詢時會將地圖上的位置傳送給它。</string>
+  <string name="MoexMapsNoGoogleInfo">此裝置沒有 Google Play 服務，應用程式內地圖使用 OpenStreetMap。\n\n路線會在所選的外部地圖應用程式中開啟；在地圖頁長按路線按鈕，可以臨時改用其他應用程式。\n\n附近地點和地點搜尋使用 Photon（photon.komoot.io）提供的 OpenStreetMap 資料，查詢時會將地圖上的位置傳送給它。</string>
 </resources>

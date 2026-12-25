@@ -259,11 +259,11 @@ public class MediaLocationPlaceView extends FrameLayoutFix implements AttachDele
 
   public void setLocation (MediaLocationData location, boolean isChecked) {
     clearLiveLocation();
-    if (this.location == null || !this.location.equals(location)) {
+    if (this.location != location) { // The same place can be at another distance
       this.location = location;
       receiver.requestFile(location.getIconImage());
       titleView.setText(location.getTitle());
-      addressView.setText(location.getAddress());
+      addressView.setText(location.getSubtitle());
     }
     checkView.forceSetChecked(isChecked);
   }
@@ -306,6 +306,7 @@ public class MediaLocationPlaceView extends FrameLayoutFix implements AttachDele
     this.flags = flags;
     this.subtitleUpdater = null;
     this.letters = null;
+    this.location = null; // The texts of a place are replaced
     setIsRed(isRed);
     setIsFaded(isFaded);
     timerView.setLivePeriod(livePeriod, expiresAt);

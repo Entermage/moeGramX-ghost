@@ -95,6 +95,7 @@ import me.vkryl.android.animator.FactorAnimator;
 import me.vkryl.android.widget.FrameLayoutFix;
 import me.vkryl.core.ColorUtils;
 import me.vkryl.core.lambda.Destroyable;
+import moe.kirao.mgx.maps.MapApps;
 import tgx.td.Td;
 import tgx.td.TdConstants;
 
@@ -512,6 +513,13 @@ public class MediaLayout extends FrameLayoutFix implements
     }
   }
 
+  // Set while its section replaces the current one.
+  private @Nullable MediaBottomBaseController<?> openingController;
+
+  boolean isSectionVisible (MediaBottomBaseController<?> controller) {
+    return controller == openingController || controller == currentController;
+  }
+
   private MediaBottomBaseController<?> getCurrentController () {
     return bottomBar != null ? controllers[bottomBar.getCurrentIndex()] : controllers[0];
   }
@@ -722,6 +730,9 @@ public class MediaLayout extends FrameLayoutFix implements
 
     switch (toIndex) {
       case 3: {
+        if (MapApps.useOpenStreetMap(getContext())) {
+          break;
+        }
         boolean googleMapsInstalled;
         try {
           MapsInitializer.initialize(getContext());
@@ -782,7 +793,7 @@ public class MediaLayout extends FrameLayoutFix implements
     fromView = from.getValue();
     fromY = fromView.getTranslationY();
 
-    to = getControllerForIndex(toIndex);
+    to = openingController = getControllerForIndex(toIndex);
     toView = to.getValue();
     toHeight = to.getStartHeight();
     toView.setTranslationY(toHeight);
@@ -819,6 +830,7 @@ public class MediaLayout extends FrameLayoutFix implements
     from.resetState();
     from.onActivityPause();
     currentController = controllers[index];
+    openingController = null;
     controllers[index].onCompleteShow(false);
     onCurrentColorChanged();
     if (mode == MODE_DEFAULT && target != null) {

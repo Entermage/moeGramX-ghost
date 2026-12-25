@@ -113,4 +113,13 @@
   <item name="btn_removeFromDownloads" type="id" />
   <item name="btn_drawerItems" type="id" />
   <item name="btn_drawerItem" type="id" />
+  <item name="btn_mapEngine" type="id" />
+  <item name="btn_mapEngineGoogle" type="id" />
+  <item name="btn_mapEngineOsm" type="id" />
+  <item name="btn_mapApp" type="id" />
+  <item name="btn_mapAppGoogle" type="id" />
+  <item name="btn_mapAppAmap" type="id" />
+  <item name="btn_mapAppBaidu" type="id" />
+  <item name="btn_mapAppYahoo" type="id" />
+  <item name="btn_mapAppAsk" type="id" />
 </resources>

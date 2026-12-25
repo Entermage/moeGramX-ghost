@@ -91,6 +91,17 @@ public class MoexConfig {
   private static final String KEY_KEEP_ALIVE_SERVICE_STARTED = "keep_alive_service_started";
   public static final String KEY_DRAWER_ITEMS = "drawer_items";
   public static final String KEY_DRAWER_ORDER = "drawer_order";
+  public static final String KEY_MAP_ENGINE = "map_engine";
+  public static final String KEY_MAP_APP = "map_app";
+
+  public static final int MAP_ENGINE_GOOGLE = 0;
+  public static final int MAP_ENGINE_OSM = 1;
+
+  public static final int MAP_APP_GOOGLE = 0;
+  public static final int MAP_APP_AMAP = 1;
+  public static final int MAP_APP_BAIDU = 2;
+  public static final int MAP_APP_YAHOO = 3;
+  public static final int MAP_APP_ASK = 4;
 
   public static final int START_WITH_FRONT = 0;
   public static final int START_WITH_REAR = 1;
@@ -191,6 +202,8 @@ public class MoexConfig {
   public static boolean headerAvatar = instance().getBoolean(KEY_HEADER_AVATAR, false);
   public static boolean crashReports = instance().getBoolean(KEY_CRASH_REPORTS, true);
   public static int drawerItems = instance().getInt(KEY_DRAWER_ITEMS, DRAWER_ITEMS_DEFAULT);
+  public static int mapEngine = instance().getInt(KEY_MAP_ENGINE, MAP_ENGINE_GOOGLE);
+  public static int mapApp = instance().getInt(KEY_MAP_APP, MAP_APP_GOOGLE);
 
   private MoexConfig () {
     File configDir = new File(AppContext.get().getFilesDir(), "moexconf");
@@ -718,6 +731,14 @@ public class MoexConfig {
 
   public void setRoundVideos (int value) {
     putInt(KEY_ROUND_VIDEOS, value);
+  }
+
+  public void setMapEngine (int value) {
+    putInt(KEY_MAP_ENGINE, mapEngine = value);
+  }
+
+  public void setMapApp (int value) {
+    putInt(KEY_MAP_APP, mapApp = value);
   }
 
   public void toggleDisableProxyOnVpn () {

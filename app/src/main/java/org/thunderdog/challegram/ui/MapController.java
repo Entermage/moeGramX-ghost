@@ -21,6 +21,7 @@ import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -54,13 +55,14 @@ import org.thunderdog.challegram.telegram.Tdlib;
 import org.thunderdog.challegram.telegram.TdlibAccentColor;
 import org.thunderdog.challegram.telegram.TdlibSender;
 import org.thunderdog.challegram.telegram.TdlibThread;
+import org.thunderdog.challegram.telegram.TdlibUi;
 import org.thunderdog.challegram.theme.ColorId;
 import org.thunderdog.challegram.theme.Theme;
 import org.thunderdog.challegram.theme.ThemeDelegate;
-import org.thunderdog.challegram.tool.Intents;
 import org.thunderdog.challegram.tool.Screen;
 import org.thunderdog.challegram.tool.Strings;
 import org.thunderdog.challegram.tool.Views;
+import org.thunderdog.challegram.tool.UI;
 import org.thunderdog.challegram.unsorted.Settings;
 import org.thunderdog.challegram.util.StringList;
 import org.thunderdog.challegram.v.CustomRecyclerView;
@@ -80,6 +82,10 @@ import me.vkryl.core.ColorUtils;
 import me.vkryl.core.StringUtils;
 import me.vkryl.core.collection.IntList;
 import me.vkryl.core.lambda.Destroyable;
+import moe.kirao.mgx.MoexConfig;
+import moe.kirao.mgx.maps.MapApps;
+import moe.kirao.mgx.maps.OsmLocationSource;
+import tgx.td.MessageId;
 import tgx.td.Td;
 
 @SuppressWarnings("unchecked")
@@ -102,6 +108,12 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
 
     public long chatId;
     public TdApi.MessageTopic topicId;
+
+    /** Set if another map, which this page replaces, no longer showed all places. The page does not follow anybody then. */
+    protected @Nullable Camera camera;
+
+    /** Set if the user has refused what a location request needs. This page and one that replaces it do not ask again by themselves. */
+    protected boolean locationRefused;
 
     public Args (double latitude, double longitude) {
       this.mode = MODE_DROPPED_PIN;
@@ -138,6 +150,17 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
     public Args setIsFaded (boolean isFaded) {
       this.isFaded = isFaded;
       return this;
+    }
+  }
+
+  protected static final class Camera {
+    public final double latitude, longitude;
+    public final float zoom;
+
+    public Camera (double latitude, double longitude, float zoom) {
+      this.latitude = latitude;
+      this.longitude = longitude;
+      this.zoom = zoom;
     }
   }
 
@@ -228,6 +251,8 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
   protected abstract void pauseMap (@NonNull V mapView);
   protected abstract void destroyMap (@NonNull V mapView);
   protected abstract boolean displayMyLocation (@NonNull V mapView);
+  /** Null if the map is not ready. */
+  protected abstract @Nullable Camera currentCamera (@NonNull V mapView);
   protected abstract boolean onPositionRequested (@NonNull V mapView, @Nullable LocationPoint<T> point, boolean animated, boolean needBearing, boolean onlyFocus);
   protected abstract void onApplyMapType (int oldType, int newType);
   protected abstract boolean onBuildDirectionTo (@NonNull V mapView, double latitude, double longitude);
@@ -235,6 +260,10 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
   protected abstract void onFinishPeriodicBearingUpdates (@NonNull V mapView);
   protected abstract boolean wouldRememberMapType (int newMapType);
   protected abstract int[] getAvailableMapTypes ();
+
+  protected boolean isOpenStreetMap () {
+    return false;
+  }
 
   protected final @NonNull V mapView () {
     if (mapView == null) {
@@ -286,6 +315,11 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
     directionButton.setBottomText(Lang.uppercase(Lang.getString(R.string.DirectionGo)));
     directionButton.setId(R.id.btn_direction);
     directionButton.setOnClickListener(this);
+    directionButton.setOnLongClickListener(v -> {
+      Args place = directionsTarget();
+      MapApps.showDirectionApps(this, place.latitude, place.longitude, place.title, place.address);
+      return true;
+    });
     directionButton.init(R.drawable.baseline_directions_24, 56f, 4f, ColorId.circleButtonRegular, ColorId.circleButtonRegularIcon);
     int padding = Screen.dp(4f);
     FrameLayoutFix.LayoutParams params;
@@ -473,6 +507,7 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
       case MODE_DROPPED_PIN: {
         LocationPoint<T> point = new LocationPoint<>(this, args.latitude, args.longitude);
         point.setSourceMessage(args.message, args.message != null);
+        point.expiresAt = args.messageExpiresAt;
         point.isFocusPoint = true;
         pointsOfInterest.add(point);
         // hasChangedFocus = args.message != null;
@@ -495,6 +530,7 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
         if (args.message != null && !tdlib.isSelfSender(args.message)) {
           LocationPoint<T> point = new LocationPoint<>(this, args.latitude, args.longitude);
           point.setSourceMessage(args.message, true);
+          point.expiresAt = args.messageExpiresAt;
           pointsOfInterest.add(point);
 
           items.add(newLiveLocationCell(point));
@@ -540,21 +576,23 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
   private void checkMapPosition () {
     int mapWidth = mapView.getMeasuredWidth();
     int mapHeight = mapView.getMeasuredHeight() - HeaderView.getTopOffset();
-    float translationY = 0f;
-    if (mapHeight > mapWidth) {
-      LinearLayoutManager manager = (LinearLayoutManager) recyclerView.getLayoutManager();
-      int firstPosition = manager.findFirstVisibleItemPosition();
-      if (firstPosition > 0) {
-        translationY = mapWidth - mapHeight;
-      } else if (firstPosition == 0) {
-        View view = manager.findViewByPosition(0);
-        if (view != null) {
-          translationY = Math.max(mapWidth - mapHeight, manager.getDecoratedTop(view));
-        }
+    float listOffset = 0f;
+    LinearLayoutManager manager = (LinearLayoutManager) recyclerView.getLayoutManager();
+    int firstPosition = manager.findFirstVisibleItemPosition();
+    if (firstPosition > 0) {
+      listOffset = -mapHeight;
+    } else if (firstPosition == 0) {
+      View view = manager.findViewByPosition(0);
+      if (view != null) {
+        listOffset = Math.max(-mapHeight, manager.getDecoratedTop(view));
       }
     }
-    setMapTranslationY(translationY);
+    setMapTranslationY(mapHeight > mapWidth ? Math.max(mapWidth - mapHeight, listOffset) : 0f);
+    onListOffsetChanged(mapView, listOffset);
   }
+
+  /** @param offset how far the list is above its lowest position, zero or negative. */
+  protected void onListOffsetChanged (@NonNull V mapView, float offset) { }
 
   private static ListItem newShareLiveLocationCell () {
     return new ListItem(ListItem.TYPE_ATTACH_LOCATION_BIG, R.id.liveLocationSelf);
@@ -732,7 +770,7 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
       locationHelper = new LocationHelper(context, this, true, false);
     }
     setLoadingLocation(true);
-    locationHelper.checkLocationPermission(REQUEST_DEFAULT, null);
+    locationHelper.checkLocationPermission(REQUEST_DEFAULT, null, !getArgumentsStrict().locationRefused);
   }
 
   @Override
@@ -764,6 +802,11 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
       }
       return;
     }
+    if (myLocation == null && !arg.equals(REQUEST_DEFAULT) && !LocationHelper.isRecent(location)) {
+      // After a timeout the location can be from any time.
+      onLocationRequestFailed(context, LocationHelper.ERROR_CODE_TIMEOUT, arg, location);
+      return;
+    }
     if (mapView != null) {
       displayMyLocation(mapView);
     }
@@ -784,6 +827,9 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
       case REQUEST_SHARE_LIVE:
         inShareProgress = false;
         adapter.updateValuedSettingById(R.id.liveLocationSelf);
+        if (myLocation == null) {
+          setMyLocation(location);
+        }
         openLiveLocationAlert(getArgumentsStrict().chatId, arg1 -> {
           if (myLocation != null) {
             Args args = getArgumentsStrict();
@@ -875,15 +921,28 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
     }
     myLocationButton.setInProgress(false);
     setLoadingLocation(false);
+    if (errorCode == LocationHelper.ERROR_CODE_RESOLUTION || errorCode == LocationHelper.ERROR_CODE_PERMISSION || errorCode == LocationHelper.ERROR_CODE_PERMISSION_CANCEL) {
+      getArgumentsStrict().locationRefused = true;
+    }
+    if (mapView != null && context().permissions().canAccessLocation()) {
+      // The location can be known although the request has failed: without Google Play services, or if only a better accuracy was refused.
+      displayMyLocation(mapView);
+      Location recentLocation = myLocation == null ? OsmLocationSource.findRecent(context()) : null;
+      if (recentLocation != null) {
+        setMyLocation(recentLocation);
+      }
+    }
     switch (arg) {
       case REQUEST_DEFAULT: {
-        if (myLocation == null) {
+        if (myLocation == null && !pointsOfInterest.isEmpty() && focusMode != FOCUS_MODE_CUSTOM) {
           setFocusMode(FOCUS_MODE_TARGET, pointsOfInterest.get(0));
         }
         break;
       }
       case REQUEST_FOCUS_DEFAULT: {
-        if (myLocation == null && pointsOfInterest.size() > 0) {
+        if (myLocation != null) {
+          setFocusMode(FOCUS_MODE_DEFAULT, null);
+        } else if (pointsOfInterest.size() > 0) {
           if (focusMode == FOCUS_MODE_TARGET && focusTarget == pointsOfInterest.get(0)) {
             return;
           }
@@ -891,11 +950,27 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
         }
         break;
       }
+      case REQUEST_FOCUS_SELF: {
+        if (myLocation != null) {
+          setFocusMode(FOCUS_MODE_SELF, null);
+        } else {
+          showLocationError(errorCode);
+        }
+        break;
+      }
       case REQUEST_SHARE_LIVE: {
         inShareProgress = false;
         adapter.updateValuedSettingById(R.id.liveLocationSelf);
+        showLocationError(errorCode);
         break;
       }
+    }
+  }
+
+  private static void showLocationError (int errorCode) {
+    // Whoever has just refused the permission knows why nothing happens.
+    if (errorCode == LocationHelper.ERROR_CODE_TIMEOUT || errorCode == LocationHelper.ERROR_CODE_UNKNOWN) {
+      UI.showToast(R.string.DetectLocationError, Toast.LENGTH_SHORT);
     }
   }
 
@@ -1093,6 +1168,10 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
       }
       setInCompass(false);
       setHasMyLocation(focusMode == FOCUS_MODE_SELF);
+      if (focusMode == FOCUS_MODE_CUSTOM) {
+        // The user is moving the map right now.
+        return;
+      }
       if (onPositionRequested(mapView, point, hasFocused, false, false)) {
         if (focusMode == FOCUS_MODE_DEFAULT || focusMode == FOCUS_MODE_TARGET) {
           bringMapToFront();
@@ -1271,8 +1350,9 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
         setFocusMode(FOCUS_MODE_TARGET, pointsOfInterest.get(0));
       }
     } else if (viewId == R.id.btn_direction) {
-      if (!onBuildDirectionTo(mapView, args.latitude, args.longitude)) {
-        Intents.openDirections(args.latitude, args.longitude, args.title, args.address);
+      Args place = directionsTarget();
+      if (!onBuildDirectionTo(mapView, place.latitude, place.longitude)) {
+        MapApps.openDirections(this, place.latitude, place.longitude, place.title, place.address);
       }
     } else if (viewId == R.id.btn_gps) {
       if (focusMode == FOCUS_MODE_SELF) {
@@ -1316,6 +1396,13 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
         ids.append(id);
         strings.append(string);
       }
+      if (!isOpenStreetMap()) {
+        ids.append(R.id.btn_mapEngineOsm);
+        strings.append(R.string.MapEngineOsm);
+      } else if (MapApps.canUseGoogleMaps(context)) {
+        ids.append(R.id.btn_mapEngineGoogle);
+        strings.append(R.string.MapPreviewProviderGoogle);
+      }
       if (!ids.isEmpty()) {
         showMore(ids.get(), strings.get(), 0);
       }
@@ -1324,6 +1411,10 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
 
   @Override
   public void onMoreItemPressed (int id) {
+    if (id == R.id.btn_mapEngineOsm || id == R.id.btn_mapEngineGoogle) {
+      switchMapEngine(id == R.id.btn_mapEngineOsm ? MoexConfig.MAP_ENGINE_OSM : MoexConfig.MAP_ENGINE_GOOGLE);
+      return;
+    }
     int newMapType;
     if (id == R.id.btn_layerTypeMapDefault) {
       newMapType = Settings.MAP_TYPE_DEFAULT;
@@ -1344,7 +1435,72 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
     setMapType(newMapType);
   }
 
+  // Other maps
+
+  private void switchMapEngine (int mapEngine) {
+    MoexConfig.instance().setMapEngine(mapEngine);
+    MapController<?,?> c = MapControllerFactory.newMapController(context, tdlib);
+    Args args = getArgumentsStrict();
+    if (args.message != null) {
+      // The person may have moved since this page was opened.
+      TdApi.Location location = ((TdApi.MessageLiveLocation) args.message.content).location.location;
+      args.latitude = location.latitude;
+      args.longitude = location.longitude;
+      boolean isOtherPerson = args.mode == MODE_LIVE_LOCATION && !tdlib.isSelfSender(args.message);
+      int i = isOtherPerson ? indexOfLiveLocationBySender(args.message.senderId, args.message.id) : indexOfLiveLocation(args.message.id);
+      if (i != -1) {
+        LocationPoint<T> point = pointsOfInterest.get(i);
+        args.message = point.message;
+        args.latitude = point.latitude;
+        args.longitude = point.longitude;
+        args.messageExpiresAt = point.expiresAt;
+      } else if (isOtherPerson) {
+        // Deleted since. The new page would show it again, and nothing would ever remove it.
+        args.message = null;
+      }
+    }
+    // In the default mode the new page shows the same places, and continues to follow them.
+    args.camera = focusMode != FOCUS_MODE_DEFAULT && mapView != null ? currentCamera(mapView) : null;
+    c.setArguments(args);
+    c.addOneShotFocusListener(() -> {
+      NavigationController navigationController = c.navigationController();
+      if (navigationController != null && navigationController.getStack().getPrevious() == MapController.this) {
+        c.destroyPreviousStackItem();
+      }
+    });
+    navigateTo(c);
+  }
+
+  /** The selected person, or the place this page was opened for. */
+  private Args directionsTarget () {
+    LocationPoint<T> point = focusMode == FOCUS_MODE_TARGET ? focusTarget : null;
+    return point != null && !point.isFocusPoint ? new Args(point.latitude, point.longitude) : getArgumentsStrict();
+  }
+
   // Points
+
+  protected final void openPointMessage (@NonNull LocationPoint<T> point) {
+    long chatId = 0;
+    long messageId = 0;
+    if (point.message != null) {
+      chatId = point.message.chatId;
+      messageId = point.message.id;
+    } else if (point.isSelfLocation) {
+      chatId = getArgumentsStrict().chatId;
+      TdApi.Message outputMessage = tdlib.cache().findOutputLiveLocationMessage(chatId);
+      if (outputMessage != null) {
+        messageId = outputMessage.id;
+      }
+    }
+    if (chatId != 0 && messageId != 0) {
+      tdlib.ui().openChat(this, chatId, new TdlibUi.ChatOpenParameters().highlightMessage(new MessageId(chatId, messageId)).ensureHighlightAvailable());
+    }
+  }
+
+  /** Without any place there is nothing the camera could be moved to. */
+  protected final boolean hasPlacesToShow () {
+    return !pointsOfInterest().isEmpty() || myLocation(true) != null;
+  }
 
   protected final @NonNull List<LocationPoint<T>> pointsOfInterest () {
     if (pointsOfInterest == null) {
@@ -1430,6 +1586,10 @@ public abstract class MapController<V extends View, T> extends ViewController<Ma
   }
 
   private void onLivePersonListChanged (boolean force, boolean resetFocusChange) {
+    if (focusMode == FOCUS_MODE_CUSTOM && getArgumentsStrict().camera != null && !(force && resetFocusChange)) {
+      // Nobody is new, only this page: it still shows what the other map did.
+      return;
+    }
     if (focusMode != FOCUS_MODE_DEFAULT) {
       setFocusMode(FOCUS_MODE_DEFAULT, null);
     } else if (force || getArgumentsStrict().mode != MODE_DROPPED_PIN) {

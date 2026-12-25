@@ -22,7 +22,9 @@ import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationManager;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -110,13 +112,14 @@ public class LocationHelper implements ActivityResultHandler {
     this.permissionRequester = permissionRequester;
   }
 
-  public void checkLocationPermission (@NonNull String arg, @Nullable BaseActivity activity) {
+  public void checkLocationPermission (@NonNull String arg, @Nullable BaseActivity activity, boolean allowResolution) {
     this.arg = arg;
     this.timeout = -1;
     if (this.lastSignal != null) {
       this.lastSignal[0] = true;
     }
-    receiveLocationInternal(activity != null ? activity : UI.getContext(context), true, true, false);
+    stopManagerRequest();
+    receiveLocationInternal(activity != null ? activity : UI.getContext(context), allowResolution, true, false);
   }
 
   public void receiveLocation (@NonNull String arg, @Nullable BaseActivity activity, long timeout, boolean allowResolution) {
@@ -129,7 +132,13 @@ public class LocationHelper implements ActivityResultHandler {
     if (this.lastSignal != null) {
       this.lastSignal[0] = true;
     }
+    final Runnable previousRequest = managerRequest;
+    managerRequest = null;
     receiveLocationInternal(activity != null ? activity : UI.getContext(context), allowResolution, false, skipPermissionAlert);
+    if (previousRequest != null) {
+      // Not before the new request: GPS would be restarted, and with repeated requests never find anything.
+      previousRequest.run();
+    }
   }
 
   public void cancel () {
@@ -138,6 +147,7 @@ public class LocationHelper implements ActivityResultHandler {
     if (this.lastSignal != null) {
       this.lastSignal[0] = true;
     }
+    stopManagerRequest();
     // TODO
   }
 
@@ -201,6 +211,18 @@ public class LocationHelper implements ActivityResultHandler {
         }
         return;
       }
+    }
+
+    if (!U.isGooglePlayServicesAvailable(context)) {
+      // Google's client would only show a notification about the missing services and never answer.
+      if (!onlyCheck) {
+        receiveLocationViaManager(sendStatus);
+      } else if (isLocationEnabled()) {
+        onReceiveLocation(null);
+      } else {
+        onReceiveLocationFailure(ERROR_CODE_PERMISSION);
+      }
+      return;
     }
 
     try {
@@ -404,12 +426,33 @@ public class LocationHelper implements ActivityResultHandler {
       if (this.timeout != -1) {
         request.setExpirationDuration(this.timeout);
       }
-      locationClient.requestLocationUpdates(request, callback, Looper.getMainLooper());
+      // The call itself does not throw when the services reject it, only its task fails.
+      locationClient.requestLocationUpdates(request, callback, Looper.getMainLooper()).addOnFailureListener(t ->
+        retryViaManager(signal, timeout[0])
+      );
     } catch (Throwable t) {
-      signal[0] = true;
-      boolean[] newSignal = new boolean[1];
-      this.lastSignal = newSignal;
-      receiveLocationViaManager(newSignal);
+      retryViaManager(signal, timeout[0]);
+    }
+  }
+
+  private void retryViaManager (final boolean[] signal, CancellableRunnable timeout) {
+    timeout.cancel();
+    if (signal[0]) {
+      return;
+    }
+    signal[0] = true;
+    boolean[] newSignal = new boolean[1];
+    this.lastSignal = newSignal;
+    receiveLocationViaManager(newSignal);
+  }
+
+  private boolean isLocationEnabled () {
+    try {
+      LocationManager manager = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+      return manager != null && (manager.isProviderEnabled(LocationManager.GPS_PROVIDER) || manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER));
+    } catch (Throwable t) {
+      Log.w("Cannot check location providers", t);
+      return false;
     }
   }
 
@@ -422,53 +465,99 @@ public class LocationHelper implements ActivityResultHandler {
       return;
     }
 
-    try {
-      final LocationManager manager = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
-      if (manager == null) {
-        onReceiveLocationFailure(ERROR_CODE_UNKNOWN);
-        return;
+    final LocationManager manager = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+    if (manager == null) {
+      postManagerFailure(signal, ERROR_CODE_UNKNOWN);
+      return;
+    }
+    final CancellableRunnable[] timeout = new CancellableRunnable[1];
+    final Runnable[] stopRequest = new Runnable[1];
+    final android.location.LocationListener listener = new android.location.LocationListener() {
+      @Override
+      public void onLocationChanged (@NonNull Location location) {
+        stopRequest[0].run();
+        if (!signal[0]) {
+          signal[0] = true;
+          onReceiveLocation(location);
+        }
       }
-      final CancellableRunnable[] timeout = new CancellableRunnable[1];
-      final android.location.LocationListener listener = new android.location.LocationListener() {
-        @Override
-        public void onLocationChanged (@NonNull Location location) {
-          timeout[0].cancel();
-          try {
-            manager.removeUpdates(this);
-          } catch (SecurityException ignored) { }
-            catch (Throwable t) {
-            Log.e("LocationManager.removeUpdates filed. Probable resource leak", t);
-          }
-          if (!signal[0]) {
-            signal[0] = true;
+
+      // Abstract before Android 11.
+
+      @Override
+      public void onStatusChanged (String provider, int status, Bundle extras) { }
+
+      @Override
+      public void onProviderEnabled (@NonNull String provider) { }
+
+      @Override
+      public void onProviderDisabled (@NonNull String provider) { }
+    };
+    timeout[0] = new CancellableRunnable() {
+      @Override
+      public void act () {
+        stopRequest[0].run();
+        if (!signal[0]) {
+          signal[0] = true;
+          Location location = allowCached ? U.getLastKnownLocation(context, true) : null;
+          if (location != null) {
             onReceiveLocation(location);
+          } else {
+            onReceiveLocationFailure(ERROR_CODE_TIMEOUT);
           }
         }
-      };
-      timeout[0] = new CancellableRunnable() {
-        @Override
-        public void act () {
-          if (!signal[0]) {
-            signal[0] = true;
-            Location location = allowCached ? U.getLastKnownLocation(context, true) : null;
-            if (location != null) {
-              onReceiveLocation(location);
-            } else {
-              onReceiveLocationFailure(ERROR_CODE_TIMEOUT);
-            }
-          }
-        }
-      };
-      UI.post(timeout[0], this.timeout);
-      manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1, 0, listener);
-      manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 1, 0, listener);
-    } catch (SecurityException ignored) {
-      signal[0] = true;
-      onReceiveLocationFailure(ERROR_CODE_PERMISSION);
-    } catch (Throwable t) {
-      signal[0] = true;
-      Log.w("Error occurred", t);
-      onReceiveLocationFailure(ERROR_CODE_UNKNOWN);
+      }
+    };
+    timeout[0].removeOnCancel(UI.getAppHandler());
+    stopRequest[0] = () -> {
+      timeout[0].cancel();
+      try {
+        manager.removeUpdates(listener);
+      } catch (Throwable t) {
+        Log.e("LocationManager.removeUpdates failed. Probable resource leak", t);
+      }
+    };
+
+    // Not every device has both providers.
+    boolean isRequested = false, isEnabled = false, isDenied = false;
+    for (String provider : new String[] {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
+      try {
+        manager.requestLocationUpdates(provider, 1, 0, listener, Looper.getMainLooper()); // The caller's thread may have no looper
+        isRequested = true;
+        isEnabled |= manager.isProviderEnabled(provider);
+      } catch (SecurityException ignored) {
+        isDenied = true;
+      } catch (Throwable t) {
+        Log.w("Cannot request location from %s", t, provider);
+      }
+    }
+    if (!isRequested) {
+      postManagerFailure(signal, isDenied ? ERROR_CODE_PERMISSION : ERROR_CODE_UNKNOWN);
+      return;
+    }
+    managerRequest = stopRequest[0];
+    UI.post(timeout[0], !isEnabled ? 0 : this.timeout != -1 ? this.timeout : MANAGER_TIMEOUT);
+  }
+
+  // Later, because the caller may be waiting for this helper to be returned.
+  private void postManagerFailure (final boolean[] signal, int errorCode) {
+    UI.post(() -> {
+      if (!signal[0]) {
+        signal[0] = true;
+        onReceiveLocationFailure(errorCode);
+      }
+    });
+  }
+
+  // Requests without a time limit: GPS alone may never answer indoors.
+  private static final long MANAGER_TIMEOUT = 15000l;
+
+  private @Nullable Runnable managerRequest; // Stops it
+
+  private void stopManagerRequest () {
+    if (managerRequest != null) {
+      managerRequest.run();
+      managerRequest = null;
     }
   }
 
@@ -495,6 +584,21 @@ public class LocationHelper implements ActivityResultHandler {
     }
   }
 
+  private static final long MAX_CACHED_AGE = 10l * 60l * 1000l;
+
+  /** A request that times out may return a location from any time since the last restart. This one can be used as the current location. */
+  public static boolean isRecent (@NonNull Location location) {
+    return SystemClock.elapsedRealtime() - timeOf(location) < MAX_CACHED_AGE;
+  }
+
+  /** Milliseconds since boot: GPS brings its own clock, which can differ from the one of the phone. */
+  public static long timeOf (@NonNull Location location) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+      return location.getElapsedRealtimeNanos() / 1000000l;
+    }
+    return SystemClock.elapsedRealtime() - Math.max(0, System.currentTimeMillis() - location.getTime());
+  }
+
   public static Location getLastKnownLocation (Context context, boolean allowGoogleClient) {
     if (allowGoogleClient) {
       // TODO final FusedLocationProviderClient locationClient = LocationServices.getFusedLocationProviderClient(context);
@@ -511,6 +615,7 @@ public class LocationHelper implements ActivityResultHandler {
   }
 
   public void destroy () {
+    stopManagerRequest();
     if (client != null) {
       try { client.disconnect(); } catch (Throwable ignored) { }
       client = null;

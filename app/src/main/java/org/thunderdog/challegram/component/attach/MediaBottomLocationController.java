@@ -18,6 +18,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.location.Location;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -36,7 +37,6 @@ import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.R;
 import org.thunderdog.challegram.U;
 import org.thunderdog.challegram.core.Lang;
-import org.thunderdog.challegram.data.TD;
 import org.thunderdog.challegram.helper.LocationHelper;
 import org.thunderdog.challegram.navigation.ActivityResultHandler;
 import org.thunderdog.challegram.navigation.HeaderView;
@@ -45,6 +45,7 @@ import org.thunderdog.challegram.navigation.ViewController;
 import org.thunderdog.challegram.support.RippleSupport;
 import org.thunderdog.challegram.theme.ColorId;
 import org.thunderdog.challegram.theme.Theme;
+import org.thunderdog.challegram.theme.ThemeDelegate;
 import org.thunderdog.challegram.tool.Fonts;
 import org.thunderdog.challegram.tool.Intents;
 import org.thunderdog.challegram.tool.Screen;
@@ -53,7 +54,6 @@ import org.thunderdog.challegram.tool.Views;
 import org.thunderdog.challegram.ui.ListItem;
 import org.thunderdog.challegram.ui.SettingHolder;
 import org.thunderdog.challegram.ui.SettingsAdapter;
-import org.thunderdog.challegram.util.CancellableResultHandler;
 import org.thunderdog.challegram.widget.NoScrollTextView;
 import org.thunderdog.challegram.widget.ShadowView;
 
@@ -67,6 +67,7 @@ import me.vkryl.android.widget.FrameLayoutFix;
 import me.vkryl.core.MathUtils;
 import me.vkryl.core.StringUtils;
 import me.vkryl.core.lambda.CancellableRunnable;
+import moe.kirao.mgx.maps.PlaceSearch;
 import tgx.td.ChatId;
 
 public class MediaBottomLocationController extends MediaBottomBaseController<Void> implements View.OnClickListener, MediaLocationMapView.Callback, MediaLocationFinder.Callback, ActivityResultHandler, Menu, FactorAnimator.Target {
@@ -373,6 +374,10 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
               break;
             }
             case LocationHelper.ERROR_CODE_NONE: {
+              if (location != null && !LocationHelper.isRecent(location)) {
+                UI.showToast(R.string.DetectLocationError, Toast.LENGTH_SHORT);
+                break;
+              }
               if (location != null) {
                 if (lastKnownLocation == null) {
                   lastKnownLocation = U.newFakeLocation();
@@ -403,8 +408,10 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
   }
 
   private Location currentLocation;
-  private Location lastLocation;
-  private CancellableResultHandler lastLocationCall;
+  private Location searchLocation; // The last one that was not a chosen place
+  private Location lastLocation; // The one that places have been requested for
+  private long lastLocationErrorTime; // 0 if they have not failed to load
+  private PlaceSearch.Request lastLocationCall;
 
   private static final int ANIMATOR_DATA = 1;
   private BoolAnimator dataAnimator = new BoolAnimator(ANIMATOR_DATA, this, AnimatorUtils.DECELERATE_INTERPOLATOR, 180l);
@@ -431,9 +438,7 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
     locationView.setIsCustom(custom);
     if (custom) {
       if (selectedPlace == null) {
-        textView.setText(Lang.getString(R.string.SendCurrentLocation));
-        locationView.setIsPlace(false);
-        setLocationData(MathUtils.roundDouble(location.getLatitude()) + ", " + MathUtils.roundDouble(location.getLongitude()));
+        showPoint(location);
       }
     } else {
       textView.setText(Lang.getString(R.string.SendCurrentLocation));
@@ -441,13 +446,36 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
       setLocationData(location.getAccuracy() > 0 ? Lang.plural(R.string.AccurateToMeters, (int) location.getAccuracy()) : null);
     }
     currentLocation = location;
+    if (selectedPlace == null) {
+      searchLocation = location;
+    }
     if (mediaLayout.inSpecificMode()) {
       lastLocation = currentLocation;
     } else if (allowLocationRequests) {
-      if (!preventRequests && (lastLocation == null || lastLocation.distanceTo(location) >= 200) || !hasPlaces()) {
+      if (needPlaces(location, preventRequests)) {
         searchPlaces(location, isSmallZoom);
       }
     }
+  }
+
+  private void showPoint (Location location) {
+    textView.setText(Lang.getString(R.string.SendCurrentLocation));
+    locationView.setIsPlace(false);
+    setLocationData(MathUtils.roundDouble(location.getLatitude()) + ", " + MathUtils.roundDouble(location.getLongitude()));
+  }
+
+  private static final float PLACES_DISTANCE = 200f;
+  private static final long PLACES_RETRY_DELAY = 15000l;
+
+  // The own location comes every second. Without this rule each one would repeat a request that has found nothing.
+  private boolean needPlaces (Location location, boolean preventRequests) {
+    if (preventRequests) {
+      return false;
+    }
+    if (lastLocation == null || lastLocation.distanceTo(location) >= PLACES_DISTANCE) {
+      return true;
+    }
+    return lastLocationErrorTime != 0 && SystemClock.elapsedRealtime() - lastLocationErrorTime >= PLACES_RETRY_DELAY;
   }
 
   private void searchPlaces (Location location, boolean isSmallZoom) {
@@ -455,26 +483,36 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
       lastLocationCall.cancel();
       lastLocationCall = null;
     }
+    lastLocationErrorTime = 0;
     if (isSmallZoom) {
-      setPlaces(null, showingPlacesFound);
-      setPlacesHeader(0);
+      places = null;
+      lastLocation = null;
+      if (!mapHidden) {
+        setPlaces(null, showingPlacesFound);
+        setPlacesHeader(0);
+      }
     } else {
-      setPlacesHeader(R.string.LoadingPlaces);
+      if (!mapHidden) {
+        setPlacesHeader(R.string.LoadingPlaces);
+      }
       lastLocation = location;
-      lastLocationCall = MediaLocationFinder.findNearbyPlaces(tdlib, mediaLayout.getTargetChatId(), location, null, this);
+      lastLocationCall = MediaLocationFinder.findNearbyPlaces(tdlib, location, null, this);
     }
   }
 
   @Override
   public void onForcedLocationReset () {
     selectPlace(null, true);
+    if (showingFoundPlaces && !mapHidden) {
+      showNearbyPlaces();
+    }
   }
 
   private boolean firstLoaded;
   private List<MediaLocationData> places;
 
   @Override
-  public void onNearbyPlacesLoaded (CancellableResultHandler call, Location location, long queryId, List<MediaLocationData> result, @Nullable String nextOffset) {
+  public void onNearbyPlacesLoaded (PlaceSearch.Request call, Location location, List<MediaLocationData> result) {
     if (this.lastLocationCall == call) {
       this.lastLocationCall = null;
     }
@@ -485,7 +523,6 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
     if (!mapHidden) {
       showNearbyPlaces();
     }
-    setPlacesHeader(places != null && !places.isEmpty() ? (showingFoundPlaces ? R.string.FoundPlaces : R.string.NearbyPlaces) : R.string.NoPlacesFound);
     firstLoaded = true;
     /*if (!firstLoaded && result != null && !result.isEmpty()) {
       firstLoaded = true;
@@ -494,7 +531,11 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
   }
 
   private void setPlacesHeader (int headerRes) {
-    setPlacesHeader(headerRes != 0 ? Lang.getString(headerRes) : "");
+    String header = headerRes != 0 ? Lang.getString(headerRes) : "";
+    if (headerRes == R.string.NearbyPlaces || headerRes == R.string.FoundPlaces) {
+      header += " · OpenStreetMap";
+    }
+    setPlacesHeader(header);
   }
 
   private void setPlacesHeader (CharSequence str) {
@@ -507,7 +548,7 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
   }
 
   @Override
-  public void onNearbyPlacesErrorLoading (CancellableResultHandler call, Location location, TdApi.Error error) {
+  public void onNearbyPlacesErrorLoading (PlaceSearch.Request call, Location location) {
     if (this.lastLocationCall == call) {
       this.lastLocationCall = null;
     }
@@ -515,13 +556,9 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
       return;
     }
     this.places = null;
+    this.lastLocationErrorTime = SystemClock.elapsedRealtime();
     if (!mapHidden) {
       showNearbyPlaces();
-    }
-    if (error == null) {
-      setPlacesHeader(R.string.PlaceSearchError);
-    } else {
-      setPlacesHeader(Lang.getString(R.string.PlaceSearchError) + ": " + TD.toErrorString(error));
     }
   }
 
@@ -529,8 +566,20 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
 
   @Override
   public void onActivityResume () {
+    if (!mediaLayout.isSectionVisible(this)) {
+      // Stays paused until its section is opened again.
+      return;
+    }
     super.onActivityResume();
     mapView.onResumeMap();
+  }
+
+  @Override
+  public void onThemeChanged (ThemeDelegate fromTheme, ThemeDelegate toTheme) {
+    super.onThemeChanged(fromTheme, toTheme);
+    if (mapView != null) {
+      mapView.onThemeChanged();
+    }
   }
 
   @Override
@@ -542,6 +591,11 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
   @Override
   public void destroy () {
     super.destroy();
+    cancelSearch();
+    if (lastLocationCall != null) {
+      lastLocationCall.cancel();
+      lastLocationCall = null;
+    }
     mapView.onDestroyMap();
   }
 
@@ -604,9 +658,6 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
     int newItemCount = places != null && !places.isEmpty() ? places.size() : 0;
     this.showingPlaces = places;
     this.showingPlacesFound = areFound;
-    if (oldItemCount == 0 && newItemCount == 0) {
-      return;
-    }
     if (liveItem != null) {
       if (!oldPlacesFound && areFound) {
         settingsAdapter.removeItemById(R.id.btn_shareLiveLocation);
@@ -614,12 +665,12 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
         settingsAdapter.addItem(1, liveItem);
       }
     }
+    if (oldItemCount == 0 && newItemCount == 0) {
+      return;
+    }
     final int headerItemCount = areFound || liveItem == null ? 2 : 3;
     if (newItemCount == 0) {
       settingsAdapter.removeRange(headerItemCount, oldItemCount);
-      if (areFound) {
-        setPlacesHeader(R.string.NoPlacesFound);
-      }
       selectPlace(null, true);
       return;
     }
@@ -628,6 +679,9 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
       settingsAdapter.getItems().remove(i);
     }
     for (MediaLocationData location : places) {
+      if (location.equals(selectedPlace)) {
+        selectedPlace = location; // Its row is looked up by the object
+      }
       settingsAdapter.getItems().add(new ListItem(ListItem.TYPE_ATTACH_LOCATION, R.id.place).setData(location));
     }
     if (areFound) {
@@ -693,6 +747,8 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
       locationView.setIsPlace(true);
       setLocationData(place.getAddress());
       mapView.setMarkerPosition(place.getLatitude(), place.getLongitude());
+    } else if (oldLocation != null) {
+      showPoint(mapView.getCurrentLocation()); // The pin stays there until something moves it
     }
   }
 
@@ -777,22 +833,48 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
   protected void onLeaveSearchMode () {
     lastQuery = "";
     showMap();
+    cancelSearch();
+    if (showingFoundPlaces && selectedPlace != null) {
+      setPlacesHeader(R.string.FoundPlaces); // The chosen place stays
+    } else {
+      showNearbyPlaces();
+    }
   }
 
   private String lastQuery = "";
   private CancellableRunnable lastSearchTask;
-  private CancellableResultHandler lastSearchCall;
+  private PlaceSearch.Request lastSearchCall;
 
   private boolean showingFoundPlaces;
 
   private void showNearbyPlaces () {
     showingFoundPlaces = false;
     setPlaces(places, false);
+    if (!hasPlaces()) {
+      setPlacesHeader(lastLocationCall != null ? R.string.LoadingPlaces :
+        lastLocationErrorTime != 0 ? R.string.PlaceSearchError :
+        lastLocation != null ? R.string.NoPlacesFound :
+        allowLocationRequests ? 0 : R.string.PullToSeePlaces);
+    }
   }
 
-  private void showFoundPlaces (List<MediaLocationData> places) {
+  private void showFoundPlaces (@Nullable List<MediaLocationData> places) {
     showingFoundPlaces = true;
     setPlaces(places, true);
+    if (places == null || places.isEmpty()) {
+      setPlacesHeader(places == null ? R.string.PlaceSearchError : R.string.NoPlacesFound);
+    }
+  }
+
+  private void cancelSearch () {
+    if (lastSearchTask != null) {
+      lastSearchTask.cancel();
+      lastSearchTask = null;
+    }
+    if (lastSearchCall != null) {
+      lastSearchCall.cancel();
+      lastSearchCall = null;
+    }
   }
 
   private void searchPlaces (final String q) {
@@ -800,20 +882,14 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
       return;
     }
     lastQuery = q;
-    if (lastSearchTask != null) {
-      lastSearchTask.cancel();
-    }
-    if (lastSearchCall != null) {
-      lastSearchCall.cancel();
-      lastSearchCall = null;
-    }
+    cancelSearch();
     if (q.isEmpty()) {
       if (showingFoundPlaces) {
         selectPlace(null, true);
         ((LinearLayoutManager) getLayoutManager()).scrollToPositionWithOffset(0, 0);
         mapView.checkLocationSettings(true, true);
-        showNearbyPlaces();
       }
+      showNearbyPlaces();
       return;
     }
     setPlacesHeader(R.string.LoadingPlaces);
@@ -825,20 +901,22 @@ public class MediaBottomLocationController extends MediaBottomBaseController<Voi
         }
       }
     };
-    UI.post(lastSearchTask, 350);
+    UI.post(lastSearchTask, 500);
   }
 
   private void searchInternal (final String q) {
-    lastSearchCall = MediaLocationFinder.findNearbyPlaces(tdlib, mediaLayout.getTargetChatId(), lastLocation, q, new MediaLocationFinder.Callback() {
+    // Not the result of the previous search, which is chosen automatically and can be far away.
+    Location location = searchLocation != null ? searchLocation : U.newFakeLocation();
+    lastSearchCall = MediaLocationFinder.findNearbyPlaces(tdlib, location, q, new MediaLocationFinder.Callback() {
       @Override
-      public void onNearbyPlacesLoaded (CancellableResultHandler call, Location location, long queryId, List<MediaLocationData> result, @Nullable String nextOffset) {
+      public void onNearbyPlacesLoaded (PlaceSearch.Request call, Location location, List<MediaLocationData> result) {
         if (lastQuery.equals(q) && mapHidden) {
           showFoundPlaces(result);
         }
       }
 
       @Override
-      public void onNearbyPlacesErrorLoading (CancellableResultHandler call, Location location, TdApi.Error error) {
+      public void onNearbyPlacesErrorLoading (PlaceSearch.Request call, Location location) {
         if (lastQuery.equals(q) && mapHidden) {
           showFoundPlaces(null);
         }

@@ -30,6 +30,8 @@
 * [ReLinker](https://github.com/KeepSafe/ReLinker): used to properly load native shared libraries
 * [Konfetti](https://github.com/DanielMartinus/Konfetti): confetti animation
 * [ZXing](https://github.com/zxing/zxing/): QR scanning on devices where Google Play Services are not available
+* [osmdroid](https://github.com/osmdroid/osmdroid): used to show the OpenStreetMap map, licensed under Apache License 2.0. Map tiles and data: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
+* [Photon](https://photon.komoot.io), a public service of komoot: used to find nearby places and to search for places when sending a location. Data: © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), Open Database License
 
 * [Google's Material Icons](https://material.io/resources/icons): most of application icons
 * [Material Design Icons](https://materialdesignicons.com): various icons by [Austin Andrews](https://twitter.com/Templarian), [Yasmina Lembachar](https://twitter.com/belledeboheme), [Haley Halcyon](https://twitter.com/itsspelledhaley), [Michael Richins](https://twitter.com/MrGrigri)

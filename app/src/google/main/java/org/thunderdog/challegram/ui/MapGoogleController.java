@@ -16,13 +16,6 @@ package org.thunderdog.challegram.ui;
 
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.BitmapShader;
-import android.graphics.Canvas;
-import android.graphics.Matrix;
-import android.graphics.Paint;
-import android.graphics.RectF;
-import android.graphics.Shader;
-import android.graphics.drawable.Drawable;
 import android.location.Location;
 import android.view.ViewGroup;
 
@@ -43,28 +36,12 @@ import com.google.android.gms.maps.model.Marker;
 import com.google.android.gms.maps.model.MarkerOptions;
 
 import org.drinkless.tdlib.TdApi;
-import org.thunderdog.challegram.Log;
 import org.thunderdog.challegram.R;
-import org.thunderdog.challegram.U;
-import org.thunderdog.challegram.component.dialogs.ChatView;
-import org.thunderdog.challegram.loader.ImageCache;
-import org.thunderdog.challegram.loader.ImageFile;
-import org.thunderdog.challegram.loader.ImageLoader;
-import org.thunderdog.challegram.loader.Watcher;
-import org.thunderdog.challegram.loader.WatcherReference;
 import org.thunderdog.challegram.telegram.Tdlib;
-import org.thunderdog.challegram.telegram.TdlibAccentColor;
-import org.thunderdog.challegram.telegram.TdlibUi;
-import org.thunderdog.challegram.tool.Paints;
 import org.thunderdog.challegram.tool.Screen;
-import org.thunderdog.challegram.tool.UI;
 import org.thunderdog.challegram.unsorted.Settings;
-import org.thunderdog.challegram.util.text.Letters;
 
 import java.util.List;
-
-import me.vkryl.core.lambda.Destroyable;
-import tgx.td.MessageId;
 
 final class MapGoogleController extends MapController<MapView, MapGoogleController.MarkerData> implements OnMapReadyCallback, GoogleMap.OnMyLocationChangeListener, GoogleMap.OnCameraMoveStartedListener, GoogleMap.OnMarkerClickListener {
   private static final float DEFAULT_ZOOM_LEVEL = 16.0f;
@@ -84,17 +61,11 @@ final class MapGoogleController extends MapController<MapView, MapGoogleControll
 
   private static final float FINISHED_BROADCAST_ALPHA = .6f;
 
-  public static class MarkerData implements Watcher, Destroyable {
-    public final Tdlib tdlib;
+  public static class MarkerData extends MapMarkerIcon {
     public Marker marker;
 
-    private final WatcherReference reference = new WatcherReference(this);
-
-    public Canvas canvas;
-    public Bitmap bitmap;
-
     public MarkerData (Tdlib tdlib, GoogleMap googleMap, LocationPoint<MarkerData> point) {
-      this.tdlib = tdlib;
+      super(tdlib);
       marker = googleMap.addMarker(newPoint(point));
       marker.setTag(point);
     }
@@ -105,122 +76,18 @@ final class MapGoogleController extends MapController<MapView, MapGoogleControll
       opts.position(latLng);
       Bitmap bitmap = null;
       if (point.isSelfLocation) {
-        TdApi.User user = tdlib.myUser();
-        TdlibAccentColor accentColor = tdlib.cache().userAccentColor(user);
-        Letters letters = tdlib.cache().userLetters(user);
-        TdApi.File avatar = user != null && user.profilePhoto != null ? user.profilePhoto.small : null;
-        bitmap = newBitmap(this, accentColor, letters, avatar);
+        bitmap = newSelfIcon();
       } else if (point.isLiveLocation && point.message != null) {
         opts.zIndex(1f);
         this.isActive = ((TdApi.MessageLiveLocation) point.message.content).expiresIn > 0;
         opts.alpha(isActive ? 1f : FINISHED_BROADCAST_ALPHA);
-        bitmap = newBitmap(this, point.message);
+        bitmap = newIcon(point.message);
       }
       if (bitmap != null) {
         opts.icon(BitmapDescriptorFactory.fromBitmap(bitmap));
-        opts.anchor(0.5f, 0.907f);
+        opts.anchor(ANCHOR_X, ANCHOR_Y);
       }
       return opts;
-    }
-
-    private @Nullable Bitmap newBitmap (MarkerData data, TdApi.Message message) {
-      TdlibAccentColor accentColor;
-      Letters letters;
-      TdApi.File avatar;
-      switch (message.senderId.getConstructor()) {
-        case TdApi.MessageSenderChat.CONSTRUCTOR: {
-          TdApi.Chat chat = tdlib.chat(((TdApi.MessageSenderChat) message.senderId).chatId);
-          accentColor = tdlib.chatAccentColor(chat);
-          letters = tdlib.chatLetters(chat);
-          avatar = chat != null && chat.photo != null ? chat.photo.small : null;
-          break;
-        }
-        case TdApi.MessageSenderUser.CONSTRUCTOR: {
-          TdApi.User user = tdlib.cache().user(((TdApi.MessageSenderUser) message.senderId).userId);
-          accentColor = tdlib.cache().userAccentColor(user);
-          letters = tdlib.cache().userLetters(user);
-          avatar = user != null && user.profilePhoto != null ? user.profilePhoto.small : null;
-          break;
-        }
-        default:
-          throw new IllegalArgumentException(message.senderId.toString());
-      }
-      return newBitmap(data, accentColor, letters, avatar);
-    }
-
-    private Drawable liveBackground;
-
-    private static void drawAvatar (Canvas c, Bitmap bitmap) {
-      BitmapShader shader = new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-      Matrix matrix = new Matrix();
-      float scale = Screen.dp(52) / (float) bitmap.getWidth();
-      matrix.postTranslate(Screen.dp(5), Screen.dp(5));
-      matrix.postScale(scale, scale);
-      Paint roundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-      roundPaint.setShader(shader);
-      shader.setLocalMatrix(matrix);
-      RectF rect = Paints.getRectF();
-      rect.set(Screen.dp(5), Screen.dp(5), Screen.dp(52 + 5), Screen.dp(52 + 5));
-      c.drawRoundRect(rect, Screen.dp(26), Screen.dp(26), roundPaint);
-    }
-
-    private void drawAvatar (final MarkerData data, Canvas c, TdlibAccentColor accentColor, Letters letters, TdApi.File avatar) {
-      int cx = Screen.dp(62) / 2;
-      int cy = Screen.dp(62f) / 2;
-      int radius = Screen.dp(26f);
-
-      final ImageFile imageFile;
-      if (avatar != null) {
-        imageFile = new ImageFile(tdlib, avatar);
-        imageFile.setSwOnly(true);
-        imageFile.setSize(ChatView.getDefaultAvatarCacheSize());
-        synchronized (ImageCache.getReferenceCounters()) {
-          Bitmap avatarBitmap = ImageCache.instance().getBitmap(imageFile);
-          if (U.isValidBitmap(avatarBitmap)) {
-            drawAvatar(c, avatarBitmap);
-            return;
-          }
-        }
-      } else {
-        imageFile = null;
-      }
-
-      c.drawCircle(cx, cy, radius, Paints.fillingPaint(accentColor.getPrimaryColor()));
-      Paint paint = Paints.getMediumTextPaint(19f, accentColor.getPrimaryContentColor(), letters.needFakeBold);
-      float textWidth = Paints.measureLetters(letters, 19f);
-      c.drawText(letters.text, cx - textWidth / 2, cy + Screen.dp(6.5f), paint);
-
-      data.requestFile(imageFile);
-    }
-
-    private @Nullable Bitmap newBitmap (MarkerData data, TdlibAccentColor accentColor, Letters letters, TdApi.File avatar) {
-      Bitmap result = null;
-      boolean success = false;
-      try {
-        if (liveBackground == null) {
-          liveBackground = UI.getResources().getDrawable(R.drawable.bg_livepin);
-          liveBackground.setBounds(0, 0, Screen.dp(62f), Screen.dp(76f));
-        }
-        result = Bitmap.createBitmap(Screen.dp(62), Screen.dp(76), Bitmap.Config.ARGB_8888);
-        result.eraseColor(0);
-        Canvas c = new Canvas(result);
-        liveBackground.draw(c);
-
-        data.canvas = c;
-        data.bitmap = result;
-
-        drawAvatar(data, c, accentColor, letters, avatar);
-        success = true;
-      } catch (Throwable t) {
-        Log.w(t);
-      }
-      if (!success && result != null) {
-        try {
-          result.recycle();
-        } catch (Throwable ignored) { }
-        result = null;
-      }
-      return result;
     }
 
     public void setPosition (LocationPoint<MarkerData> point) {
@@ -242,46 +109,9 @@ final class MapGoogleController extends MapController<MapView, MapGoogleControll
     }
 
     @Override
-    public void performDestroy () {
-      requestFile(null);
+    protected void onIconChanged (@NonNull Bitmap icon) {
+      marker.setIcon(BitmapDescriptorFactory.fromBitmap(icon));
     }
-
-    private ImageFile requestedFile;
-
-    public void requestFile (ImageFile imageFile) {
-      if (this.requestedFile == null && imageFile == null) {
-        return;
-      }
-      if (this.requestedFile != null && imageFile != null && this.requestedFile.accountId() == imageFile.accountId() && this.requestedFile.getId() == imageFile.getId()) {
-        return;
-      }
-      if (this.requestedFile != null) {
-        ImageLoader.instance().removeWatcher(reference);
-      }
-      this.requestedFile = imageFile;
-      if (imageFile != null) {
-        ImageLoader.instance().requestFile(imageFile, reference);
-      }
-    }
-
-    private boolean isRequested (ImageFile file) {
-      return this.requestedFile != null && this.requestedFile.getId() == file.getId() && this.requestedFile.accountId() == file.accountId();
-    }
-
-    @Override
-    public void imageLoaded (final ImageFile file, boolean successful, Bitmap bitmap) {
-      if (successful && isRequested(file) && canvas != null && U.isValidBitmap(bitmap)) {
-        drawAvatar(canvas, bitmap);
-        UI.post(() -> {
-          if (isRequested(file)) {
-            marker.setIcon(BitmapDescriptorFactory.fromBitmap(this.bitmap));
-          }
-        });
-      }
-    }
-
-    @Override
-    public void imageProgress (ImageFile file, float progress) { }
   }
 
   @Override
@@ -422,7 +252,15 @@ final class MapGoogleController extends MapController<MapView, MapGoogleControll
         }
       }
     }
-    googleMap.moveCamera(buildCamera(mapView(), null, false, getArgumentsStrict().mode == MODE_DROPPED_PIN));
+    Args args = getArgumentsStrict();
+    if (args.camera != null) {
+      googleMap.moveCamera(CameraUpdateFactory.newLatLngZoom(new LatLng(args.camera.latitude, args.camera.longitude), args.camera.zoom));
+      onUserMovedCamera();
+    } else if (hasPlacesToShow()) {
+      googleMap.moveCamera(buildCamera(mapView(), null, false, args.mode == MODE_DROPPED_PIN));
+    } else {
+      googleMap.moveCamera(CameraUpdateFactory.newLatLngZoom(new LatLng(args.latitude, args.longitude), DEFAULT_ZOOM_LEVEL));
+    }
 
     mapView().onResume();
 
@@ -566,8 +404,17 @@ final class MapGoogleController extends MapController<MapView, MapGoogleControll
   }
 
   @Override
+  protected @Nullable Camera currentCamera (@NonNull MapView mapView) {
+    if (googleMap == null) {
+      return null;
+    }
+    CameraPosition position = googleMap.getCameraPosition();
+    return new Camera(position.target.latitude, position.target.longitude, position.zoom);
+  }
+
+  @Override
   protected boolean onPositionRequested (@NonNull MapView mapView, @Nullable LocationPoint<MarkerData> point, boolean animated, boolean needBearing, boolean onlyFocus) {
-    if (googleMap != null) {
+    if (googleMap != null && (point != null || hasPlacesToShow())) {
       CameraUpdate cameraUpdate = buildCamera(mapView, point, needBearing, onlyFocus);
       if (animated) {
         googleMap.animateCamera(cameraUpdate);
@@ -590,21 +437,7 @@ final class MapGoogleController extends MapController<MapView, MapGoogleControll
   public boolean onMarkerClick (Marker marker) {
     LocationPoint<MarkerData> point = (LocationPoint<MarkerData>) marker.getTag();
     if (point != null) {
-      long chatId = 0;
-      long messageId = 0;
-      if (point.message != null) {
-        chatId = point.message.chatId;
-        messageId = point.message.id;
-      } else if (point.isSelfLocation) {
-        chatId = getArgumentsStrict().chatId;
-        TdApi.Message outputMessage = tdlib.cache().findOutputLiveLocationMessage(chatId);
-        if (outputMessage != null) {
-          messageId = outputMessage.id;
-        }
-      }
-      if (chatId != 0 && messageId != 0) {
-        tdlib.ui().openChat(this, chatId, new TdlibUi.ChatOpenParameters().highlightMessage(new MessageId(chatId, messageId)).ensureHighlightAvailable());
-      }
+      openPointMessage(point);
     }
     return true;
   }
