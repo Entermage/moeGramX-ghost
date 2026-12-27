@@ -2594,7 +2594,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
             forceClose();
           // }
         } else {
-          deleteMedia(index, oldItem);
+          deleteMessageMedia(chatId, new long[] {messageId});
         }
       }
     });
@@ -2602,21 +2602,22 @@ public class MediaViewController extends ViewController<MediaViewController.Args
 
   @Override
   public void onMessagesDeleted (long chatId, long[] messageIds) {
-    runOnUiThreadOptional(() -> {
-      List<MediaItem> items = stack.getAll();
-      int remainingCount = messageIds.length;
-      for (int index = items.size() - 1; index >= 0 && remainingCount > 0; index--) {
-        MediaItem item = items.get(index);
-        if (item.getSourceChatId() == chatId && item.getSourceMessageId() != 0 && ArrayUtils.indexOf(messageIds, item.getSourceMessageId()) != -1) {
-          remainingCount--;
-          if (stack.getCurrentIndex() == index) {
-            forceClose();
-          } else {
-            deleteMedia(index, item);
-          }
+    runOnUiThreadOptional(() -> deleteMessageMedia(chatId, messageIds));
+  }
+
+  /** One message may have several items: paid media, the gallery of a rich message. */
+  private void deleteMessageMedia (long chatId, long[] messageIds) {
+    List<MediaItem> items = stack.getAll();
+    for (int index = items.size() - 1; index >= 0; index--) {
+      MediaItem item = items.get(index);
+      if (item.getSourceChatId() == chatId && item.getSourceMessageId() != 0 && ArrayUtils.indexOf(messageIds, item.getSourceMessageId()) != -1) {
+        if (stack.getCurrentIndex() == index) {
+          forceClose();
+        } else {
+          deleteMedia(index, item);
         }
       }
-    });
+    }
   }
 
   // Picture-in-picture stuff

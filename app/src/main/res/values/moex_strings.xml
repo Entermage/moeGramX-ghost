@@ -187,4 +187,12 @@
   <string name="MapAppOther">Other app…</string>
   <string name="MoexMapsInfo">The in-app map is used to view locations and to choose a location to send. Previews in chats stay the same.\n\nRoutes open in the external map app. Hold the directions button on a map to use another app once.\n\nNearby places and place search use OpenStreetMap data from Photon (photon.komoot.io), which receives the position on the map.</string>
   <string name="MoexMapsNoGoogleInfo">Without Google Play services, OpenStreetMap is used as the in-app map.\n\nRoutes open in the external map app. Hold the directions button on a map to use another app once.\n\nNearby places and place search use OpenStreetMap data from Photon (photon.komoot.io), which receives the position on the map.</string>
+  <string name="Article">Article</string>
+  <string name="ArticleReadMore">Show more</string>
+  <string name="ArticleShowLess">Show less</string>
+  <string name="ArticleRetry">Tap to load the rest</string>
+  <string name="ArticleLoading">Loading…</string>
+  <string name="ArticleUnsupportedBlock">This part can’t be shown in this version.</string>
+  <string name="PaidMediaUnlock">Unlock for %1$s ⭐</string>
+  <string name="PaidMediaLockedHint">This content costs %1$s Telegram Stars. moegramX can’t buy it: open the post in another Telegram app. Once bought, it is shown here too.</string>
 </resources>

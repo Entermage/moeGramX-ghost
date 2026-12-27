@@ -357,6 +357,22 @@ Emoji Status 页面进入搜索、取消表情筛选或清空筛选时不主动�
 
 这层只做现有预览的遮蔽，不增加历史搜索、不更改置顶列表原始索引和数量；全部命中时保留占位，而不是继续拉取历史寻找替代置顶。列表请求失败时 `ListManager` 在 UI 线程释放加载中状态、保留已显示数据，允许用户再次加载；失败不调用成功续页回调，避免 `loadAll` 自动重试。
 
+### 富文本消息（文章消息）
+
+`TdApi.MessageRichMessage` 是由 `PageBlock` 组成的消息，常见于机器人和自动发布的频道。以前它被归入不支持的类型，只显示“不支持的消息”；现在由 `TGMessageArticle` 建立，内容由 `ArticleBodyView` 显示：每个块一个子视图，块的解析和绘制与即时预览共用 `PageBlock`、`PageBlockRichText`、`PageBlockMedia`、`PageBlockTable`、`PageBlockFile`，入口是 `PageBlock.parseArticle`。修改这些类时两边都要检查，消息专用的行为用 `isRichMessage` 区分。
+
+只做显示，不能编写、发送、编辑或勾选任务。支持标题、各种行内样式、列表和任务列表、引用、折叠引用、表格、折叠详情、代码、按钮、图片、视频、拼图、文件、锚点和脚注；公式显示为 TeX 源码；折叠引用里有段落以外的内容时始终展开；不认识的块显示一行提示，不影响其余内容。列表缩进和引用竖线由 `ArticleBodyView.drawContainers` 按容器绘制，同一段引用跨多个块时竖线连续。未读完整的文章在显示时用 `GetFullRichMessage` 取得其余部分。含图片、地图或表格时，频道的非气泡样式使用整个宽度，否则与普通文字消息对齐。复制消息、聊天列表、置顶和回复预览的文字都来自 `ArticleRichText.preview`，剧透部分用 `ArticlePlainText` 保留标记，预览里仍然遮住。
+
+单个块解析或测量失败时，`PageBlock.parseArticle` 和 `TGMessageArticle.buildContent` 用“无法显示”的提示代替它，不影响其余内容，也不会让整个聊天打不开。自定义表情和图标一样需要接收器：新增显示富文本的地方要给 `TextWrapper` 传媒体监听器，并用 `FormattedText.getIconCount` 预留数量，否则会崩溃。`PageBlockEmbedded` 只用于即时预览，消息里不加载网页。
+
+显示代码改编自 Telegram X 的公开合并请求 TGX-Android/Telegram-X#1099（作者 iMiKED，GPLv3，尚未被上游合并），没有引入其中的编辑器、AI 功能和 `jlatexmath` 依赖。上游以后合并自己的实现时，应改用上游版本，不要两套并存。
+
+### 付费媒体
+
+`TdApi.MessagePaidMedia` 由 `TGMessageMedia` 显示。它是一条消息带多个项目，与多条消息组成的相册不同：选择、更新和取缩略图位置都不能按消息 ID 区分项目，因此始终整条选中，内容变化时整条重建（`updateMediaWrapperImpl` 返回 `false`；`TGMessage.remergeItems` 必须先给替换后的消息排版，否则头像和图片不会加载），缩略图位置用 `getMediaThumbLocation(MediaItem, …)` 按文件查找。
+
+未购买的项目（`PaidMediaPreview`）没有可下载的文件，用 `MediaWrapper` 的占位构造方法显示模糊缩略图和时长，中间显示星星价格；不认识的项目显示警告图标。点击占位只提示用其他 Telegram 客户端打开，应用内不提供购买。已购买的照片和视频直接显示，在媒体查看器里可以左右切换，并设置来源消息，使保存和截屏限制继续生效；消息被删除或修改时，查看器会处理同一条消息的全部项目。说明文字通过 `TD.textOrCaption` 取得，因为 `vkryl/td` 子模块的 `Td.textOrCaption` 不包含付费媒体；自定义消息过滤 `MoexMessageFilter` 仍用后者，所以不检查付费媒体的说明文字和富文本消息的正文。
+
 ### 外部文件接收
 
 系统“分享”使用 `ACTION_SEND` / `ACTION_SEND_MULTIPLE`，“打开方式”使用 `ACTION_VIEW`。Manifest 的 `*/*` 只覆盖已声明类型的请求，因此另设不带 MIME 的分享过滤器，以及分别接收有类型和无类型 `content://`、`file://` 文件的 `ACTION_VIEW` 过滤器。本地文件过滤器不接收普通网页或 `tg:` 链接。

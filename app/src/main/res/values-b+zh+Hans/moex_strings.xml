@@ -125,4 +125,12 @@
   <string name="MapAppOther">其他应用…</string>
   <string name="MoexMapsInfo">应用内地图用于查看位置和选择要发送的位置，聊天中的地图预览不变。\n\n路线会在所选的外部地图应用中打开；在地图页长按路线按钮，可以临时改用其他应用。\n\n附近地点和地点搜索使用 Photon（photon.komoot.io）提供的 OpenStreetMap 数据，查询时会把地图上的位置发给它。</string>
   <string name="MoexMapsNoGoogleInfo">此设备没有 Google Play 服务，应用内地图使用 OpenStreetMap。\n\n路线会在所选的外部地图应用中打开；在地图页长按路线按钮，可以临时改用其他应用。\n\n附近地点和地点搜索使用 Photon（photon.komoot.io）提供的 OpenStreetMap 数据，查询时会把地图上的位置发给它。</string>
+  <string name="Article">文章</string>
+  <string name="ArticleReadMore">展开</string>
+  <string name="ArticleShowLess">收起</string>
+  <string name="ArticleRetry">点按加载其余内容</string>
+  <string name="ArticleLoading">正在加载…</string>
+  <string name="ArticleUnsupportedBlock">此版本无法显示这部分内容。</string>
+  <string name="PaidMediaUnlock">%1$s ⭐ 解锁</string>
+  <string name="PaidMediaLockedHint">查看此内容需要 %1$s 颗 Telegram 星星。moegramX 不能购买，请在其他 Telegram 应用中打开这条消息。购买后，这里也会显示。</string>
 </resources>

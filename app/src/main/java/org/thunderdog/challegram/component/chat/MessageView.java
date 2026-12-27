@@ -36,6 +36,7 @@ import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.data.ContentPreview;
 import org.thunderdog.challegram.data.TD;
 import org.thunderdog.challegram.data.TGMessage;
+import org.thunderdog.challegram.data.TGMessageArticle;
 import org.thunderdog.challegram.data.TGMessageBotInfo;
 import org.thunderdog.challegram.data.TGMessageLocation;
 import org.thunderdog.challegram.data.TGMessageSticker;
@@ -1322,9 +1323,11 @@ public class MessageView extends SparseDrawableView implements Destroyable, Draw
           TdApi.FormattedText text;
 
           if (TD.canCopyText(msg.getMessage())) {
-            text = Td.textOrCaption(msg.getMessage().content);
+            text = TD.textOrCaption(msg.getMessage().content);
           } else if (msg instanceof TGMessageText) {
             text = ((TGMessageText) msg).getText();
+          } else if (msg instanceof TGMessageArticle) {
+            text = ((TGMessageArticle) msg).getArticleText();
           } else {
             text = null;
           }
@@ -1523,6 +1526,12 @@ public class MessageView extends SparseDrawableView implements Destroyable, Draw
       }, AnimatorUtils.LINEAR_INTERPOLATOR, 600l);
     }
     animator.animateTo(1f);
+  }
+
+  public void performArticleLongPress (float x, float y) {
+    touchX = x;
+    touchY = y;
+    onLongPress();
   }
 
   private void onLongPress () {

@@ -3851,8 +3851,15 @@ public class TD {
     }
   }
 
+  /** The same as {@link Td#textOrCaption}, which doesn't know the caption of paid media. */
+  public static @Nullable TdApi.FormattedText textOrCaption (@Nullable TdApi.MessageContent content) {
+    return content != null && content.getConstructor() == TdApi.MessagePaidMedia.CONSTRUCTOR ?
+      ((TdApi.MessagePaidMedia) content).caption :
+      Td.textOrCaption(content);
+  }
+
   public static TdApi.FormattedText getTextFromMessage (TGMessage msg) {
-    return msg != null && msg.getMessage() != null ? Td.textOrCaption(msg.getMessage().content) : null;
+    return msg != null && msg.getMessage() != null ? textOrCaption(msg.getMessage().content) : null;
   }
 
   public static String getTextFromMessage (TdApi.Message msg) {
@@ -3940,12 +3947,12 @@ public class TD {
   }
 
   public static String getTextFromMessage (TdApi.MessageContent content) {
-    TdApi.FormattedText formattedText = Td.textOrCaption(content);
+    TdApi.FormattedText formattedText = textOrCaption(content);
     return formattedText != null ? formattedText.text : null;
   }
 
   public static String getTextFromMessageSpoilerless (TdApi.MessageContent content) {
-    TdApi.FormattedText formattedText = Td.textOrCaption(content);
+    TdApi.FormattedText formattedText = textOrCaption(content);
     if (formattedText == null || formattedText.entities == null) {
       return formattedText != null ? formattedText.text : null;
     }
@@ -4012,7 +4019,7 @@ public class TD {
   }
 
   public static boolean canCopyText (TdApi.Message msg) {
-    TdApi.FormattedText text = msg != null ? Td.textOrCaption(msg.content) : null;
+    TdApi.FormattedText text = msg != null ? textOrCaption(msg.content) : null;
     return !Td.isEmpty(Td.trim(text));
   }
 

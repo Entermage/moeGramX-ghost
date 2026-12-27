@@ -82,6 +82,7 @@ public class MediaOriginHarness {
   static class TGMessage {
     MediaWrapper wrapper=new MediaWrapper();
     MediaViewThumbLocation getMediaThumbLocation(long id,View v,int vt,int vb,int t){return wrapper.getMediaThumbLocation(v,vt,vb,t);}
+    MediaViewThumbLocation getMediaThumbLocation(MediaItem item,View v,int vt,int vb,int t){return getMediaThumbLocation(item.getSourceMessageId(),v,vt,vb,t);}
   }
   static class Adapter {
     TGMessage message=new TGMessage();boolean found=true;

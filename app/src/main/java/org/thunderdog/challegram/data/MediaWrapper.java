@@ -67,6 +67,7 @@ import org.thunderdog.challegram.theme.Theme;
 import org.thunderdog.challegram.tool.DrawAlgorithms;
 import org.thunderdog.challegram.tool.Drawables;
 import org.thunderdog.challegram.tool.Paints;
+import org.thunderdog.challegram.tool.PorterDuffPaint;
 import org.thunderdog.challegram.tool.Screen;
 import org.thunderdog.challegram.tool.Strings;
 import org.thunderdog.challegram.tool.UI;
@@ -129,13 +130,20 @@ public class MediaWrapper implements FileProgressComponent.SimpleListener, FileP
   private @Nullable OnClickListener onClickListener;
   private final boolean useHotStuff;
   private boolean revealOnTap;
+  private @Nullable ViewProvider viewProvider;
   private final BoolAnimator spoilerOverlayVisible = new BoolAnimator(0, (id, factor, fraction, callee) -> {
     if (source != null) {
       source.postInvalidate();
+    } else if (viewProvider != null) { // Media of an article
+      viewProvider.invalidate();
     }
   }, AnimatorUtils.DECELERATE_INTERPOLATOR, 180l);
 
   private boolean hideLoader;
+
+  public boolean isSpoilerVisible () {
+    return revealOnTap && spoilerOverlayVisible.getValue();
+  }
 
   private final BoolAnimator downloadedAnimator = new BoolAnimator(0, (id, factor, fraction, callee) -> {
     if (source != null) {
@@ -180,6 +188,51 @@ public class MediaWrapper implements FileProgressComponent.SimpleListener, FileP
     }
 
     setPhoto(messageId, photo, isWebp);
+  }
+
+  /**
+   * Placeholder of paid media that wasn't bought or isn't supported. It has no file to download or open.
+   *
+   * @param preview what is known about the hidden media, or null
+   * @param index position in the message, tells apart several placeholders of one message
+   */
+  public MediaWrapper (BaseActivity context, Tdlib tdlib, @Nullable TdApi.PaidMediaPreview preview, int index, long chatId, long messageId, @NonNull TGMessage source) {
+    this.tdlib = tdlib;
+    this.source = source;
+    this.sourceMessageId = messageId;
+    this.useHotStuff = false;
+    this.placeholderKey = -1 - index;
+    this.placeholderIsUnsupported = preview == null;
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+      this.path = new Path();
+    }
+
+    this.fileProgress = new FileProgressComponent(context, tdlib, TdlibFilesManager.DOWNLOAD_FLAG_PHOTO, false, chatId, messageId);
+    this.fileProgress.setSimpleListener(this);
+    setHideLoader(true);
+
+    if (preview != null) {
+      setPreviewFile(preview.minithumbnail, null);
+      this.contentWidth = preview.width;
+      this.contentHeight = preview.height;
+      if (preview.duration > 0) {
+        this.duration = Strings.buildDuration(preview.duration);
+        this.durationWidthFull = (int) U.measureText(duration, Paints.whiteMediumPaint(13f, false, true));
+      }
+    }
+    if (contentWidth <= 0 || contentHeight <= 0) {
+      contentWidth = contentHeight = Screen.dp(100f);
+    }
+    setRevealOnTap(true);
+  }
+
+  /** Negative for a placeholder, so that it never matches a file identifier. */
+  private int placeholderKey;
+  private boolean placeholderIsUnsupported;
+
+  public boolean isPlaceholder () {
+    return placeholderKey != 0;
   }
 
   public void setNativeEmbed (EmbeddedService nativeEmbed, boolean animated) {
@@ -835,6 +888,7 @@ public class MediaWrapper implements FileProgressComponent.SimpleListener, FileP
   }
 
   public void setViewProvider (@Nullable ViewProvider viewProvider) {
+    this.viewProvider = viewProvider;
     fileProgress.setViewProvider(viewProvider);
   }
 
@@ -1025,14 +1079,18 @@ public class MediaWrapper implements FileProgressComponent.SimpleListener, FileP
         cellLeft, cellTop, cellRight, cellBottom,
         Paints.fillingPaint(ColorUtils.alphaColor(spoilerFactor, Theme.getColor(ColorId.spoilerMediaOverlay)))
       );
-      DrawAlgorithms.drawParticles(c,
-        BitwiseUtils.hasFlag(roundings, ROUND_TOP_LEFT) ? radius : 0,
-        BitwiseUtils.hasFlag(roundings, ROUND_TOP_RIGHT) ? radius : 0,
-        BitwiseUtils.hasFlag(roundings, ROUND_BOTTOM_RIGHT) ? radius : 0,
-        BitwiseUtils.hasFlag(roundings, ROUND_BOTTOM_LEFT) ? radius : 0,
-        cellLeft, cellTop, cellRight, cellBottom,
-        spoilerFactor
-      );
+      if (!isPlaceholder()) {
+        DrawAlgorithms.drawParticles(c,
+          BitwiseUtils.hasFlag(roundings, ROUND_TOP_LEFT) ? radius : 0,
+          BitwiseUtils.hasFlag(roundings, ROUND_TOP_RIGHT) ? radius : 0,
+          BitwiseUtils.hasFlag(roundings, ROUND_BOTTOM_RIGHT) ? radius : 0,
+          BitwiseUtils.hasFlag(roundings, ROUND_BOTTOM_LEFT) ? radius : 0,
+          cellLeft, cellTop, cellRight, cellBottom,
+          spoilerFactor
+        );
+      } else if (placeholderIsUnsupported) {
+        Drawables.drawCentered(c, Drawables.get(R.drawable.baseline_warning_24), (cellLeft + cellRight) / 2f, (cellTop + cellBottom) / 2f, PorterDuffPaint.get(ColorId.white, spoilerFactor));
+      }
     }
 
     if (selectionPadding > 0) {
@@ -1075,6 +1133,7 @@ public class MediaWrapper implements FileProgressComponent.SimpleListener, FileP
     boolean isStreamingUI = fileProgress.isVideoStreaming() && isVideo();
     boolean isDoubleLine = isStreamingUI && duration != null && durationShort != null;
     if (source != null && source.getCombinedMessageCount() > 2) isDoubleLine = false; // 3+ combines can cause size issues
+    if (source instanceof TGMessageMedia && ((TGMessageMedia) source).getPaidMediaCount() > 2) isDoubleLine = false;
     boolean isSmallStreamingUI = isStreamingUI && !isDoubleLine;
     boolean needTopOffset = source != null && source.useFullWidth() && source.hasHeader() && source.isChannel() && isVideo() && (source instanceof TGMessageMedia && ((TGMessageMedia) source).isVideoFirstInMosaic(video.video.id)) && source.replyData == null;
 
@@ -1479,6 +1538,9 @@ public class MediaWrapper implements FileProgressComponent.SimpleListener, FileP
   // Mosaic
 
   public int getReceiverKey () {
+    if (placeholderKey != 0) {
+      return placeholderKey;
+    }
     return fileProgress != null && fileProgress.getFile() != null ? fileProgress.getFile().id : previewSize != null ? previewSize.photo.id : 0;
   }
 

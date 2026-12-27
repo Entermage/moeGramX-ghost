@@ -4215,6 +4215,7 @@ public class Text implements Runnable, Emoji.CountLimiter, CounterTextPart, List
   // Touch util
 
   public interface ClickCallback {
+    default boolean allowCopyText () { return true; }
     @Nullable
     default ThemeDelegate getForcedTheme (View view, Text text) { return null; }
     default boolean canCopyContent () { return true; }

@@ -142,6 +142,7 @@ import org.thunderdog.challegram.data.TD;
 import org.thunderdog.challegram.data.TGAudio;
 import org.thunderdog.challegram.data.TGBotStart;
 import org.thunderdog.challegram.data.TGMessage;
+import org.thunderdog.challegram.data.TGMessageArticle;
 import org.thunderdog.challegram.data.TGMessageBotInfo;
 import org.thunderdog.challegram.data.TGMessageLocation;
 import org.thunderdog.challegram.data.TGMessageMedia;
@@ -5573,8 +5574,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
         b.append(Lang.getString(R.string.ForwardedFromX, m.getSourceName()));
         b.append(" ]");
       }
-      TdApi.FormattedText text = Td.textOrCaption(msg.content);
-      if (msg.content.getConstructor() != TdApi.MessageText.CONSTRUCTOR && msg.content.getConstructor() != TdApi.MessageAnimatedEmoji.CONSTRUCTOR) {
+      TdApi.FormattedText text = m instanceof TGMessageArticle ? ((TGMessageArticle) m).getArticleText() : TD.textOrCaption(msg.content);
+      if (msg.content.getConstructor() != TdApi.MessageText.CONSTRUCTOR && msg.content.getConstructor() != TdApi.MessageAnimatedEmoji.CONSTRUCTOR &&
+        !(msg.content.getConstructor() == TdApi.MessageRichMessage.CONSTRUCTOR && !Td.isEmpty(text))) {
         b.append("\n[");
         ContentPreview preview = ContentPreview.getChatListPreview(tdlib, msg.chatId, msg, true);
         b.append(preview.buildText(false));
@@ -6235,7 +6237,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
         if (message == null) {
           message = selectedMessage.getNewestMessage();
         }
-        TdApi.FormattedText text = id == R.id.btn_copyTranslation ? selectedMessage.getTranslatedText() : Td.textOrCaption(message.content);
+        TdApi.FormattedText text = id == R.id.btn_copyTranslation ? selectedMessage.getTranslatedText() :
+          selectedMessage instanceof TGMessageArticle ? ((TGMessageArticle) selectedMessage).getArticleText() : TD.textOrCaption(message.content);
         if (text != null)
           UI.copyText(TD.toCopyText(text), R.string.CopiedText);
         return true;
@@ -11726,7 +11729,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
             TGMessage msg = manager.getAdapter().getMessage(i);
             // The media viewer covers the window, while this row can live in either pane.
             // Rebuild the local bounds before translating, since media wrappers reuse them.
-            MediaViewThumbLocation location = msg.getMediaThumbLocation(item.getSourceMessageId(), view, view.getTop() - getTopOffset(), messagesView.getBottom() - view.getBottom(), 0);
+            MediaViewThumbLocation location = msg.getMediaThumbLocation(item, view, view.getTop() - getTopOffset(), messagesView.getBottom() - view.getBottom(), 0);
             if (location != null) {
               location.offsetToWindow(view);
             }

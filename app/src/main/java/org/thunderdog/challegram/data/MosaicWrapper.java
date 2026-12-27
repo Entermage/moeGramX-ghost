@@ -1097,7 +1097,21 @@ public class MosaicWrapper implements FactorAnimator.Target, ComplexReceiver.Key
   }
 
   public MediaViewThumbLocation getMediaThumbLocation (long messageId, View view, int viewTop, int viewBottom, int top) {
-    MosaicItemInfo info = findItemInfoByMessageId(messageId);
+    return getMediaThumbLocation(findItemInfoByMessageId(messageId), view, viewTop, viewBottom, top);
+  }
+
+  public MediaViewThumbLocation getMediaThumbLocation (MediaWrapper target, View view, int viewTop, int viewBottom, int top) {
+    if (mosaicItems != null) {
+      for (MosaicItemInfo item : mosaicItems) {
+        if (item.target == target) {
+          return getMediaThumbLocation(item, view, viewTop, viewBottom, top);
+        }
+      }
+    }
+    return null;
+  }
+
+  private static MediaViewThumbLocation getMediaThumbLocation (MosaicItemInfo info, View view, int viewTop, int viewBottom, int top) {
     if (info == null) {
       return null;
     }

@@ -897,7 +897,8 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
         message.setMergeBottom(false);
       }
       if (required || layoutFlags != (message.flags & MERGE_LAYOUT_FLAGS)) {
-        message.rebuildLayout();
+        // A replacement has no layout yet, and its view requests files only for what is laid out
+        message.prepareLayout();
       }
       boolean chainChanged = mergeTime != message.getMergeTime() || mergeIndex != message.getMergeIndex();
       if (index == 0 || (index <= toIndex && !chainChanged)) {
@@ -6053,6 +6054,30 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
     return BitwiseUtils.hasFlag(flags, FLAG_HIDE_MEDIA);
   }
 
+  /** Link that opens this message in another Telegram app, or null if there is none. */
+  protected final @Nullable String buildExternalMessageLink () {
+    long serverMessageId = MessageId.toServerMessageId(msg.id);
+    if (serverMessageId == 0 || isEventLog()) {
+      return null;
+    }
+    long chatId = msg.chatId;
+    if (ChatId.isSupergroup(chatId)) {
+      String username = tdlib.chatUsername(chatId);
+      return StringUtils.isEmpty(username) ?
+        "tg://privatepost?channel=" + ChatId.toSupergroupId(chatId) + "&post=" + serverMessageId :
+        "tg://resolve?domain=" + username + "&post=" + serverMessageId;
+    }
+    String chatParameter;
+    if (ChatId.isBasicGroup(chatId)) {
+      chatParameter = "chat_id=" + ChatId.toBasicGroupId(chatId);
+    } else if (ChatId.isPrivate(chatId)) {
+      chatParameter = "user_id=" + ChatId.toUserId(chatId);
+    } else {
+      return null;
+    }
+    return "tg://openmessage?" + chatParameter + "&message_id=" + serverMessageId + "&account_user_id=" + tdlib.myUserId();
+  }
+
   public final void setMediaVisible (MediaItem media, boolean isVisible) {
     this.flags = BitwiseUtils.setFlag(flags, FLAG_HIDE_MEDIA, !isVisible);
     invalidate();
@@ -6061,6 +6086,10 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
   public MediaViewThumbLocation getMediaThumbLocation (long messageId, View view, int viewTop, int viewBottom, int top) {
     // override
     return null;
+  }
+
+  public MediaViewThumbLocation getMediaThumbLocation (MediaItem item, View view, int viewTop, int viewBottom, int top) {
+    return getMediaThumbLocation(item.getSourceMessageId(), view, viewTop, viewBottom, top);
   }
 
   public boolean updateUnread (long lastReadOutboxId, @Nullable TGMessage topMessage) {
@@ -9017,8 +9046,17 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
         case TdApi.MessageGiveaway.CONSTRUCTOR: {
           return new TGMessageGiveaway(context, msg, (TdApi.MessageGiveaway) content);
         }
+        case TdApi.MessageRichMessage.CONSTRUCTOR: {
+          return new TGMessageArticle(context, msg, (TdApi.MessageRichMessage) content);
+        }
+        case TdApi.MessagePaidMedia.CONSTRUCTOR: {
+          TdApi.MessagePaidMedia paidMedia = (TdApi.MessagePaidMedia) content;
+          if (paidMedia.media.length > 0) {
+            return new TGMessageMedia(context, msg, paidMedia);
+          }
+          break;
+        }
         // unsupported
-        case TdApi.MessageRichMessage.CONSTRUCTOR:
         case TdApi.MessageInvoice.CONSTRUCTOR:
         case TdApi.MessagePassportDataSent.CONSTRUCTOR:
         case TdApi.MessageStory.CONSTRUCTOR:
@@ -9027,7 +9065,6 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
         case TdApi.MessageSuggestBirthdate.CONSTRUCTOR:
         case TdApi.MessageUsersShared.CONSTRUCTOR:
         case TdApi.MessageChatShared.CONSTRUCTOR:
-        case TdApi.MessagePaidMedia.CONSTRUCTOR:
         case TdApi.MessageGiveawayPrizeStars.CONSTRUCTOR:
         case TdApi.MessageGift.CONSTRUCTOR:
         case TdApi.MessageUpgradedGift.CONSTRUCTOR:
@@ -10260,6 +10297,7 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
   }
 
   public final boolean canCopyText () {
+    if (this instanceof TGMessageArticle) return canBeSaved() && !Td.isEmpty(((TGMessageArticle) this).getArticleText());
     if (this instanceof TGMessageMedia) {
       long messageId = ((TGMessageMedia) this).getCaptionMessageId();
       TdApi.Message message = messageId != 0 ? getMessage(messageId) : null;
@@ -10440,6 +10478,7 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
 
   @Nullable
   public final TdApi.FormattedText getMessageText () {
+    if (this instanceof TGMessageArticle) return ((TGMessageArticle) this).getArticleText();
     synchronized (this) {
       if (combinedMessages != null && !combinedMessages.isEmpty()) {
         final TdApi.FormattedText sep = new TdApi.FormattedText(" ", new TdApi.TextEntity[0]);
@@ -10456,7 +10495,7 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
         return !Td.isEmpty(result) ? result : null;
       }
     }
-    return msg.content != null ? Td.textOrCaption(msg.content) : null;
+    return msg.content != null ? TD.textOrCaption(msg.content) : null;
   }
 
 

@@ -16,11 +16,16 @@ package org.thunderdog.challegram.data;
 
 import android.graphics.Canvas;
 import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.SystemClock;
+import android.text.TextPaint;
+import android.text.TextUtils;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewParent;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -28,6 +33,7 @@ import androidx.annotation.Nullable;
 import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.R;
 import org.thunderdog.challegram.U;
+import org.thunderdog.challegram.component.MediaCollectorDelegate;
 import org.thunderdog.challegram.component.chat.MessageView;
 import org.thunderdog.challegram.component.chat.MessagesManager;
 import org.thunderdog.challegram.config.Config;
@@ -35,12 +41,16 @@ import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.loader.ComplexReceiver;
 import org.thunderdog.challegram.mediaview.MediaViewController;
 import org.thunderdog.challegram.mediaview.MediaViewThumbLocation;
+import org.thunderdog.challegram.mediaview.data.MediaItem;
+import org.thunderdog.challegram.mediaview.data.MediaStack;
 import org.thunderdog.challegram.navigation.ViewController;
 import org.thunderdog.challegram.support.ViewSupport;
 import org.thunderdog.challegram.telegram.MessageEditMediaPending;
 import org.thunderdog.challegram.theme.ColorId;
+import org.thunderdog.challegram.tool.Drawables;
 import org.thunderdog.challegram.tool.Paints;
 import org.thunderdog.challegram.tool.Screen;
+import org.thunderdog.challegram.tool.Strings;
 import org.thunderdog.challegram.tool.UI;
 import org.thunderdog.challegram.util.text.BlockSwitches;
 import org.thunderdog.challegram.util.text.Highlight;
@@ -53,6 +63,7 @@ import java.util.ArrayList;
 import me.vkryl.android.animator.FactorAnimator;
 import me.vkryl.core.MathUtils;
 import me.vkryl.core.lambda.CancellableRunnable;
+import moe.kirao.mgx.utils.SystemUtils;
 import tgx.td.Td;
 
 public class TGMessageMedia extends TGMessage {
@@ -122,6 +133,162 @@ public class TGMessageMedia extends TGMessage {
     }
     mediaWrapper.setViewProvider(currentViews);
     init(mediaWrapper, caption);
+  }
+
+  // Paid media: one message with several items, unlike an album
+
+  private @Nullable TdApi.MessagePaidMedia paidMedia;
+  private MediaWrapper[] paidWrappers;
+
+  protected TGMessageMedia (MessagesManager context, TdApi.Message msg, @NonNull TdApi.MessagePaidMedia paidMedia) {
+    super(context, msg);
+    this.paidMedia = paidMedia;
+    this.paidWrappers = new MediaWrapper[paidMedia.media.length];
+    for (int i = 0; i < paidWrappers.length; i++) {
+      MediaWrapper wrapper = createPaidMediaWrapper(paidMedia.media[i], i);
+      wrapper.setViewProvider(currentViews);
+      wrapper.setOnClickListener((view, clickedWrapper) -> {
+        if (clickedWrapper.isPlaceholder()) {
+          openPaidMediaExternally();
+        } else {
+          openPaidMedia(clickedWrapper);
+        }
+        return true;
+      });
+      paidWrappers[i] = wrapper;
+    }
+    init(paidWrappers[0], paidMedia.caption);
+    for (int i = 1; i < paidWrappers.length; i++) {
+      mosaicWrapper.addItem(paidWrappers[i], true);
+    }
+  }
+
+  private MediaWrapper createPaidMediaWrapper (TdApi.PaidMedia media, int index) {
+    switch (media.getConstructor()) {
+      case TdApi.PaidMediaPhoto.CONSTRUCTOR:
+        return new MediaWrapper(context(), tdlib, ((TdApi.PaidMediaPhoto) media).photo, msg.chatId, msg.id, this, false);
+      case TdApi.PaidMediaVideo.CONSTRUCTOR: {
+        TdApi.PaidMediaVideo video = (TdApi.PaidMediaVideo) media;
+        return new MediaWrapper(context(), tdlib, video.video, video.cover, msg.chatId, msg.id, this, false);
+      }
+      case TdApi.PaidMediaPreview.CONSTRUCTOR:
+        return new MediaWrapper(context(), tdlib, (TdApi.PaidMediaPreview) media, index, msg.chatId, msg.id, this);
+      case TdApi.PaidMediaUnsupported.CONSTRUCTOR:
+        return new MediaWrapper(context(), tdlib, null, index, msg.chatId, msg.id, this);
+      default:
+        Td.assertPaidMedia_a2956719();
+        throw Td.unsupported(media);
+    }
+  }
+
+  public int getPaidMediaCount () {
+    return paidMedia != null ? paidMedia.media.length : 0;
+  }
+
+  private boolean isPaidMediaLocked () {
+    if (paidMedia != null) {
+      for (TdApi.PaidMedia media : paidMedia.media) {
+        if (media.getConstructor() == TdApi.PaidMediaPreview.CONSTRUCTOR) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private void openPaidMedia (MediaWrapper clickedWrapper) {
+    ArrayList<MediaItem> items = new ArrayList<>(paidWrappers.length);
+    int position = 0;
+    for (int i = 0; i < paidWrappers.length; i++) {
+      MediaWrapper wrapper = paidWrappers[i];
+      MediaItem item;
+      if (wrapper.getPhoto() != null) {
+        item = MediaItem.valueOf(context(), tdlib, wrapper.getPhoto(), caption);
+      } else if (wrapper.getVideo() != null) {
+        TdApi.PaidMediaVideo video = (TdApi.PaidMediaVideo) paidMedia.media[i];
+        item = MediaItem.valueOf(context(), tdlib, video.video, null, video.cover, caption);
+      } else {
+        continue;
+      }
+      item.setSourceMessage(msg);
+      if (wrapper == clickedWrapper) {
+        position = items.size();
+      }
+      items.add(item);
+    }
+    if (items.isEmpty()) {
+      return;
+    }
+    MediaStack stack = new MediaStack(context(), tdlib);
+    stack.set(position, items);
+    ViewController<?> controller = controller();
+    MediaViewController.openWithStack(controller, stack, null, controller instanceof MediaCollectorDelegate ? (MediaCollectorDelegate) controller : null, true);
+  }
+
+  @Override
+  public MediaViewThumbLocation getMediaThumbLocation (MediaItem item, View view, int viewTop, int viewBottom, int top) {
+    if (paidMedia == null) {
+      return super.getMediaThumbLocation(item, view, viewTop, viewBottom, top);
+    }
+    TdApi.File file = item.getTargetFile();
+    for (MediaWrapper wrapper : paidWrappers) {
+      if (file != null && hasFile(wrapper, file.id)) {
+        return setThumbColor(mosaicWrapper.getMediaThumbLocation(wrapper, view, viewTop, viewBottom, top));
+      }
+    }
+    return null;
+  }
+
+  private static boolean hasFile (MediaWrapper wrapper, int fileId) {
+    if (wrapper.getVideo() != null) {
+      return wrapper.getVideo().video.id == fileId;
+    }
+    if (wrapper.getPhoto() != null) {
+      for (TdApi.PhotoSize size : wrapper.getPhoto().sizes) { // The viewer may use another size
+        if (size.photo.id == fileId) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private void openPaidMediaExternally () {
+    String link = buildExternalMessageLink();
+    String hint = isPaidMediaLocked() ?
+      Lang.getString(R.string.PaidMediaLockedHint, Strings.buildCounter(paidMedia.starCount)) :
+      Lang.getString(R.string.MessageUnsupportedHint);
+    if (link == null) {
+      controller().showOptions(hint, new int[] {R.id.btn_cancel}, new String[] {Lang.getString(R.string.Cancel)}, null, new int[] {R.drawable.baseline_cancel_24});
+      return;
+    }
+    controller().showOptions(hint, new int[] {R.id.btn_open, R.id.btn_cancel}, new String[] {Lang.getString(R.string.OpenInExternalApp), Lang.getString(R.string.Cancel)}, null, new int[] {R.drawable.baseline_open_in_browser_24, R.drawable.baseline_cancel_24}, (optionItemView, id) -> {
+      if (id == R.id.btn_open && !SystemUtils.openInOtherApp(Uri.parse(link))) {
+        UI.showToast(R.string.NoOtherTelegramApp, Toast.LENGTH_SHORT);
+      }
+      return true;
+    });
+  }
+
+  private void drawPaidMediaPrice (Canvas c, int startX, int startY) {
+    if (!isPaidMediaLocked()) {
+      return;
+    }
+    String text = Lang.getString(R.string.PaidMediaUnlock, Strings.buildCounter(paidMedia.starCount));
+    TextPaint paint = Paints.whiteMediumPaint(15f, false, false);
+    Drawable icon = Drawables.get(R.drawable.baseline_lock_16);
+    int padding = Screen.dp(14f), gap = Screen.dp(6f), radius = Screen.dp(18f);
+    int maxTextWidth = mosaicWrapper.getWidth() - Screen.dp(8f) * 2 - padding * 2 - icon.getMinimumWidth() - gap;
+    text = TextUtils.ellipsize(text, paint, maxTextWidth, TextUtils.TruncateAt.END).toString();
+    float textWidth = U.measureText(text, paint);
+    float width = padding * 2 + icon.getMinimumWidth() + gap + textWidth;
+    float centerY = startY + mosaicWrapper.getHeight() / 2f;
+    float left = startX + (mosaicWrapper.getWidth() - width) / 2f;
+    RectF rectF = Paints.getRectF();
+    rectF.set(left, centerY - radius, left + width, centerY + radius);
+    c.drawRoundRect(rectF, radius, radius, Paints.fillingPaint(0x99000000));
+    Drawables.draw(c, icon, left + padding, centerY - icon.getMinimumHeight() / 2f, Paints.whitePorterDuffPaint());
+    c.drawText(text, left + padding + icon.getMinimumWidth() + gap, centerY - (paint.ascent() + paint.descent()) / 2f, paint);
   }
 
   private MediaWrapper createMediaWrapper (TdApi.Message message) {
@@ -213,7 +380,10 @@ public class TGMessageMedia extends TGMessage {
 
   @Override
   public MediaViewThumbLocation getMediaThumbLocation (long messageId, View view, int viewTop, int viewBottom, int top) {
-    MediaViewThumbLocation location = mosaicWrapper.getMediaThumbLocation(messageId, view, viewTop, viewBottom, top);
+    return setThumbColor(mosaicWrapper.getMediaThumbLocation(messageId, view, viewTop, viewBottom, top));
+  }
+
+  private MediaViewThumbLocation setThumbColor (MediaViewThumbLocation location) {
     if (location != null) {
       location.setColorId(useBubbles() && isOutgoingBubble() ? ColorId.bubbleOut_background : ColorId.filling);
     }
@@ -266,7 +436,7 @@ public class TGMessageMedia extends TGMessage {
           if (caption != null) {
             hasEditedText = true;
           } else {
-            caption = Td.textOrCaption(captionMessage.content);
+            caption = TD.textOrCaption(captionMessage.content);
           }
           captionMessageId = captionMessage.id;
         }
@@ -275,7 +445,7 @@ public class TGMessageMedia extends TGMessage {
         if (caption != null) {
           hasEditedText = true;
         } else {
-          caption = Td.textOrCaption(msg.content);
+          caption = TD.textOrCaption(msg.content);
         }
         captionMessageId = msg.id;
       }
@@ -506,7 +676,9 @@ public class TGMessageMedia extends TGMessage {
 
   @Override
   protected void onAnimatorAttachedToMessage (long messageId, FactorAnimator animator) {
-    mosaicWrapper.setSelectionAnimator(messageId, animator);
+    if (paidMedia == null) { // Paid media is always selected as a whole
+      mosaicWrapper.setSelectionAnimator(messageId, animator);
+    }
   }
 
   @Override
@@ -612,6 +784,7 @@ public class TGMessageMedia extends TGMessage {
     final boolean clipped = useBubbles() && !useForward();
     final int saveCount = clipped ? ViewSupport.clipPath(c, getBubbleClipPath()) : Integer.MIN_VALUE;
     mosaicWrapper.draw(view, c, startX, startY, complexReceiver, useFullWidth());
+    drawPaidMediaPrice(c, startX, startY);
     if (clipped) {
       ViewSupport.restoreClipPath(c, saveCount);
     }
@@ -968,6 +1141,10 @@ public class TGMessageMedia extends TGMessage {
 
 
   private boolean updateMediaWrapperImpl (long chatId, long messageId, @Nullable TdApi.MessageContent content, @Nullable MessageEditMediaPending pending) {
+    if (paidMedia != null) { // The whole message is replaced when paid media changes
+      return false;
+    }
+
     final MediaWrapper wrapper = mosaicWrapper.findMediaWrapperByMessageId(messageId);
 
     if (wrapper == null) {

@@ -5,7 +5,6 @@ import android.net.Uri;
 import android.view.MotionEvent;
 import android.view.View;
 
-import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 
 import org.drinkless.tdlib.TdApi;
@@ -17,10 +16,7 @@ import org.thunderdog.challegram.loader.Receiver;
 import org.thunderdog.challegram.tool.Screen;
 import org.thunderdog.challegram.util.AppUpdater;
 
-import me.vkryl.core.StringUtils;
 import moe.kirao.mgx.utils.SystemUtils;
-import tgx.td.ChatId;
-import tgx.td.MessageId;
 
 public class TGMessageUnsupported extends TGMessageText implements TGInlineKeyboard.ClickListener, AppUpdater.Listener {
   private TGInlineKeyboard actionButton;
@@ -31,36 +27,12 @@ public class TGMessageUnsupported extends TGMessageText implements TGInlineKeybo
     super(context, msg, text);
   }
 
-  @Nullable
-  private String buildMessageLink () {
-    long serverMessageId = MessageId.toServerMessageId(msg.id);
-    if (serverMessageId == 0 || isEventLog()) {
-      return null;
-    }
-    long chatId = msg.chatId;
-    if (ChatId.isSupergroup(chatId)) {
-      String username = tdlib.chatUsername(chatId);
-      return StringUtils.isEmpty(username) ?
-        "tg://privatepost?channel=" + ChatId.toSupergroupId(chatId) + "&post=" + serverMessageId :
-        "tg://resolve?domain=" + username + "&post=" + serverMessageId;
-    }
-    String chatParameter;
-    if (ChatId.isBasicGroup(chatId)) {
-      chatParameter = "chat_id=" + ChatId.toBasicGroupId(chatId);
-    } else if (ChatId.isPrivate(chatId)) {
-      chatParameter = "user_id=" + ChatId.toUserId(chatId);
-    } else {
-      return null;
-    }
-    return "tg://openmessage?" + chatParameter + "&message_id=" + serverMessageId + "&account_user_id=" + tdlib.myUserId();
-  }
-
   private @StringRes int findActionStringRes () {
     int state = context().appUpdater().state();
     if (state != AppUpdater.State.NONE && state != AppUpdater.State.CHECKING) {
       return R.string.AppUpdateInstall;
     }
-    return buildMessageLink() != null ? R.string.OpenInExternalApp : 0;
+    return buildExternalMessageLink() != null ? R.string.OpenInExternalApp : 0;
   }
 
   @Override
@@ -133,7 +105,7 @@ public class TGMessageUnsupported extends TGMessageText implements TGInlineKeybo
       case AppUpdater.State.INSTALLING:
         break;
       default: {
-        String link = buildMessageLink();
+        String link = buildExternalMessageLink();
         if (link != null && !SystemUtils.openInOtherApp(Uri.parse(link))) {
           button.showTooltip(view, R.string.NoOtherTelegramApp);
         }

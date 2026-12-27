@@ -15,6 +15,7 @@
 package org.thunderdog.challegram.data;
 
 import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.RectF;
 import android.view.MotionEvent;
 import android.view.View;
@@ -28,6 +29,9 @@ import org.thunderdog.challegram.loader.DoubleImageReceiver;
 import org.thunderdog.challegram.loader.ImageReceiver;
 import org.thunderdog.challegram.loader.Receiver;
 import org.thunderdog.challegram.loader.gif.GifReceiver;
+import org.thunderdog.challegram.Log;
+import org.thunderdog.challegram.R;
+import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.navigation.ViewController;
 import org.thunderdog.challegram.player.TGPlayerController;
 import org.thunderdog.challegram.telegram.TdlibUi;
@@ -48,6 +52,7 @@ import java.util.List;
 import me.vkryl.android.util.MultipleViewProvider;
 import me.vkryl.android.util.ViewProvider;
 import me.vkryl.android.widget.FrameLayoutFix;
+import me.vkryl.core.ColorUtils;
 import tgx.td.Td;
 
 public abstract class PageBlock {
@@ -55,6 +60,29 @@ public abstract class PageBlock {
   protected final TdApi.PageBlock block;
   protected final int quoteLevel;
   protected MultipleViewProvider currentViews;
+  protected @Nullable Text.ClickCallback textClickCallback;
+  protected boolean isChatContent;
+
+  /** The message container supplies the outer margins, unlike an Instant View page. */
+  public final void setIsChatContent () {
+    isChatContent = true;
+  }
+
+  public void setTextClickCallback (@Nullable Text.ClickCallback callback) {
+    textClickCallback = callback;
+  }
+
+  private static final Object[] NO_CONTAINERS = new Object[0];
+  private Object[] containers = NO_CONTAINERS;
+
+  /**
+   * Quotes and list items around a block of a message, the outer first: a {@link TdApi.PageBlock}
+   * for a quote, a {@link ListItemInfo} for an item. The message draws them, as they may have
+   * blocks of any kind inside.
+   */
+  public final Object[] getContainers () {
+    return containers;
+  }
 
   protected boolean mergeBottom, mergeTop;
 
@@ -256,7 +284,7 @@ public abstract class PageBlock {
   }
 
   protected int getDefaultContentPadding (boolean leftEdge) {
-    return listItemInfo != null ? ((isPost || !leftEdge) ? Screen.dp(PageBlockRichText.TEXT_HORIZONTAL_OFFSET) : Screen.dp(10f)) : 0;
+    return !isChatContent && listItemInfo != null ? ((isPost || !leftEdge) ? Screen.dp(PageBlockRichText.TEXT_HORIZONTAL_OFFSET) : Screen.dp(10f)) : 0;
   }
 
   protected abstract int getContentTop ();
@@ -321,9 +349,14 @@ public abstract class PageBlock {
   public static class ListInfo {
     public final TdApi.PageBlockList list;
     public float maxLabelWidth;
+    public boolean hasCheckbox;
 
     public ListInfo (TdApi.PageBlockList list) {
       this.list = list;
+    }
+
+    public int getIndent () {
+      return Math.max(Screen.dp(16f), (int) Math.ceil(maxLabelWidth) + Screen.dp(hasCheckbox ? 8f : 4f));
     }
   }
 
@@ -338,6 +371,37 @@ public abstract class PageBlock {
       this.itemIndex = itemIndex;
       this.label = new Text.Builder(label, Screen.dp(100f), provider, TextColorSets.InstantView.NORMAL).build();
     }
+
+    /** Width of the marker with the spaces around it, in a message. */
+    public int getMessageIndent () {
+      return list.getIndent() + Screen.dp(list.hasCheckbox ? 4f : 10f);
+    }
+
+    public int getMarkerWidth () {
+      return list.list.items[itemIndex].hasCheckbox ? Screen.dp(20f) : label.getWidth();
+    }
+
+    public void drawMarker (Canvas canvas, int textEdge, int top, boolean rtl, float alpha) {
+      TdApi.PageBlockListItem item = list.list.items[itemIndex];
+      int width = getMarkerWidth();
+      int gap = Screen.dp(list.hasCheckbox ? 8f : 0f);
+      int left = rtl ? textEdge + gap : textEdge - gap - width;
+      if (!item.hasCheckbox) {
+        label.draw(canvas, left, left, 0, top, null, alpha);
+        return;
+      }
+      // Keep both states the same size; emoji glyphs change their width and baseline.
+      int color = ColorUtils.alphaColor(alpha, item.isChecked ? Theme.radioFillingColor() : Theme.radioOutlineColor());
+      float inset = item.isChecked ? 0 : Screen.dp(1f);
+      RectF rect = Paints.getRectF();
+      rect.set(left + inset, top + inset, left + width - inset, top + width - inset);
+      canvas.drawRoundRect(rect, Screen.dp(4f), Screen.dp(4f), item.isChecked ? Paints.fillingPaint(color) : Paints.getProgressPaint(color, Screen.dp(2f)));
+      if (item.isChecked) {
+        Paint paint = Paints.getProgressPaint(ColorUtils.alphaColor(alpha, Theme.radioCheckColor()), Screen.dp(2f));
+        canvas.drawLine(left + Screen.dp(4f), top + Screen.dp(10f), left + Screen.dp(8f), top + Screen.dp(14f), paint);
+        canvas.drawLine(left + Screen.dp(8f), top + Screen.dp(14f), left + Screen.dp(16f), top + Screen.dp(6f), paint);
+      }
+    }
   }
 
   public static class ParseContext {
@@ -350,6 +414,7 @@ public abstract class PageBlock {
     private boolean isCover;
     private boolean isPost;
     private boolean isClosed;
+    private boolean isRichMessage;
     private PageBlock coverBlock;
     private final int viewCount;
 
@@ -358,14 +423,38 @@ public abstract class PageBlock {
     private final List<TdApi.PageBlockBlockQuote> openQuotes = new ArrayList<>();
 
     public ParseContext (String url, TdApi.WebPageInstantView instantView, TGPlayerController.PlayListBuilder playListBuilder) {
+      this(url, instantView.isRtl, instantView.viewCount, playListBuilder);
+    }
+
+    public ParseContext (String url, boolean isRtl, int viewCount, TGPlayerController.PlayListBuilder playListBuilder) {
       this.url = url;
-      this.isRtl = instantView.isRtl;
-      this.viewCount = instantView.viewCount;
+      this.isRtl = isRtl;
+      this.viewCount = viewCount;
       this.playListBuilder = playListBuilder;
     }
 
+    private final List<Object> containers = new ArrayList<>();
+
     private int quoteLevel () {
-      return openQuotes.size();
+      return isRichMessage ? 0 : openQuotes.size();
+    }
+
+    private void openContainer (Object container) {
+      if (isRichMessage) containers.add(container);
+    }
+
+    private void closeContainer () {
+      if (isRichMessage) containers.remove(containers.size() - 1);
+    }
+
+    /** Back to the top level after a block that failed halfway. */
+    private void resetNesting (List<PageBlock> out) {
+      containers.clear();
+      openQuotes.clear();
+      openedList = null;
+      detailsBlock = null;
+      isPost = isCover = false;
+      lastBlock = out.isEmpty() ? null : out.get(out.size() - 1);
     }
 
     private void processCaption (ViewController<?> parent, @NonNull TdApi.PageBlock mediaBlock, @Nullable TdApi.PageBlockCaption caption, @Nullable TdlibUi.UrlOpenParameters openParameters, List<PageBlock> out) {
@@ -394,6 +483,8 @@ public abstract class PageBlock {
     private boolean hasKicker;
 
     private void setClosed (boolean isClosed, ViewController<?> context, List<PageBlock> out, boolean needOffset) {
+      // Instant View's section backgrounds/shadows do not belong inside a chat message.
+      if (isRichMessage) return;
       if (this.isClosed != isClosed) {
         this.isClosed = isClosed;
         if (needOffset && isClosed && !((lastBlock != null && lastBlock.block != null) && (lastBlock.block.getConstructor() == TdApi.PageBlockDetails.CONSTRUCTOR || lastBlock.block.getConstructor() == TdApi.PageBlockChatLink.CONSTRUCTOR))) {
@@ -424,6 +515,10 @@ public abstract class PageBlock {
       }
       if (isCover && block instanceof PageBlockMedia) {
         ((PageBlockMedia) block).setIsCover();
+      }
+
+      if (!containers.isEmpty()) {
+        block.containers = containers.toArray();
       }
 
       if (isPost) {
@@ -481,8 +576,97 @@ public abstract class PageBlock {
 
   public static class UnsupportedPageBlockException extends Exception { }
 
+  /** Rich messages have no web page URL or Instant View lifecycle. */
+  public static List<PageBlock> parseArticle (ViewController<?> parent, TdApi.RichMessage article, @Nullable Text.ClickCallback callback) {
+    ParseContext context = new ParseContext(null, article.isRtl, 0, null);
+    context.isRichMessage = true;
+    List<PageBlock> out = new ArrayList<>();
+    for (TdApi.PageBlock block : article.blocks) {
+      final int size = out.size();
+      try {
+        parse(parent, out, context, block, null);
+      } catch (UnsupportedPageBlockException | RuntimeException e) {
+        // One bad block must not make the whole chat impossible to open
+        Log.e("Cannot parse article block", e);
+        out.subList(size, out.size()).clear();
+        context.resetNesting(out);
+        context.process(unsupported(parent, block, context.quoteLevel()), out);
+      }
+    }
+    for (PageBlock block : out) {
+      block.setTextClickCallback(callback);
+      if (block instanceof PageBlockRichText) ((PageBlockRichText) block).setArticleRtl(article.isRtl);
+    }
+    return out;
+  }
+
+  /** Takes the place of a block that can't be shown, inside the same quotes and lists. */
+  static PageBlock replaceUnsupported (ViewController<?> parent, PageBlock block, boolean isRtl) {
+    PageBlockRichText replacement = unsupported(parent, block.block, block.quoteLevel);
+    ((PageBlock) replacement).containers = block.getContainers();
+    for (Object container : block.getContainers()) {
+      if (container instanceof ListItemInfo && ((ListItemInfo) container).firstBlock == block) {
+        ((ListItemInfo) container).firstBlock = replacement;
+      }
+    }
+    replacement.setAnchor(block.getAnchor(), block.isAnchorOnBottom());
+    replacement.setIsChatContent();
+    replacement.setTextClickCallback(block.textClickCallback);
+    replacement.setArticleRtl(isRtl);
+    return replacement;
+  }
+
+  private static PageBlockRichText unsupported (ViewController<?> parent, TdApi.PageBlock original, int quoteLevel) {
+    return new PageBlockRichText(parent, original, new TdApi.RichTextPlain(Lang.getString(R.string.ArticleUnsupportedBlock)), quoteLevel, 16f, false, null);
+  }
+
+  private static void processChildCaptions (ViewController<?> parent, TdApi.PageBlock[] children, ParseContext context, @Nullable TdlibUi.UrlOpenParameters parameters, List<PageBlock> out) {
+    for (TdApi.PageBlock child : children) {
+      TdApi.PageBlockCaption caption = child instanceof TdApi.PageBlockPhoto ? ((TdApi.PageBlockPhoto) child).caption :
+        child instanceof TdApi.PageBlockVideo ? ((TdApi.PageBlockVideo) child).caption :
+        child instanceof TdApi.PageBlockAnimation ? ((TdApi.PageBlockAnimation) child).caption : null;
+      context.processCaption(parent, child, caption, parameters, out);
+    }
+  }
+
   private static void parse (ViewController<?> parent, List<PageBlock> out, ParseContext context, TdApi.PageBlock block, @Nullable TdlibUi.UrlOpenParameters openParameters) throws UnsupportedPageBlockException {
     switch (block.getConstructor()) {
+      case TdApi.PageBlockSectionHeading.CONSTRUCTOR: {
+        TdApi.PageBlockSectionHeading heading = (TdApi.PageBlockSectionHeading) block;
+        context.process(new PageBlockRichText(parent, block, heading.text, context.quoteLevel(), heading.size == 1 ? 24f : heading.size == 2 ? 21f : Math.max(16f, 22f - heading.size), true, openParameters), out);
+        break;
+      }
+      case TdApi.PageBlockThinking.CONSTRUCTOR: {
+        context.process(new PageBlockRichText(parent, block, new TdApi.RichTextItalic(((TdApi.PageBlockThinking) block).text), context.quoteLevel(), 14f, false, openParameters), out);
+        break;
+      }
+      case TdApi.PageBlockMathematicalExpression.CONSTRUCTOR: {
+        context.process(new PageBlockRichText(parent, block, new TdApi.RichTextFixed(new TdApi.RichTextPlain(((TdApi.PageBlockMathematicalExpression) block).expression)), context.quoteLevel(), 16f, false, openParameters), out);
+        break;
+      }
+      case TdApi.PageBlockButtonRow.CONSTRUCTOR: {
+        context.process(new PageBlockButtons(parent, (TdApi.PageBlockButtonRow) block, context.quoteLevel()), out);
+        break;
+      }
+      case TdApi.PageBlockExpandableBlockQuote.CONSTRUCTOR: {
+        TdApi.PageBlockExpandableBlockQuote quote = (TdApi.PageBlockExpandableBlockQuote) block;
+        TdApi.RichText text = context.isRichMessage ? PageBlockExpandableQuote.joinText(quote) : null;
+        if (text != null) {
+          if (!Td.isEmpty(text)) {
+            context.openContainer(quote);
+            context.process(new PageBlockExpandableQuote(parent, quote, text, openParameters), out);
+            context.closeContainer();
+          }
+        } else {
+          // Lists, code or media inside: show it as a usual quote, which is always open
+          parse(parent, out, context, new TdApi.PageBlockBlockQuote(quote.blocks, quote.credit), openParameters);
+        }
+        break;
+      }
+      case TdApi.PageBlockUnsupported.CONSTRUCTOR: {
+        context.process(unsupported(parent, block, context.quoteLevel()), out);
+        break;
+      }
       // Page cover
       case TdApi.PageBlockCover.CONSTRUCTOR: {
         TdApi.PageBlockCover cover = (TdApi.PageBlockCover) block;
@@ -532,12 +716,16 @@ public abstract class PageBlock {
         break;
       }
       case TdApi.PageBlockParagraph.CONSTRUCTOR: {
-        PageBlockRichText text = new PageBlockRichText(parent, (TdApi.PageBlockParagraph) block, context.quoteLevel(), openParameters);
+        PageBlockRichText text = context.isRichMessage ?
+          new PageBlockRichText(parent, block, ((TdApi.PageBlockParagraph) block).text, context.quoteLevel(), TGMessage.getTextStyleProvider(), openParameters) :
+          new PageBlockRichText(parent, (TdApi.PageBlockParagraph) block, context.quoteLevel(), openParameters);
         context.process(text, out);
         break;
       }
       case TdApi.PageBlockPreformatted.CONSTRUCTOR: {
-        PageBlockRichText text = new PageBlockRichText(parent, (TdApi.PageBlockPreformatted) block, context.quoteLevel(), openParameters);
+        PageBlockRichText text = context.isRichMessage ?
+          PageBlockRichText.newMessageCode(parent, (TdApi.PageBlockPreformatted) block, context.quoteLevel(), openParameters) :
+          new PageBlockRichText(parent, (TdApi.PageBlockPreformatted) block, context.quoteLevel(), openParameters);
         context.process(text, out);
         break;
       }
@@ -567,16 +755,18 @@ public abstract class PageBlock {
       case TdApi.PageBlockBlockQuote.CONSTRUCTOR: {
         TdApi.PageBlockBlockQuote quoteRaw = (TdApi.PageBlockBlockQuote) block;
         context.openQuotes.add(quoteRaw);
+        context.openContainer(quoteRaw);
         for (int i = 0; i < quoteRaw.blocks.length; i++) {
           TdApi.PageBlock quoteBlock = quoteRaw.blocks[i];
           parse(parent, out, context, quoteBlock, openParameters);
         }
         if (!Td.isEmpty(quoteRaw.credit)) {
           PageBlockRichText credit = new PageBlockRichText(parent, quoteRaw, context.quoteLevel(), openParameters);
-          credit.mergeWith(out.get(out.size() - 1));
+          if (!out.isEmpty()) credit.mergeWith(out.get(out.size() - 1));
           context.process(credit, out);
         }
         context.openQuotes.remove(context.openQuotes.size() - 1);
+        context.closeContainer();
         break;
       }
       case TdApi.PageBlockPullQuote.CONSTRUCTOR: {
@@ -597,8 +787,9 @@ public abstract class PageBlock {
         int itemIndex = 0;
         ListInfo listInfo = new ListInfo(listRaw);
         for (TdApi.PageBlockListItem item : listRaw.items) {
-          ListItemInfo itemInfo = new ListItemInfo(listInfo, itemIndex, item.label, PageBlockRichText.getListTextProvider());
-          listInfo.maxLabelWidth = Math.max(listInfo.maxLabelWidth, itemInfo.label.getWidth());
+          ListItemInfo itemInfo = new ListItemInfo(listInfo, itemIndex, item.hasCheckbox ? "" : item.label, context.isRichMessage ? TGMessage.getTextStyleProvider() : PageBlockRichText.getListTextProvider());
+          listInfo.hasCheckbox |= item.hasCheckbox;
+          listInfo.maxLabelWidth = Math.max(listInfo.maxLabelWidth, itemInfo.getMarkerWidth());
           ListItemInfo[] lastListItemInfo = context.openedList;
           if (lastListItemInfo == null) {
             context.openedList = new ListItemInfo[] {itemInfo};
@@ -607,6 +798,7 @@ public abstract class PageBlock {
             System.arraycopy(lastListItemInfo, 0, context.openedList, 0, lastListItemInfo.length);
             context.openedList[lastListItemInfo.length] = itemInfo;
           }
+          context.openContainer(itemInfo);
           int lastSize = out.size();
           for (TdApi.PageBlock pageBlock : item.blocks) {
             parse(parent, out, context, pageBlock, openParameters);
@@ -614,6 +806,7 @@ public abstract class PageBlock {
           if (out.size() - lastSize == 0) { // Empty list item
             context.process(new PageBlockRichText(parent, listRaw, context.quoteLevel(), openParameters), out);
           }
+          context.closeContainer();
           context.openedList = lastListItemInfo;
           itemIndex++;
         }
@@ -706,6 +899,7 @@ public abstract class PageBlock {
       case TdApi.PageBlockCollage.CONSTRUCTOR: {
         TdApi.PageBlockCollage collageRaw = (TdApi.PageBlockCollage) block;
         if (collageRaw.blocks.length == 0) {
+          context.processCaption(parent, collageRaw, collageRaw.caption, openParameters, out);
           break;
         }
         boolean isOk = true;
@@ -723,6 +917,10 @@ public abstract class PageBlock {
         if (isOk) {
           PageBlockMedia collage = new PageBlockMedia(parent, collageRaw, context.quoteLevel());
           context.process(collage, out);
+          if (context.isRichMessage) processChildCaptions(parent, collageRaw.blocks, context, openParameters, out);
+          context.processCaption(parent, collageRaw, collageRaw.caption, openParameters, out);
+        } else {
+          for (TdApi.PageBlock child : collageRaw.blocks) parse(parent, out, context, child, openParameters);
           context.processCaption(parent, collageRaw, collageRaw.caption, openParameters, out);
         }
         break;
@@ -731,6 +929,7 @@ public abstract class PageBlock {
         TdApi.PageBlockSlideshow slideshowRaw = (TdApi.PageBlockSlideshow) block;
 
         if (slideshowRaw.blocks.length == 0) {
+          context.processCaption(parent, slideshowRaw, slideshowRaw.caption, openParameters, out);
           break;
         }
 
@@ -749,12 +948,24 @@ public abstract class PageBlock {
         if (isOk) {
           PageBlockMedia slideshow = new PageBlockMedia(parent, slideshowRaw, context.quoteLevel());
           context.process(slideshow, out);
+          if (context.isRichMessage) processChildCaptions(parent, slideshowRaw.blocks, context, openParameters, out);
+          context.processCaption(parent, slideshowRaw, slideshowRaw.caption, openParameters, out);
+        } else {
+          for (TdApi.PageBlock child : slideshowRaw.blocks) parse(parent, out, context, child, openParameters);
           context.processCaption(parent, slideshowRaw, slideshowRaw.caption, openParameters, out);
         }
         break;
       }
 
       // File
+      case TdApi.PageBlockDocument.CONSTRUCTOR: {
+        TdApi.PageBlockDocument document = (TdApi.PageBlockDocument) block;
+        if (document.document != null) {
+          context.process(new PageBlockFile(parent, document, context.quoteLevel(), context.url, context.playListBuilder), out);
+        }
+        context.processCaption(parent, document, document.caption, openParameters, out);
+        break;
+      }
       case TdApi.PageBlockAudio.CONSTRUCTOR: {
         TdApi.PageBlockAudio audioRaw = (TdApi.PageBlockAudio) block;
         if (audioRaw.audio != null) {
@@ -784,6 +995,12 @@ public abstract class PageBlock {
       // Embeddeds
       case TdApi.PageBlockEmbedded.CONSTRUCTOR: {
         TdApi.PageBlockEmbedded embeddedRaw = (TdApi.PageBlockEmbedded) block;
+        if (context.isRichMessage) {
+          // Only for Instant View. A message must not load a web page just by being seen
+          context.process(unsupported(parent, block, context.quoteLevel()), out);
+          context.processCaption(parent, embeddedRaw, embeddedRaw.caption, openParameters, out);
+          break;
+        }
         PageBlockMedia embedded = null;
         if (embeddedRaw.posterPhoto != null) {
           EmbeddedService service = EmbeddedService.parse(embeddedRaw);
@@ -818,7 +1035,8 @@ public abstract class PageBlock {
       }
 
       default: {
-        throw new UnsupportedOperationException(block.toString());
+        context.process(unsupported(parent, block, context.quoteLevel()), out);
+        break;
       }
     }
   }

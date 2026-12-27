@@ -27,6 +27,7 @@ import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.R;
 import org.thunderdog.challegram.component.dialogs.ChatView;
 import org.thunderdog.challegram.core.Lang;
+import org.thunderdog.challegram.data.article.ArticleRichText;
 import org.thunderdog.challegram.loader.ComplexReceiver;
 import org.thunderdog.challegram.loader.DoubleImageReceiver;
 import org.thunderdog.challegram.loader.ImageFile;
@@ -64,6 +65,7 @@ import me.vkryl.android.animator.BoolAnimator;
 import me.vkryl.android.util.ClickHelper;
 import me.vkryl.core.ColorUtils;
 import me.vkryl.core.DateUtils;
+import me.vkryl.core.StringUtils;
 import tgx.td.ChatId;
 import tgx.td.Td;
 
@@ -437,6 +439,45 @@ public class PageBlockRichText extends PageBlock {
   }
 
   private @Nullable TextWrapper text, subtitle;
+  private boolean articleRtl;
+
+  protected final boolean isFullyRtl () {
+    return isFullyRtl;
+  }
+
+  public void setArticleRtl (boolean rtl) {
+    articleRtl = rtl;
+    if (text != null) text.setTextFlagEnabled(Text.FLAG_ALIGN_RIGHT, rtl);
+    if (subtitle != null) subtitle.setTextFlagEnabled(Text.FLAG_ALIGN_RIGHT, rtl);
+  }
+
+  public PageBlockRichText (ViewController<?> context, TdApi.PageBlock original, TdApi.RichText richText, int quoteLevel, float textSize, boolean bold, @Nullable TdlibUi.UrlOpenParameters parameters) {
+    this(context, original, bold ? new TdApi.RichTextBold(richText) : richText, quoteLevel, Paints.robotoStyleProvider(textSize), parameters);
+  }
+
+  public PageBlockRichText (ViewController<?> context, TdApi.PageBlock original, TdApi.RichText richText, int quoteLevel, TextStyleProvider styleProvider, @Nullable TdlibUi.UrlOpenParameters parameters) {
+    super(context, original, quoteLevel);
+    setText(richText, styleProvider, TextColorSets.InstantView.NORMAL, Text.FLAG_ARTICLE, parameters);
+  }
+
+  /** Code in a message, with the same look as in {@link TGMessageText}. */
+  public static PageBlockRichText newMessageCode (ViewController<?> context, TdApi.PageBlockPreformatted code, int quoteLevel, @Nullable TdlibUi.UrlOpenParameters parameters) {
+    PageBlockRichText block = new PageBlockRichText(context, code, code.text, quoteLevel, TGMessage.getTextStyleProvider(), parameters);
+    String text = ArticleRichText.plain(code.text);
+    TdApi.TextEntityType type = StringUtils.isEmpty(code.language) ? new TdApi.TextEntityTypePre() : new TdApi.TextEntityTypePreCode(code.language);
+    TdApi.FormattedText formattedText = new TdApi.FormattedText(text, new TdApi.TextEntity[] {new TdApi.TextEntity(0, text.length(), type)});
+    block.text = new TextWrapper(text, TGMessage.getTextStyleProvider(), TextColorSets.Regular.NORMAL)
+      .setEntities(TextEntity.valueOf(context.tdlib(), formattedText, parameters), null);
+    block.text.setViewProvider(block.currentViews);
+    return block;
+  }
+
+  @Override
+  public void setTextClickCallback (@Nullable Text.ClickCallback callback) {
+    super.setTextClickCallback(callback);
+    if (text != null) text.setClickCallback(callback);
+    if (subtitle != null) subtitle.setClickCallback(callback);
+  }
 
   private void setText (TdApi.RichText richText, TextStyleProvider textStyleProvider, TextColorSet colorSet, @Nullable TdlibUi.UrlOpenParameters openParameters) {
     setText(richText, textStyleProvider, colorSet, 0, openParameters);
@@ -479,12 +520,18 @@ public class PageBlockRichText extends PageBlock {
 
   private static final float QUOTE_OFFSET = 12f;
 
+  private int getTextHorizontalPadding () {
+    // Preserve padding inside code and pull quotes; ordinary paragraphs already
+    // receive the same outer margin as TGMessageText and media captions.
+    return isChatContent && textHorizontalOffset == TEXT_HORIZONTAL_OFFSET ? 0 : Screen.dp(textHorizontalOffset);
+  }
+
   private int getTextPaddingLeft () {
-    return Math.max(getMinimumContentPadding(true), !isPost && listItemInfo != null ? 0 : Screen.dp(textHorizontalOffset)) + (needAvatar ? Screen.dp(40f) + Screen.dp(14f) : 0) + (detailsOpened != null ? Screen.dp(24f) : 0);
+    return Math.max(getMinimumContentPadding(true), !isPost && listItemInfo != null ? 0 : getTextHorizontalPadding()) + (needAvatar ? Screen.dp(40f) + Screen.dp(14f) : 0) + (detailsOpened != null ? Screen.dp(24f) : 0);
   }
 
   private int getTextPaddingRight () {
-    return Math.max(getMinimumContentPadding(false), Screen.dp(textHorizontalOffset));
+    return Math.max(getMinimumContentPadding(false), getTextHorizontalPadding());
   }
 
   @Override
@@ -497,7 +544,7 @@ public class PageBlockRichText extends PageBlock {
       if (subtitle != null) {
         subtitle.prepare(textMaxWidth);
       }
-      this.isFullyRtl = text != null && text.isFullyRtl();
+      this.isFullyRtl = articleRtl || (text != null && text.isFullyRtl());
       return this.text.getHeight() + getContentTop() + getTextPaddingBottom();
     }
     return 0;
